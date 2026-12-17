@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="Glidify/Glidify.icon/Assets/glidify-icon-graphite-chrome-1024.png" width="128" alt="Glidify icon">
+<img src="docs/banner.webp" alt="Glidify" width="100%">
 
-# Glidify
+<br><br>
 
 **A native macOS Spotify client built with SwiftUI and Liquid Glass.**
 
@@ -11,8 +11,6 @@ Fast, lightweight, zero Electron — with Soloist audio playback, Spotify Connec
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?style=flat-square&logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-5-F05138?style=flat-square&logo=swift&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-
-[Repository](https://github.com/qupe/Glidify)
 
 </div>
 
