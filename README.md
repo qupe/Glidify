@@ -1,8 +1,12 @@
 <div align="center">
 
-<img src="docs/banner.webp" alt="Glidify" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/banner-light.webp">
+  <img src="docs/banner.webp" alt="Glidify" width="520">
+</picture>
 
-<br><br>
+<br>
 
 **A native macOS Spotify client built with SwiftUI and Liquid Glass.**
 
