@@ -1,0 +1,444 @@
+/* App */
+"app.name" = "Glidify";
+
+/* Authentication */
+"auth.connect.description" = "Connect your Spotify account to get started. This authorizes Glidify in your browser. To play on this Mac, set up Soloist in Settings afterwards: it makes this Mac a Spotify Connect device.";
+"auth.connect.button" = "Connect with Spotify";
+"auth.loading" = "Loading...";
+"auth.logout" = "Log Out";
+
+/* Navigation */
+"nav.startpage" = "Startpage";
+"nav.search" = "Search";
+"search.scope" = "Show";
+"search.scope.all" = "All";
+"search.scope.tracks" = "Songs";
+"search.scope.artists" = "Artists";
+"search.scope.albums" = "Albums";
+"search.scope.playlists" = "Playlists";
+"search.no_results %@" = "No Results for “%@”";
+"search.no_results_description" = "Check the spelling or try another term.";
+"search.load_more" = "Load More";
+"search.prompt" = "Songs, Artists, Albums, Playlists";
+"favorites.filter_prompt" = "Search in Favorites";
+"detail.play" = "Play";
+"detail.shuffle" = "Shuffle";
+"detail.kind.playlist" = "Playlist";
+"detail.kind.followed_playlist" = "Playlist · Following";
+"detail.in_library" = "In Library";
+"detail.add_to_library" = "Add to Library";
+"detail.kind.album" = "Album";
+"detail.kind.album %@" = "Album · %@";
+"detail.kind.artist" = "Artist";
+"detail.follow" = "Follow";
+"detail.following" = "Following";
+"table.number" = "#";
+"table.title" = "Title";
+"table.album" = "Album";
+"table.added" = "Date Added";
+"table.duration" = "Duration";
+"search.recent" = "Recent Searches";
+"search.recent_footer" = "Kept on this Mac only.";
+"search.remove_recent" = "Remove";
+"search.clear_recent" = "Clear History";
+"search.no_recent" = "No Recent Searches";
+"search.no_recent_description" = "Search for songs, artists, albums and playlists.";
+"nav.favorites" = "Favorites";
+"nav.playlists" = "Playlists";
+"nav.albums" = "Albums";
+"nav.artists" = "Artists";
+"nav.queue" = "Queue";
+"nav.speakers" = "Playing On";
+"nav.library" = "Library";
+"nav.profile" = "Profile";
+"nav.settings" = "Settings";
+"nav.back_to %@" = "Back to %@";
+"nav.back" = "Back";
+"nav.forward_to %@" = "Forward to %@";
+"nav.forward" = "Forward";
+"nav.currently_viewing" = "Currently Viewing";
+"nav.your_library" = "Your Library";
+"library.filter.playlists" = "Filter Playlists";
+"library.filter.albums" = "Filter Albums";
+"library.sort" = "Sort By";
+"library.sort.recently_added" = "Recently Added";
+"library.sort.title" = "Title";
+"library.sort.artist" = "Artist";
+"library.filter.artists" = "Filter Artists";
+
+/* Common Actions */
+"action.play" = "Play";
+"action.copy" = "Copy";
+"action.copy_link" = "Copy Link";
+"action.pause" = "Pause";
+"action.more" = "More Options";
+"action.try_again" = "Try Again";
+"action.cancel" = "Cancel";
+"action.create" = "Create";
+"action.share" = "Share";
+
+/* Track Context Menu */
+"track.menu.play_next" = "Play Next";
+"track.menu.start_radio" = "Start Song Radio";
+"track.menu.add_to_favorites" = "Add to Favorites";
+"track.menu.remove_from_favorites" = "Remove from Favorites";
+"track.menu.add_to_playlist" = "Add to Playlist";
+"track.menu.add_to_new_playlist" = "Add to New Playlist...";
+"track.menu.remove_from_playlist" = "Remove from this Playlist";
+"track.menu.go_to_artist" = "Go to Artist";
+"track.menu.go_to_album" = "Go to Album";
+
+/* New Playlist Dialog */
+"playlist.new.title" = "New Playlist";
+"playlist.new.placeholder" = "Playlist name";
+"playlist.new.message" = "Enter a name for the new playlist";
+
+/* Playback */
+
+/* Mini Player */
+"mini_player.restore" = "Restore full window";
+"mini_player.menu" = "Mini Player";
+"full_screen_player.menu" = "Full-Screen Player";
+"full_screen_player.exit" = "Exit Full-Screen Player";
+"full_screen_player.native_fullscreen" = "Toggle Mac Full Screen";
+"full_screen_player.lyrics" = "Lyrics";
+"full_screen_player.beat_pulse" = "Beat-Reactive Cover";
+"lyrics.loading" = "Loading lyrics…";
+"lyrics.unavailable" = "No lyrics available for this track";
+"lyrics.load_failed" = "Could not load lyrics";
+"lyrics.sync_button" = "Sync to Song";
+"lyrics.provider %@" = "Lyrics provided by %@";
+"inspector.title" = "Now Playing";
+"inspector.up_next" = "Up Next";
+"inspector.nothing_playing" = "Nothing Playing";
+
+/* Now Playing Bar */
+"now_playing.position" = "Position";
+"now_playing.position_value %@ %@" = "%1$@ of %2$@";
+"now_playing.playing_on" = "Playing On…";
+"shuffle.enable" = "Enable shuffle";
+"shuffle.disable" = "Disable shuffle";
+"shuffle.unavailable" = "Shuffle is not available for what is playing, such as a radio";
+"repeat.off" = "Repeat";
+"repeat.context" = "Repeat: all";
+"repeat.track" = "Repeat: this track";
+"repeat.unavailable" = "Repeat is not available for what is playing, such as a radio";
+
+/* Loading States */
+"loading.favorites" = "Loading favorites...";
+"loading.playlists" = "Loading playlists...";
+"loading.albums" = "Loading albums...";
+"loading.artists" = "Loading artists...";
+"loading.tracks" = "Loading tracks...";
+
+/* Error Messages */
+"error.load_favorites" = "Failed to load favorites";
+"error.load_playlists" = "Failed to load playlists";
+"error.load_albums" = "Failed to load albums";
+"error.load_artists" = "Failed to load artists";
+"error.player_not_initialized" = "The player is not connected to Spotify";
+"error.album_not_found" = "Spotify can't find this album. It may not be available in your country.";
+"error.artist_not_found" = "Spotify can't find this artist.";
+"error.playlist_not_found" = "Spotify can't find this playlist.";
+"error.album_failed" = "Spotify could not load this album.";
+"error.artist_failed" = "Spotify could not load this artist.";
+"error.playlist_failed" = "Spotify could not load this playlist.";
+"error.track_unavailable %@" = "Not available on Spotify: “%@”";
+"error.track_unavailable_in_country %@" = "Not available in your country: “%@”";
+
+/* Empty States */
+"empty.select_item" = "Select an item from the sidebar";
+"empty.select_album" = "Select an album to see details";
+"empty.select_artist" = "Select an artist to see details";
+"empty.select_playlist" = "Select a playlist to see details";
+"empty.no_favorites" = "No favorites yet";
+"empty.no_favorites.description" = "Like songs in the Spotify app to see them here";
+"empty.no_playlists" = "No playlists found";
+"empty.no_playlists.description" = "Create playlists in the Spotify app";
+"empty.no_albums" = "No saved albums";
+"empty.no_albums.description" = "Save albums in the Spotify app";
+"empty.no_artists" = "No followed artists";
+"empty.no_artists.description" = "Follow artists in the Spotify app";
+"empty.queue_empty" = "Queue is empty";
+"empty.queue_empty.description" = "Play a track, album, playlist, or artist to see the queue";
+
+/* Queue */
+"queue.title" = "Queue";
+"queue.playing_from" = "Playing from";
+"queue.on_device" = "on";
+"queue.context_name %@" = "“%@”";
+"queue.playing_on" = "Playing on";
+"queue.scroll_to_current" = "Scroll to current track";
+"queue.upcoming %lld" = "%lld upcoming";
+
+/* Startpage */
+"startpage.empty" = "Nothing to show yet";
+"startpage.empty.description" = "Spotify builds this page from what you listen to.";
+"home.recently_played" = "Recently Played";
+"home.top_tracks" = "Your Top Tracks";
+"home.top_content_failed" = "Could not load your top tracks.";
+"home.range" = "Time Range";
+"home.range.short" = "4 Weeks";
+"home.range.mid" = "6 Months";
+"home.range.long" = "1 Year";
+"home.top_artists" = "Your Top Artists";
+"home.your_albums" = "Your Albums";
+"home.section.genre_mixes" = "Your Mixes";
+"home.section.made_for_you" = "Made For You";
+"home.section.recommended_stations" = "Recommended Stations";
+"home.show_all" = "Show All";
+"startpage.error" = "Could not load the startpage";
+
+/* Metadata */
+"metadata.by_owner" = "By %@";
+"metadata.separator" = "•";
+
+
+/* Speakers */
+"speakers.type_active %@" = "%@ · Active";
+"device_type.this_mac" = "This Mac";
+"device_type.computer" = "Computer";
+"device_type.smartphone" = "Smartphone";
+"device_type.tablet" = "Tablet";
+"device_type.speaker" = "Speaker";
+"device_type.tv" = "TV";
+"device_type.avr" = "AV Receiver";
+"device_type.stb" = "Set-Top Box";
+"device_type.automobile" = "Car";
+"speakers.empty" = "No speakers found";
+"speakers.empty_hint" = "Open Spotify on another device to see it here";
+"speakers.spotify_connect" = "Spotify Connect";
+"speakers.spotify_connect_hint" = "Shows every device connected to your account right now.";
+
+/* Volume */
+"volume.device_controls_itself %@" = "%@ controls its own volume";
+"volume.title" = "Volume";
+
+/* Menu Commands */
+"menu.playback" = "Playback";
+"menu.play_pause" = "Play / Pause";
+"menu.next_track" = "Next Track";
+"menu.previous_track" = "Previous Track";
+"menu.volume_up" = "Volume Up";
+"menu.volume_down" = "Volume Down";
+"menu.like_track" = "Like / Unlike Track";
+"menu.navigate" = "Navigate";
+"menu.favorites" = "Favorites";
+"menu.playlists" = "Playlists";
+"menu.albums" = "Albums";
+"menu.artists" = "Artists";
+"menu.search" = "Search";
+"menu.refresh" = "Refresh";
+
+/* Preferences */
+"preferences.general" = "General";
+"preferences.appearance" = "Appearance";
+"preferences.appearance.system" = "System";
+"preferences.appearance.light" = "Light";
+"preferences.appearance.dark" = "Dark";
+"preferences.accent" = "Accent Color";
+"preferences.accent.white" = "White";
+"preferences.accent.coral" = "Coral";
+"preferences.accent.green" = "Green";
+"preferences.accent.blue" = "Blue";
+"preferences.accent.purple" = "Purple";
+"preferences.accent.amber" = "Amber";
+"preferences.scale" = "Interface Scale";
+"preferences.scale.reset" = "Reset";
+"preferences.startpage.section" = "Startpage";
+"preferences.startpage.compact_recent" = "Compact Quick Picks for Recently Played";
+"preferences.startpage.focus_tabs" = "Group into Overview & Mixes Tabs";
+"preferences.startpage.combine_top" = "Combine Top Tracks & Top Artists";
+"preferences.startpage.artwork_saturation" = "Artwork Saturation at Rest";
+"preferences.startpage.genre_mixes" = "Show Personal Mixes & daylist";
+"preferences.startpage.made_for_you" = "Show Made For You";
+"preferences.startpage.recommended_stations" = "Show Recommended Stations";
+"home.tab.overview" = "Overview";
+"home.tab.discover" = "Mixes & Radio";
+"home.tab.all" = "All";
+"home.top" = "Your Top";
+"home.top.mode" = "Top Content";
+"home.top.mode.tracks" = "Tracks";
+"home.top.mode.artists" = "Artists";
+"home.discover.empty" = "No Discovery Shelves Visible";
+"home.discover.empty.description" = "Enable Mixes or Recommended Stations in Settings → General to see them here.";
+"preferences.playback" = "Playback";
+"preferences.shortcuts" = "Shortcuts";
+"preferences.shortcut.sidebar" = "Show/Hide Sidebar";
+"preferences.shortcut.space" = "Space";
+"preferences.shortcut.seek_forward" = "Seek Forward 5 Seconds";
+"preferences.shortcut.seek_backward" = "Seek Backward 5 Seconds";
+
+/* Album Context Menu & Alerts */
+"album.remove.title" = "Remove from Library";
+"album.remove.action" = "Remove";
+"album.remove.message %@" = "Are you sure you want to remove \"%@\" from your library?";
+
+/* Artist Context Menu & Alerts */
+"artist.menu.unfollow" = "Unfollow";
+"artist.menu.follow" = "Follow";
+"artist.unfollow.title" = "Unfollow Artist";
+"artist.unfollow.action" = "Unfollow";
+"artist.unfollow.message %@" = "Are you sure you want to unfollow \"%@\"?";
+"artist.discography" = "Discography";
+"artist.discography.albums" = "Albums";
+"artist.discography.singles" = "Singles & EPs";
+"artist.discography.compilations" = "Compilations";
+"artist.discography.empty" = "Nothing here.";
+
+/* Playlist Context Menu & Alerts */
+"playlist.menu.edit_details" = "Edit Details";
+"playlist.menu.delete" = "Delete Playlist";
+"playlist.menu.unfollow" = "Unfollow Playlist";
+"playlist.menu.follow" = "Follow Playlist";
+"playlist.menu.choose_cover" = "Choose Image…";
+"playlist.menu.remove_cover" = "Remove Image";
+"playlist.remove_cover.title" = "Remove Cover Image";
+"playlist.remove_cover.action" = "Remove";
+"playlist.remove_cover.message" = "Spotify shows its own cover for this playlist again.";
+"playlist.edit_details.title" = "Edit Playlist";
+"playlist.edit_details.name" = "Name";
+"playlist.edit_details.description" = "Description";
+"playlist.edit_details.message" = "Edit playlist name and description";
+"playlist.edit_details.save" = "Save";
+"playlist.delete.title" = "Delete Playlist";
+"playlist.delete.action" = "Delete";
+"playlist.delete.message %@" = "Are you sure you want to delete \"%@\"? This action cannot be undone.";
+"playlist.unfollow.title" = "Unfollow Playlist";
+"playlist.unfollow.action" = "Unfollow";
+"playlist.unfollow.message %@" = "Are you sure you want to unfollow \"%@\"?";
+
+/* Connection Status */
+"connection.status" = "Status";
+"connection.device_id" = "Device ID";
+"connection.reconnect" = "Reconnect";
+"connection.no_data" = "No Connection Data";
+"connection.connected" = "Connected";
+"connection.disconnected" = "Disconnected";
+"connection.connected_for %@" = "Connected for %@";
+"connection.last_error" = "Last Error";
+"connection.reconnect_hint" = "Only needed when playback is stuck.";
+
+/* Speakers */
+"speakers.spotify_connection" = "Spotify Connection";
+
+/* Error Messages - Actions */
+"error.delete_playlist %@" = "Failed to delete playlist: %@";
+"error.unfollow_playlist %@" = "Failed to unfollow playlist: %@";
+"error.update_playlist %@" = "Failed to update playlist: %@";
+"error.reorder_tracks %@" = "Failed to reorder tracks: %@";
+"error.remove_album %@" = "Failed to remove album: %@";
+"error.save_album %@" = "Failed to save album: %@";
+"error.unfollow_artist %@" = "Failed to unfollow artist: %@";
+"error.follow_artist %@" = "Failed to follow artist: %@";
+"error.update_favorite %@" = "Failed to update favorite: %@";
+"error.add_to_playlist %@" = "Failed to add to playlist: %@";
+"error.remove_from_playlist %@" = "Failed to remove from playlist: %@";
+"error.create_playlist %@" = "Failed to create playlist: %@";
+
+/* Profile */
+"profile.unavailable" = "Account details unavailable";
+"profile.unavailable.description" = "Sign out and back in to reconnect your Spotify account.";
+"profile.open_in_spotify" = "Open in Spotify";
+"profile.section.account" = "Account";
+"profile.display_name" = "Display Name";
+"profile.id" = "User ID";
+"profile.web" = "Profile on the Web";
+"profile.manage_account" = "Manage Account";
+"profile.manage_account.footer" = "Manage your subscription, payment details and privacy in your Spotify account.";
+"profile.app_settings" = "App Settings";
+"profile.open_settings" = "Settings…";
+"profile.logout" = "Log Out…";
+"profile.logout.title" = "Log out of Spotify?";
+"profile.logout.message" = "You can log in again at any time.";
+"profile.logout.message_soloist" = "You can log in again at any time. Soloist forgets your account: afterwards, pick it once in a Spotify app, as the first time.";
+
+// The grant: signing in on the login screen, re-authorizing playback everywhere else
+"auth.connect_cancel" = "Waiting for your browser — cancel";
+"auth.connect_failed" = "Could not connect to Spotify. Please try again.";
+"common.cancel" = "Cancel";
+"soloist.status" = "Status";
+"soloist.status.off" = "Off";
+"soloist.status.installing" = "Downloading from Spotify…";
+"soloist.status.starting" = "Starting…";
+"soloist.status.pairing" = "Choose “Glidify” once in the Spotify app on your phone, on the same network.";
+"soloist.status.ready" = "Ready";
+"soloist.status.playing" = "Playing";
+"soloist.key" = "Soloist Key";
+"soloist.get_key" = "Get a Key from Spotify";
+"soloist.use" = "Download and Use";
+"soloist.footer" = "Soloist is Spotify's own player. Glidify downloads it from Spotify and runs it; it plays to this Mac's sound output.";
+"soloist.not_ready" = "Soloist is not ready yet. See Settings → Playback.";
+"soloist.set_up_title" = "Set Up Soloist";
+"soloist.set_up_message" = "This Mac plays through Spotify's Soloist, which you set up once in Settings. Until then, start playback on another device.";
+"soloist.open_settings" = "Open Settings";
+"soloist.change_key" = "Use This Key";
+"soloist.key_saved" = "Saved";
+"soloist.edit_key" = "Change…";
+"soloist.version" = "Version";
+"soloist.reinstall" = "Download Again";
+"soloist.validity" = "Valid";
+"soloist.validity_value %@ %@" = "%1$@ left, until %2$@";
+"soloist.quality" = "Streaming Quality";
+"soloist.quality.automatic" = "Automatic";
+"soloist.quality.low" = "Low (24 kbit/s)";
+"soloist.quality.normal" = "Normal (96 kbit/s)";
+"soloist.quality.high" = "High (160 kbit/s)";
+"soloist.quality.very_high" = "Very High (320 kbit/s)";
+"soloist.quality.lossless" = "Lossless (FLAC)";
+"soloist.quality.next_song" = "Spotify keeps this for Soloist, as the Spotify app’s Media quality does. It takes effect from the next song.";
+"soloist.quality.failed" = "Spotify did not take the change.";
+"soloist.quality.unreadable" = "Spotify could not be asked for the quality. Open Settings again to retry.";
+"speakers.set_up_soloist" = "Set Up Soloist to Play on This Mac";
+"speakers.output_on_this_mac" = "Output on This Mac";
+"speakers.output" = "Output";
+"speakers.output.system %@" = "System Output (%@)";
+"speakers.output.system_unnamed" = "System Output";
+"speakers.output_hint" = "Only Glidify plays on the device you choose. The rest of the Mac keeps the system output.";
+"soloist.error.download %lld" = "Spotify's download server answered %lld.";
+"soloist.error.unpack" = "Soloist could not be unpacked or started.";
+"soloist.error.signature" = "The download is not signed by Spotify, so it was not run.";
+"soloist.error.expired" = "Spotify's Soloist build has expired. Try again later.";
+"soloist.error.no_key" = "Enter your Soloist key.";
+"soloist.error.keeps_stopping" = "Soloist keeps stopping. Check the key, and enter it again.";
+
+/* Stats, Translation & Genius */
+"table.plays" = "Plays";
+"artist.popular" = "Popular";
+"artist.popular.show_more" = "Show More";
+"artist.popular.show_less" = "Show Less";
+"action.remove" = "Remove";
+"lyrics.dual_subtitles" = "Dual Subtitles (Translation)";
+"lyrics.offline_download" = "Install macOS Offline Translation";
+"lyrics.tooltip.line" = "Line";
+"lyrics.tooltip.translation" = "Russian Translation";
+"lyrics.tooltip.already_russian" = "Already in Russian";
+"lyrics.tooltip.translating" = "Translating…";
+"lyrics.tooltip.translation_unavailable" = "Translation unavailable";
+"lyrics.tooltip.translate_genius" = "Translate to Russian";
+"lyrics.tooltip.genius_token_hint" = "Add a free Genius Client Access Token in Settings → Lyrics to load line meanings.";
+"lyrics.tooltip.open_genius" = "Open on Genius ↗";
+"lyrics.tooltip.genius_loading" = "Loading meaning from Genius…";
+"lyrics.tooltip.genius_no_annotation" = "No specific annotation for this line yet.";
+"lyrics.tooltip.genius_not_found" = "Track was not found on Genius.";
+"preferences.lyrics" = "Lyrics & Genius";
+"lyrics.settings.translation_section" = "Translation & Popovers";
+"lyrics.settings.hover_tooltip" = "Show translation & Genius meaning on hover";
+"lyrics.settings.dual_subtitles" = "Show Russian translation under English lyrics";
+"lyrics.settings.translate_genius" = "Translate Genius explanations into Russian";
+"lyrics.settings.genius_token" = "Genius Access Token";
+"lyrics.settings.get_genius_token" = "Get a Client Access Token on Genius";
+"lyrics.settings.genius_footer" = "Stored in Keychain. Used to fetch line-by-line annotations and song meanings from the official Genius API.";
+"lyrics.settings.dictionary_section" = "Offline Word Dictionary";
+"lyrics.settings.dictionary_title" = "English–Russian Dictionary";
+"lyrics.settings.dictionary_not_installed" = "Not downloaded (~3 MB download)";
+"lyrics.settings.dictionary_download" = "Download Dictionary";
+"lyrics.settings.dictionary_redownload" = "Update";
+"lyrics.settings.dictionary_remove" = "Remove";
+"lyrics.settings.dictionary_status_catalog" = "Checking dictionary catalog…";
+"lyrics.settings.dictionary_status_downloading" = "Downloading dictionary…";
+"lyrics.settings.dictionary_status_unpacking" = "Unpacking archive…";
+"lyrics.settings.dictionary_status_indexing" = "Building offline index…";
+"lyrics.settings.dictionary_installed %lld %@" = "Installed · %1$lld entries · %2$@";
+"lyrics.settings.dictionary_footer" = "Downloads the FreeDict/WikiDict (~64,000 entries) locally for instant offline word translations, IPA, and senses with zero RAM overhead.";
+"sidebar.toggle" = "Show or Hide Sidebar";

@@ -1,0 +1,674 @@
+//
+//  TrackTable.swift
+//  Spotifly
+//
+//  The tracks of a list as a sortable table
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// One row of a `TrackTable`: a track at its place in the list it came from.
+struct TrackTableRow: Identifiable {
+    /// Unique per row, as a track can be listed twice: the item's uid where the list has one.
+    let id: String
+    /// Its place in the list, from 1, which the # column shows and sorts by.
+    let number: Int
+    let track: Track
+    var addedAt: Date?
+    /// The playlist item's uid, which removing it from its playlist names.
+    var itemUid: String?
+    /// Greyed: in the queue, a row already played or one the player could not name.
+    var isDimmed = false
+    /// A short tag after the title: in the queue, where the row came from (Q, C, A).
+    var tag: String?
+
+    var title: String {
+        track.name
+    }
+
+    var album: String {
+        track.albumName ?? ""
+    }
+
+    var addedSortKey: Date {
+        addedAt ?? .distantPast
+    }
+
+    var durationMs: Int {
+        track.durationMs
+    }
+
+    /// Whether this row is the one playing.
+    ///
+    /// **Position wins over uri where the list knows it.** A list can legitimately hold the
+    /// same recording twice — an album with a reprise, a playlist a track was added to twice,
+    /// or two catalogue entries that relink to one market id (see AGENTS.md, "Relinking is
+    /// many-to-one") — and matching on uri lights up every one of them. That drew two rows of
+    /// an eleven-track queue green while only one of them advanced.
+    ///
+    /// Only the queue names a current row, because only the queue has a current *position*.
+    /// An album page or a playlist has nothing better than the uri to go on.
+    func isPlaying(currentRowId: String?, playingUri: String?) -> Bool {
+        if let currentRowId {
+            return id == currentRowId
+        }
+        return track.uri == playingUri
+    }
+}
+
+enum TrackTableColumn: Hashable {
+    case number
+    case album
+    case added
+    case plays
+}
+
+/// The tracks of a list as the redesign shows them (`plans/done/redesign-favorites.md`): a
+/// sortable `Table` with the columns a page asks for, a click to select, a double-click to play,
+/// the track menu on a right click, and a heart and the menu in each row. The playing row is in
+/// the accent colour, with an animated waveform for its number.
+struct TrackTable<Header: View>: View {
+    /// The columns a page may leave out. Titel, Dauer and the row's actions are always there.
+    typealias Column = TrackTableColumn
+
+    let rows: [TrackTableRow]
+    var columns: Set<Column> = [.number]
+    /// Where the menu is opened from, which decides what it offers.
+    let currentSection: NavigationItem
+    /// The page's selection, such as the playlist a row can be removed from.
+    var selectionId: String?
+    /// Whether the headers sort; a queue keeps its order.
+    var sortable = true
+    /// The row playing, where the list knows it by position (`TrackTableRow.isPlaying`); the
+    /// table scrolls to it on "Scroll to Current Track".
+    var currentRowId: String?
+    /// Moves the row with this id to sit before the row now at the index, or last past the end;
+    /// nil where rows do not move.
+    var reorder: (@MainActor @Sendable (_ id: String, _ insertionIndex: Int) -> Void)?
+    let play: (TrackTableRow) -> Void
+    @ViewBuilder var header: () -> Header
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(AppStore.self) private var store
+    @Environment(TrackService.self) private var trackService
+    @Environment(PlaylistService.self) private var playlistService
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+    @Environment(\.libraryLeadingInset) private var libraryLeadingInset
+
+    private enum SortColumn {
+        case number
+        case title
+        case album
+        case added
+        case plays
+        case duration
+    }
+
+    @State private var sortColumn: SortColumn = .number
+    @State private var sortAscending = true
+    @State private var selection: TrackTableRow.ID?
+    /// The track the menu's "New Playlist…" was chosen for. Held here: a menu's content cannot
+    /// present anything of its own.
+    @State private var newPlaylistTrackId: String?
+
+    private var sortedRows: [TrackTableRow] {
+        guard sortable else { return rows }
+        if sortColumn == .number && sortAscending {
+            return rows
+        }
+        return rows.sorted { lhs, rhs in
+            let ordered: Bool = switch sortColumn {
+            case .number:
+                lhs.number < rhs.number
+            case .title:
+                lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            case .album:
+                lhs.album.localizedCaseInsensitiveCompare(rhs.album) == .orderedAscending
+            case .added:
+                lhs.addedSortKey < rhs.addedSortKey
+            case .plays:
+                (lhs.track.playCount ?? -1) < (rhs.track.playCount ?? -1)
+            case .duration:
+                lhs.durationMs < rhs.durationMs
+            }
+            return sortAscending ? ordered : !ordered
+        }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            table
+                .onReceive(NotificationCenter.default.publisher(for: .scrollToCurrentTrack)) { _ in
+                    guard let currentRowId else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(currentRowId, anchor: .center)
+                    }
+                }
+        }
+    }
+
+    private var table: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                header()
+
+                headerBar
+                Divider()
+                    .opacity(0.6)
+
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(sortedRows.enumerated()), id: \.element.id) { index, row in
+                        let rowView = TrackTableRowView(
+                            row: row,
+                            columns: columns,
+                            currentSection: currentSection,
+                            selectionId: selectionId,
+                            currentRowId: currentRowId,
+                            isSelected: selection == row.id,
+                            onSelect: { selection = row.id },
+                            onPlay: { playRow(row) },
+                            onNewPlaylist: { newPlaylistTrackId = row.track.id },
+                        )
+                        .id(row.id)
+
+                        if reorder != nil && isInListOrder {
+                            rowView
+                                .draggable(row.id)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let droppedId = items.first,
+                                          droppedId != row.id
+                                    else { return false }
+                                    reorder?(droppedId, index)
+                                    return true
+                                }
+                        } else {
+                            rowView
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .padding(.leading, libraryLeadingInset)
+            .trackpadScrollOptimized()
+        }
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        // One check for every row's heart, rather than one per row as it scrolls in; again when
+        // the rows change, which a queue does at the same count.
+        .task(id: rows.map(\.track.id)) {
+            await trackService.ensureFavoriteStatuses(trackIds: rows.map(\.track.id))
+        }
+        .newPlaylistPrompt(
+            isPresented: Binding(get: { newPlaylistTrackId != nil }, set: {
+                if !$0 {
+                    newPlaylistTrackId = nil
+                }
+            }),
+            trackId: newPlaylistTrackId,
+            onAdded: {},
+        )
+    }
+
+    private var headerBar: some View {
+        let s = UIScaleState.shared.scale
+        return HStack(spacing: 12 * s) {
+            if columns.contains(.number) {
+                headerButton(column: .number, alignment: .trailing) {
+                    Text("table.number")
+                }
+                .frame(width: 34 * s, alignment: .trailing)
+            }
+
+            headerButton(column: .title, alignment: .leading) {
+                Text("table.title")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if columns.contains(.album) {
+                headerButton(column: .album, alignment: .leading) {
+                    Text("table.album")
+                }
+                .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
+            }
+
+            if columns.contains(.added) {
+                headerButton(column: .added, alignment: .leading) {
+                    Text("table.added")
+                }
+                .frame(width: 112 * s, alignment: .leading)
+            }
+
+            if columns.contains(.plays) {
+                headerButton(column: .plays, alignment: .trailing) {
+                    Text("table.plays")
+                }
+                .frame(width: 124 * s, alignment: .trailing)
+
+                Spacer(minLength: 16 * s)
+                    .frame(maxWidth: .infinity)
+            }
+
+            headerButton(column: .duration, alignment: .trailing) {
+                Text("table.duration")
+            }
+            .frame(width: 52 * s, alignment: .trailing)
+
+            Spacer()
+                .frame(width: 52 * s)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 22 * s)
+        .padding(.vertical, 7 * s)
+    }
+
+    @ViewBuilder
+    private func headerButton(
+        column: SortColumn,
+        alignment: Alignment,
+        @ViewBuilder label: () -> some View,
+    ) -> some View {
+        if sortable {
+            Button {
+                if sortColumn == column {
+                    sortAscending.toggle()
+                } else {
+                    sortColumn = column
+                    sortAscending = true
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    label()
+                    if sortColumn == column {
+                        Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: alignment)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        } else {
+            label()
+        }
+    }
+
+    /// Whether the rows stand in the list's own order: unsorted, or sorted by # ascending, which
+    /// the header leaves behind once clicked back.
+    private var isInListOrder: Bool {
+        sortColumn == .number && sortAscending
+    }
+
+    /// A track Spotify will not play starts nothing, and says why, as in every list.
+    private func playRow(_ row: TrackTableRow) {
+        if let message = row.track.unplayableMessage {
+            playbackViewModel.errorMessage = message
+        } else {
+            play(row)
+        }
+    }
+}
+
+extension TrackTable where Header == EmptyView {
+    init(
+        rows: [TrackTableRow],
+        columns: Set<Column> = [.number],
+        currentSection: NavigationItem,
+        selectionId: String? = nil,
+        sortable: Bool = true,
+        currentRowId: String? = nil,
+        reorder: (@MainActor @Sendable (_ id: String, _ insertionIndex: Int) -> Void)? = nil,
+        play: @escaping (TrackTableRow) -> Void,
+    ) {
+        self.init(
+            rows: rows,
+            columns: columns,
+            currentSection: currentSection,
+            selectionId: selectionId,
+            sortable: sortable,
+            currentRowId: currentRowId,
+            reorder: reorder,
+            play: play,
+            header: { EmptyView() },
+        )
+    }
+}
+
+// MARK: - Interactive Row & Cells
+
+private struct TrackTableRowView: View {
+    let row: TrackTableRow
+    let columns: Set<TrackTableColumn>
+    let currentSection: NavigationItem
+    let selectionId: String?
+    let currentRowId: String?
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onPlay: () -> Void
+    let onNewPlaylist: () -> Void
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var isPlaying: Bool {
+        row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri)
+    }
+
+    private var accentColor: Color {
+        AccentColorState.shared.option.resolvedColor(for: colorScheme)
+    }
+
+    var body: some View {
+        let s = UIScaleState.shared.scale
+        HStack(spacing: 12 * s) {
+            if columns.contains(.number) {
+                NumberCell(
+                    row: row,
+                    currentRowId: currentRowId,
+                    isHoveringRow: isHovering,
+                    onPlay: onPlay,
+                )
+                .frame(width: 34 * s, alignment: .trailing)
+            }
+
+            ZStack {
+                Color.clear
+                    .contentShape(.rect)
+                    .onTapGesture(count: 2, perform: onPlay)
+                    .onTapGesture(count: 1, perform: onSelect)
+
+                HStack(spacing: 12 * s) {
+                    TitleCell(row: row, currentRowId: currentRowId, isHoveringRow: isHovering)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if columns.contains(.album) {
+                        AlbumCell(row: row)
+                            .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
+                    }
+
+                    if columns.contains(.added) {
+                        Group {
+                            if let addedAt = row.addedAt {
+                                Text(addedAt, format: .dateTime.day().month(.abbreviated).year())
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Spacer()
+                            }
+                        }
+                        .font(.subheadline)
+                        .frame(width: 112 * s, alignment: .leading)
+                        .allowsHitTesting(false)
+                    }
+
+                    if columns.contains(.plays) {
+                        Group {
+                            if let playCount = row.track.playCount {
+                                Text(playCount, format: .number)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(verbatim: "—")
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .frame(width: 124 * s, alignment: .trailing)
+                        .allowsHitTesting(false)
+
+                        Spacer(minLength: 16 * s)
+                            .frame(maxWidth: .infinity)
+                    }
+
+                    Text(row.track.durationFormatted)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(width: 52 * s, alignment: .trailing)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            RowActions(
+                row: row,
+                currentSection: currentSection,
+                selectionId: selectionId,
+                isHoveringRow: isHovering,
+                newPlaylist: onNewPlaylist,
+            )
+            .frame(width: 56 * s, alignment: .trailing)
+        }
+        .padding(.horizontal, 10 * s)
+        .padding(.vertical, 5 * s)
+        .background {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(rowBackground)
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(accentColor.opacity(0.22), lineWidth: 0.75)
+                    }
+                }
+        }
+        .contentShape(.rect(cornerRadius: 8))
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .contextMenu {
+            RowMenu(
+                row: row,
+                currentSection: currentSection,
+                selectionId: selectionId,
+                newPlaylist: onNewPlaylist,
+            )
+        }
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return accentColor.opacity(isHovering ? 0.20 : 0.14)
+        }
+        if isPlaying {
+            return accentColor.opacity(isHovering ? 0.14 : 0.08)
+        }
+        return isHovering ? Color.primary.opacity(0.065) : .clear
+    }
+}
+
+/// The row's number, play button on hover, or a waveform moving while its track plays.
+private struct NumberCell: View {
+    let row: TrackTableRow
+    let currentRowId: String?
+    let isHoveringRow: Bool
+    let onPlay: () -> Void
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    var body: some View {
+        Group {
+            if isHoveringRow && row.track.isPlayable {
+                Button(action: onPlay) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tint)
+                        .frame(width: 22, height: 22)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            } else if row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.variableColor.iterative, isActive: playbackViewModel.isPlaying)
+            } else {
+                Text(row.number, format: .number)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .animation(.easeOut(duration: 0.12), value: isHoveringRow)
+    }
+}
+
+/// A 32 pt cover beside the title over the artist; the accent while the track plays, and dimmed
+/// once played, or, with the reason as tooltip, where Spotify will not play it.
+private struct TitleCell: View {
+    let row: TrackTableRow
+    let currentRowId: String?
+    let isHoveringRow: Bool
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+
+    private var track: Track {
+        row.track
+    }
+
+    private var isPlaying: Bool {
+        row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri)
+    }
+
+    private static let artworkShape = AnyShape(.rect(cornerRadius: 4))
+
+    var body: some View {
+        let s = UIScaleState.shared.scale
+        HStack(spacing: 10 * s) {
+            Artwork(images: track.images, size: (32 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption)
+                .scaleEffect(isHoveringRow ? 1.07 : 1.0)
+                .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHoveringRow)
+                .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.name)
+                    .fontWeight(isPlaying ? .medium : .regular)
+                    .foregroundStyle(isPlaying ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .allowsHitTesting(false)
+                if let artistId = track.artistId, navigationCoordinator.selectedArtistId != artistId {
+                    ClickableMetadataText(text: track.artistName, font: .subheadline) {
+                        navigationCoordinator.navigateToArtistSection(artistId: artistId)
+                    }
+                } else {
+                    Text(track.artistName)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
+                }
+            }
+            .lineLimit(1)
+
+            if let tag = row.tag {
+                Text(verbatim: tag)
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: .rect(cornerRadius: 3))
+            }
+        }
+        .padding(.vertical, 3)
+        .opacity(track.isPlayable && !row.isDimmed ? 1 : 0.5)
+        .help(ifAny: track.unplayableMessage)
+    }
+}
+
+private struct AlbumCell: View {
+    let row: TrackTableRow
+
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+
+    var body: some View {
+        if let albumId = row.track.albumId, !row.album.isEmpty,
+           navigationCoordinator.selectedAlbumId != albumId
+        {
+            ClickableMetadataText(text: row.album, font: .body) {
+                navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+            }
+        } else {
+            Text(row.album)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// The heart, red while the track is a favorite, and the track menu.
+private struct RowActions: View {
+    let row: TrackTableRow
+    let currentSection: NavigationItem
+    let selectionId: String?
+    let isHoveringRow: Bool
+    let newPlaylist: () -> Void
+
+    @Environment(AppStore.self) private var store
+    @Environment(TrackService.self) private var trackService
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    @State private var isHoveringHeart = false
+
+    var body: some View {
+        let isFavorite = store.isFavorite(row.track.id)
+
+        HStack(spacing: 6) {
+            Button {
+                Task {
+                    do {
+                        try await trackService.toggleFavorite(trackId: row.track.id)
+                    } catch {
+                        playbackViewModel.errorMessage = String(localized: "error.update_favorite \(error.localizedDescription)")
+                    }
+                }
+            } label: {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isFavorite ? Color.red : Color.secondary)
+                    .frame(width: 24, height: 24)
+                    .scaleEffect(isHoveringHeart ? 1.18 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHoveringHeart)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringHeart = $0 }
+            .opacity(isFavorite || isHoveringRow ? 1 : 0.45)
+            .named(.favoriteToggle(isFavorited: isFavorite))
+
+            Menu {
+                RowMenu(row: row, currentSection: currentSection, selectionId: selectionId, newPlaylist: newPlaylist)
+            } label: {
+                Label("action.more", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(.rect)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(isHoveringRow ? 1 : 0.45)
+            .help("action.more")
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// The track menu for a row. "New Playlist…" hands the track to the table, which shows the prompt.
+private struct RowMenu: View {
+    let row: TrackTableRow
+    let currentSection: NavigationItem
+    let selectionId: String?
+    let newPlaylist: () -> Void
+
+    var body: some View {
+        TrackContextMenu(
+            track: row.track,
+            currentSection: currentSection,
+            selectionId: selectionId,
+            itemUid: row.itemUid,
+            showNewPlaylistDialog: Binding(get: { false }, set: {
+                if $0 {
+                    newPlaylist()
+                }
+            }),
+        )
+    }
+}

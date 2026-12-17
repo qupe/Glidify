@@ -1,0 +1,415 @@
+//
+//  LibraryListView.swift
+//  Spotifly
+//
+//  The shared body of the Albums, Artists and Playlists sections
+//
+
+import SwiftUI
+
+/// What a library section needs of an entity in order to list it.
+protocol LibraryEntity: Identifiable, Equatable where ID == String {
+    var name: String { get }
+    var uri: String { get }
+    var images: ImageSet { get }
+}
+
+// Isolated conformances, because the entities themselves are main-actor isolated
+// under the target's default isolation.
+extension Album: @MainActor LibraryEntity {}
+extension Artist: @MainActor LibraryEntity {}
+extension Playlist: @MainActor LibraryEntity {}
+
+/// Everything the three sections show and say differently — the whole of it.
+struct LibrarySectionStyle {
+    let loadingText: LocalizedStringKey
+    let errorTitle: LocalizedStringKey
+    let emptyTitle: LocalizedStringKey
+    let emptyMessage: LocalizedStringKey
+    let emptyGlyph: String
+    let placeholderGlyph: String
+    let artworkShape: AnyShape
+}
+
+/// Albums, artists and playlists are listed identically: a loading, error or empty
+/// state until there is something to show, then the ephemeral entity the user
+/// navigated to, then their library, then the pagination trigger.
+///
+/// What actually differs is `LibrarySectionStyle` plus the store collection,
+/// coordinator route and service calls the section reaches for — so the section
+/// passes those in and keeps nothing else of its own.
+struct LibraryListView<Entity: LibraryEntity>: View {
+    let items: [Entity]
+    let ephemeral: Entity?
+    let pagination: PaginationState
+    let selectedId: String?
+    /// Selects an entry. `recordsHistory` is false only for the automatic first selection.
+    let select: @MainActor (String, _ recordsHistory: Bool) -> Void
+    let load: @MainActor (_ forceRefresh: Bool) async throws -> Void
+    let loadMore: @MainActor () async throws -> Void
+    let style: LibrarySectionStyle
+    /// The column's own filter field's prompt.
+    let filterPrompt: LocalizedStringKey
+    /// The row's second line, under the name, where the kind has one.
+    var subtitle: (Entity) -> String? = { _ in nil }
+
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+
+    @State private var filter = ""
+    @State private var columnWidth: CGFloat = 260
+
+    private var isCompactThumbnails: Bool {
+        columnWidth < 142 * UIScaleState.shared.scale
+    }
+
+    /// The loaded entries the filter leaves, by name and second line.
+    private var filteredItems: [Entity] {
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return items }
+        return items.filter {
+            $0.name.localizedStandardContains(query) || (subtitle($0)?.localizedStandardContains(query) ?? false)
+        }
+    }
+
+    /// Whether we have content to show (either the ephemeral entity or the library)
+    private var hasContent: Bool {
+        ephemeral != nil || !items.isEmpty
+    }
+
+    var body: some View {
+        // A ZStack, not a Group: a Group hands its `.task` to each branch, so switching
+        // between loading and the error started the load again, forever.
+        ZStack {
+            if pagination.isLoading, !hasContent {
+                LibraryListSkeleton(
+                    isCompact: isCompactThumbnails,
+                    circularArtwork: style.placeholderGlyph == "person.fill",
+                )
+            } else if let failure = pagination.failure, !hasContent {
+                VStack(spacing: 16) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                    Text(style.errorTitle)
+                        .font(.headline)
+                    Text(failure.message)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("action.try_again") {
+                        Task {
+                            await loadItems(forceRefresh: true)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .retryingWhenNetworkReturns {
+                        await loadItems(forceRefresh: true)
+                    }
+                }
+                .padding()
+            } else if !hasContent {
+                VStack(spacing: 16) {
+                    Image(systemName: style.emptyGlyph)
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                    Text(style.emptyTitle)
+                        .font(.headline)
+                    Text(style.emptyMessage)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding()
+            } else {
+                VStack(spacing: 0) {
+                    if !isCompactThumbnails {
+                        TextField(filterPrompt, text: $filter)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 8)
+                            .transition(.opacity)
+                    } else if !filter.isEmpty {
+                        Button {
+                            filter = ""
+                        } label: {
+                            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                                .font(.system(size: 15))
+                        }
+                        .buttonStyle(.plain)
+                        .help(filter)
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
+                    }
+
+                    ScrollView {
+                        LazyVStack(spacing: isCompactThumbnails ? 6 : 2) {
+                            // Back button when navigated from another section
+                            if !isCompactThumbnails, ephemeral != nil, let backTitle = navigationCoordinator.backNavigationTitle {
+                                Button {
+                                    navigationCoordinator.navigateBackward()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "chevron.left")
+                                            .font(.caption.weight(.semibold))
+                                        Text("nav.back_to \(backTitle)")
+                                            .font(.subheadline)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.bottom, 8)
+                            }
+
+                            // Ephemeral "Currently Viewing" section
+                            if let ephemeral {
+                                VStack(alignment: isCompactThumbnails ? .center : .leading, spacing: 8) {
+                                    if !isCompactThumbnails {
+                                        Text("nav.currently_viewing")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .textCase(.uppercase)
+                                    }
+
+                                    row(for: ephemeral)
+                                }
+
+                                if !items.isEmpty {
+                                    Divider()
+                                        .padding(.vertical, 8)
+
+                                    if !isCompactThumbnails {
+                                        Text("nav.your_library")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .textCase(.uppercase)
+                                    }
+                                }
+                            }
+
+                            let shown = filteredItems
+                            ForEach(shown) { item in
+                                row(for: item)
+                            }
+
+                            if shown.isEmpty {
+                                ContentUnavailableView.search(text: filter)
+                            } else if filter.isEmpty {
+                                LoadMoreRow(pagination: pagination, loadMore: loadMoreItems)
+                            }
+                        }
+                        .padding(.horizontal, isCompactThumbnails ? 6 : 8)
+                        .padding(.top, isCompactThumbnails ? 4 : 2)
+                        .padding(.bottom, 8)
+                        .trackpadScrollOptimized()
+                    }
+                    .scrollIndicators(isCompactThumbnails ? .never : .automatic)
+                    .background(CompactScrollbarConfigurator(isCompact: isCompactThumbnails))
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                    if abs(newWidth - columnWidth) > 1 {
+                        columnWidth = newWidth
+                    }
+                }
+            }
+        }
+        .task {
+            if items.isEmpty, !pagination.isLoading {
+                await loadItems()
+            }
+            selectFirstIfNeeded()
+        }
+        .onChange(of: items) { _, _ in
+            selectFirstIfNeeded()
+        }
+    }
+
+    private func row(for entity: Entity) -> some View {
+        LibraryRow(
+            entity: entity,
+            subtitle: subtitle(entity),
+            style: style,
+            isSelected: selectedId == entity.id,
+            isCompactThumbnails: isCompactThumbnails,
+            onSelect: {
+                select(entity.id, true)
+            },
+        )
+    }
+
+    /// The section always shows a detail, so entering it lands on the first entry. The
+    /// coordinator is told at this call site that the step is automatic, so it replaces the
+    /// route rather than recording a history entry the user never asked for.
+    private func selectFirstIfNeeded() {
+        guard selectedId == nil, let first = items.first else { return }
+        select(first.id, false)
+    }
+
+    /// A failure is recorded on `pagination`, where the toolbar's refresh leaves it too.
+    private func loadItems(forceRefresh: Bool = false) async {
+        try? await load(forceRefresh)
+    }
+
+    private func loadMoreItems() async {
+        try? await loadMore()
+    }
+}
+
+private struct LibraryRow<Entity: LibraryEntity>: View {
+    let entity: Entity
+    let subtitle: String?
+    let style: LibrarySectionStyle
+    let isSelected: Bool
+    let isCompactThumbnails: Bool
+    let onSelect: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var isHovering = false
+
+    private var accentColor: Color {
+        AccentColorState.shared.option.resolvedColor(for: colorScheme)
+    }
+
+    private var scale: CGFloat {
+        UIScaleState.shared.scale
+    }
+
+    /// +35% over the original 36pt size (~49pt), scaled by user UI scale.
+    private var artworkSize: CGFloat {
+        ((isCompactThumbnails ? 50 : 49) * scale).rounded()
+    }
+
+    var body: some View {
+        if isCompactThumbnails {
+            compactBody
+        } else {
+            expandedBody
+        }
+    }
+
+    private var compactBody: some View {
+        Button(action: onSelect) {
+            ZStack {
+                Artwork(
+                    images: entity.images,
+                    size: artworkSize,
+                    shape: style.artworkShape,
+                    symbol: style.placeholderGlyph,
+                    symbolFont: .system(size: 19),
+                    placeholderWhileLoading: true,
+                )
+                .overlay {
+                    style.artworkShape
+                        .stroke(isSelected ? accentColor : .clear, lineWidth: 2)
+                        .padding(1)
+                }
+                .scaleEffect(isHovering ? 1.06 : 1.0)
+                .allowsHitTesting(false)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: artworkSize + 14)
+            .background(
+                isSelected
+                    ? accentColor.opacity(isHovering ? 0.24 : 0.16)
+                    : Color.primary.opacity(isHovering ? 0.10 : 0),
+                in: .rect(cornerRadius: 10),
+            )
+            .contentShape(.rect(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .contentShape(.rect(cornerRadius: 10))
+        .accessibilityLabel(entity.name)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .help(entity.name)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.74), value: isHovering)
+        .animation(.easeOut(duration: 0.20), value: isSelected)
+    }
+
+    private var expandedBody: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 11) {
+                Artwork(
+                    images: entity.images,
+                    size: artworkSize,
+                    shape: style.artworkShape,
+                    symbol: style.placeholderGlyph,
+                    symbolFont: .system(size: 19),
+                    placeholderWhileLoading: true,
+                )
+                .frame(width: artworkSize, height: artworkSize)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(entity.name)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: artworkSize + 12, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                isSelected
+                    ? accentColor.opacity(isHovering ? 0.22 : 0.16)
+                    : Color.primary.opacity(isHovering ? 0.09 : 0),
+                in: .rect(cornerRadius: 10),
+            )
+            .contentShape(.rect(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .animation(.easeOut(duration: 0.18), value: isHovering)
+    }
+}
+
+/// Shrinks and converts the enclosing NSScrollView vertical scroller to a slim overlay style
+/// when collapsed into narrow thumbnail-rail mode, updating only when the mode changes so
+/// AppKit scroll tracking is never reset during scrolling.
+private struct CompactScrollbarConfigurator: NSViewRepresentable {
+    let isCompact: Bool
+
+    final class Coordinator {
+        var lastIsCompact: Bool?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context _: Context) -> NSView {
+        NSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.lastIsCompact != isCompact else { return }
+        coordinator.lastIsCompact = isCompact
+
+        DispatchQueue.main.async {
+            var current: NSView? = nsView
+            while let view = current {
+                if let scrollView = view as? NSScrollView {
+                    if isCompact {
+                        scrollView.scrollerStyle = .overlay
+                        scrollView.verticalScroller?.controlSize = .mini
+                    } else {
+                        scrollView.verticalScroller?.controlSize = .regular
+                    }
+                    break
+                }
+                current = view.superview
+            }
+        }
+    }
+}

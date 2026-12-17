@@ -1,0 +1,1670 @@
+//
+//  SyncedLyricsView.swift
+//  Spotifly
+//
+//  Vitrine / Apple Music-style word-by-word karaoke lyrics panel
+//
+
+import AppKit
+import SwiftUI
+@preconcurrency import Translation
+
+extension Notification.Name {
+    static let dismissLyricInsight = Notification.Name("GlidifyDismissLyricInsight")
+}
+
+struct SyncedLyricsView: View {
+    let track: Track?
+    var compact: Bool = false
+    var fontScale: CGFloat = 1.0
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(WindowState.self) private var windowState
+
+    private let lyricsStore = LyricsStore.shared
+    private let lyricsPrefs = LyricsPreferences.shared
+    private let translationStore = LyricsTranslationStore.shared
+    private let renderLifecycle = AppRenderLifecycle.shared
+
+    private var isRenderActive: Bool {
+        renderLifecycle.isWindowVisible && (!compact || !windowState.isFullScreenPlayer)
+    }
+
+    @State private var isManualScrolling = false
+    @State private var resumeTask: Task<Void, Never>?
+    @State private var lastScrolledLineId: String?
+    @State private var activeIndex: Int?
+    @State private var activeInsightLine: String?
+    @State private var maxSubtitleWidth: CGFloat = 460
+    @State private var offlineDownloadConfig: TranslationSession.Configuration?
+    @State private var dualAnimStart: Date?
+    @State private var dualAnimOpening: Bool = LyricsPreferences.shared.dualSubtitlesEnabled
+    @State private var dualAnimStartHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
+    @State private var dualAnimStartOpacity: Double = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
+    @State private var dualAnimDuration: Double = 0.44
+    @State private var dualSettledEnabled: Bool = LyricsPreferences.shared.dualSubtitlesEnabled
+    @State private var viewportHeight: CGFloat = 1
+    @State private var activeRowAnchorRatio: CGFloat = 0.36
+    @State private var dualLockedAnchorY: CGFloat = 0.36
+    @State private var deferredTranslateTask: Task<Void, Never>?
+
+    private var trackId: String? {
+        track?.id
+    }
+
+    var body: some View {
+        let state = lyricsStore.state(for: trackId)
+
+        Group {
+            switch state {
+            case .idle, .loading:
+                loadingState
+            case let .loaded(lyrics):
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: dualAnimStart == nil)) { context in
+                    let revealState = currentDualRevealState(at: context.date)
+                    lyricsScrollView(lyrics, revealState: revealState)
+                        .onChange(of: context.date) { _, newDate in
+                            finalizeDualAnimIfCompleted(at: newDate)
+                        }
+                }
+                .onAppear {
+                    let enabled = lyricsPrefs.dualSubtitlesEnabled
+                    dualAnimStart = nil
+                    dualAnimOpening = enabled
+                    dualAnimStartHeight = enabled ? 1.0 : 0.0
+                    dualAnimStartOpacity = enabled ? 1.0 : 0.0
+                    dualSettledEnabled = enabled
+                    triggerDualSubtitlesIfNeeded(lyrics)
+                }
+                .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
+                    animateDualReveal(enabled: enabled)
+                    deferredTranslateTask?.cancel()
+                    if enabled {
+                        deferredTranslateTask = Task {
+                            try? await Task.sleep(for: .milliseconds(48))
+                            guard !Task.isCancelled else { return }
+                            triggerDualSubtitlesIfNeeded(lyrics)
+                        }
+                    }
+                }
+                .onChange(of: trackId) { _, _ in
+                    triggerDualSubtitlesIfNeeded(lyrics)
+                }
+            case .unavailable:
+                emptyState(
+                    symbol: "quote.bubble",
+                    title: String(localized: "lyrics.unavailable"),
+                )
+            case .failed:
+                VStack(spacing: 12) {
+                    emptyState(
+                        symbol: "wifi.exclamationmark",
+                        title: String(localized: "lyrics.load_failed"),
+                    )
+                    if let track {
+                        Button("common.try_again") {
+                            Task {
+                                await lyricsStore.loadIfNeeded(
+                                    trackId: track.id,
+                                    imageURL: track.images.variants.first?.url,
+                                    trackName: track.name,
+                                    artistName: track.artistName,
+                                    albumName: track.albumName,
+                                    durationMs: track.durationMs,
+                                    force: true,
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: trackId) {
+            lastScrolledLineId = nil
+            activeIndex = nil
+            activeInsightLine = nil
+            isManualScrolling = false
+            resumeTask?.cancel()
+            deferredTranslateTask?.cancel()
+            let enabled = lyricsPrefs.dualSubtitlesEnabled
+            dualAnimStart = nil
+            dualAnimOpening = enabled
+            dualAnimStartHeight = enabled ? 1.0 : 0.0
+            dualAnimStartOpacity = enabled ? 1.0 : 0.0
+            dualSettledEnabled = enabled
+            guard let track else { return }
+            await lyricsStore.loadIfNeeded(
+                trackId: track.id,
+                imageURL: track.images.variants.first?.url,
+                trackName: track.name,
+                artistName: track.artistName,
+                albumName: track.albumName,
+                durationMs: track.durationMs,
+            )
+            if case let .loaded(loaded) = lyricsStore.state(for: track.id) {
+                triggerDualSubtitlesIfNeeded(loaded)
+                syncActiveIndex(for: loaded)
+            }
+        }
+    }
+
+    private func currentDualRevealState(at date: Date) -> DualRevealState {
+        guard let start = dualAnimStart else {
+            return dualSettledEnabled ? .shown : .hidden
+        }
+        let elapsed = max(0, date.timeIntervalSince(start))
+        let t = min(1.0, elapsed / max(dualAnimDuration, 0.01))
+
+        if dualAnimOpening {
+            // Stage 1: row space smoothly expands first (0 -> 70%); Stage 2: text fades & glides in (24% -> 100%).
+            let ht = min(1.0, t / 0.70)
+            let spaceEase = 1.0 - pow(1.0 - ht, 3.0)
+            let heightFraction = dualAnimStartHeight + (1.0 - dualAnimStartHeight) * CGFloat(spaceEase)
+
+            let tt = min(1.0, max(0.0, (t - 0.24) / 0.76))
+            let textEase = 1.0 - pow(1.0 - tt, 2.6)
+            let opacity = dualAnimStartOpacity + (1.0 - dualAnimStartOpacity) * textEase
+
+            return DualRevealState(
+                heightFraction: heightFraction,
+                textOpacity: opacity,
+                offsetY: CGFloat(1.0 - textEase) * -7.0,
+                isAnimating: t < 1.0,
+            )
+        } else {
+            // Stage 1: text gently nudges back and dissolves (0 -> 50%); Stage 2: space glides shut (16% -> 100%).
+            let tt = min(1.0, t / 0.50)
+            let fadeEase = tt * tt * (3.0 - 2.0 * tt)
+            let opacity = dualAnimStartOpacity * (1.0 - fadeEase)
+
+            let ht = min(1.0, max(0.0, (t - 0.16) / 0.84))
+            // Quintic smootherstep for zero-velocity start & velvet settle when collapsing.
+            let smoother = ht * ht * ht * (ht * (ht * 6.0 - 15.0) + 10.0)
+            let heightFraction = dualAnimStartHeight * CGFloat(1.0 - smoother)
+
+            return DualRevealState(
+                heightFraction: heightFraction,
+                textOpacity: opacity,
+                offsetY: CGFloat(fadeEase) * -6.0,
+                isAnimating: t < 1.0,
+            )
+        }
+    }
+
+    private func animateDualReveal(enabled: Bool) {
+        let now = Date()
+        let current = currentDualRevealState(at: now)
+        if dualAnimStart == nil {
+            dualLockedAnchorY = activeRowAnchorRatio
+        }
+        dualAnimOpening = enabled
+        dualAnimStartHeight = current.heightFraction
+        dualAnimStartOpacity = current.textOpacity
+        dualAnimDuration = enabled ? 0.44 : 0.42
+        dualAnimStart = now
+    }
+
+    private func finalizeDualAnimIfCompleted(at date: Date) {
+        guard let start = dualAnimStart else { return }
+        if date.timeIntervalSince(start) >= dualAnimDuration {
+            let finalEnabled = dualAnimOpening
+            DispatchQueue.main.async {
+                if let currentStart = dualAnimStart, date >= currentStart {
+                    dualSettledEnabled = finalEnabled
+                    dualAnimStart = nil
+                }
+            }
+        }
+    }
+
+    private func triggerDualSubtitlesIfNeeded(_ lyrics: TrackLyrics) {
+        guard lyricsPrefs.dualSubtitlesEnabled, let track else { return }
+        translationStore.ensureSongTranslated(trackId: track.id, lines: lyrics.lines, priorityIndex: activeIndex)
+    }
+
+    private func syncActiveIndex(for lyrics: TrackLyrics) {
+        guard lyrics.isSynced else {
+            if activeIndex != nil { activeIndex = nil }
+            return
+        }
+        let posMs = Int(playbackViewModel.interpolatedPositionMs)
+        let computed = lyrics.activeLineIndex(at: posMs)
+        if computed != activeIndex {
+            activeIndex = computed
+        }
+    }
+
+    private func openInsight(for lineText: String) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            activeInsightLine = lineText
+        }
+    }
+
+    private func toggleInsight(for lineText: String) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            if activeInsightLine == lineText {
+                activeInsightLine = nil
+            } else {
+                activeInsightLine = lineText
+            }
+        }
+    }
+
+    private func dismissInsight() {
+        guard activeInsightLine != nil else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            activeInsightLine = nil
+        }
+    }
+
+    // MARK: - Synced Scroll View
+
+    @ViewBuilder
+    private func lyricsScrollView(_ lyrics: TrackLyrics, revealState: DualRevealState) -> some View {
+        let dualEnabled = lyricsPrefs.dualSubtitlesEnabled
+        let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
+        let subtitleLineHeight = Self.cachedSubtitleLineHeight(fontSize: subtitleFontSize)
+
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    let rowStack = Group {
+                        Spacer().frame(height: compact ? 22 : 110)
+
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
+                            let isLineActive = lyrics.isSynced && index == activeIndex
+                            let showSlot = revealState.isVisible
+                            let subtitle = showSlot
+                                ? translationStore.translation(forLineText: line.rawText)
+                                : nil
+                            let showDualSkeleton = showSlot
+                                && subtitle == nil
+                                && !line.isInstrumental
+                                && translationStore.shouldShowDualSkeleton(for: line.rawText)
+                            VitrineLyricLineRow(
+                                line: line,
+                                isActive: isLineActive,
+                                distance: activeIndex.map { abs(index - $0) } ?? 0,
+                                isSynced: lyrics.isSynced,
+                                isManualScrolling: isManualScrolling,
+                                compact: compact,
+                                fontScale: fontScale,
+                                maxSubtitleWidth: maxSubtitleWidth,
+                                subtitleLineHeight: subtitleLineHeight,
+                                dualSubtitleText: subtitle,
+                                showsDualSkeleton: showDualSkeleton,
+                                dualRevealState: revealState,
+                                onTap: {
+                                    if lyrics.isSynced {
+                                        if index == activeIndex, !line.isInstrumental {
+                                            toggleInsight(for: line.rawText)
+                                        } else {
+                                            isManualScrolling = false
+                                            resumeTask?.cancel()
+                                            activeIndex = index
+                                            playbackViewModel.seek(to: UInt32(max(0, line.startTimeMs)))
+                                        }
+                                    } else if !line.isInstrumental {
+                                        toggleInsight(for: line.rawText)
+                                    }
+                                },
+                                onRequestInsight: {
+                                    guard !line.isInstrumental else { return }
+                                    toggleInsight(for: line.rawText)
+                                },
+                            )
+                            .onGeometryChange(for: CGFloat.self) { geo in
+                                guard isLineActive, viewportHeight > 2 else { return -1 }
+                                let frame = geo.frame(in: .named("lyricsViewport"))
+                                let denom = max(viewportHeight - frame.height, 1)
+                                return min(max(frame.minY / denom, 0.08), 0.85)
+                            } action: { ratio in
+                                if ratio > 0, dualAnimStart == nil {
+                                    activeRowAnchorRatio = ratio
+                                }
+                            }
+                            .id(line.id)
+                        }
+
+                        if let provider = lyrics.providerName, !provider.isEmpty {
+                            Text("lyrics.provider \(provider)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.40))
+                                .padding(.top, compact ? 8 : 16)
+                                .padding(.horizontal, 12)
+                        }
+
+                        Spacer().frame(height: compact ? 36 : 150)
+                    }
+
+                    if lyrics.lines.count <= 180 {
+                        VStack(
+                            alignment: lyrics.isRtlLanguage ? .trailing : .leading,
+                            spacing: compact ? 13 : 22,
+                        ) {
+                            rowStack
+                        }
+                        .padding(.horizontal, compact ? 8 : 16)
+                        .background {
+                            if activeInsightLine != nil {
+                                Color.clear
+                                    .contentShape(.rect)
+                                    .onTapGesture { dismissInsight() }
+                            }
+                        }
+                    } else {
+                        LazyVStack(
+                            alignment: lyrics.isRtlLanguage ? .trailing : .leading,
+                            spacing: compact ? 13 : 22,
+                        ) {
+                            rowStack
+                        }
+                        .padding(.horizontal, compact ? 8 : 16)
+                        .background {
+                            if activeInsightLine != nil {
+                                Color.clear
+                                    .contentShape(.rect)
+                                    .onTapGesture { dismissInsight() }
+                            }
+                        }
+                    }
+                }
+                .background {
+                    if activeInsightLine != nil {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture { dismissInsight() }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .dismissLyricInsight)) { _ in
+                    dismissInsight()
+                }
+                .coordinateSpace(name: "lyricsViewport")
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    let reserved = (compact ? 64 : 82) + (compact ? 24 : 44)
+                    let width = min(max(size.width - CGFloat(reserved), 160), 640)
+                    if abs(width - maxSubtitleWidth) > 12 {
+                        maxSubtitleWidth = width
+                    }
+                    if abs(size.height - viewportHeight) > 4 {
+                        viewportHeight = max(size.height, 1)
+                    }
+                }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.12),
+                            .init(color: .black, location: 0.86),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom,
+                    ),
+                )
+                .onScrollPhaseChange { _, newPhase in
+                    if newPhase == .interacting || newPhase == .decelerating {
+                        pauseAutoScrollTemporarily()
+                    }
+                }
+                .onChange(of: activeIndex) { _, newIndex in
+                    guard lyrics.isSynced, !isManualScrolling, let newIndex,
+                          newIndex < lyrics.lines.count
+                    else { return }
+                    let lineId = lyrics.lines[newIndex].id
+                    guard lineId != lastScrolledLineId else { return }
+                    lastScrolledLineId = lineId
+                    withAnimation(.easeInOut(duration: 0.42)) {
+                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                    }
+                }
+                .onChange(of: revealState.heightFraction) { _, _ in
+                    guard lyrics.isSynced, !isManualScrolling, let activeIndex,
+                          activeIndex < lyrics.lines.count
+                    else { return }
+                    let lineId = lyrics.lines[activeIndex].id
+                    lastScrolledLineId = lineId
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: dualLockedAnchorY))
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    if dualEnabled, let sourceToInstall = translationStore.applePackNeedsDownloadForSource {
+                        Button {
+                            offlineDownloadConfig = TranslationSession.Configuration(
+                                source: Locale.Language(identifier: sourceToInstall),
+                                target: Locale.Language(identifier: "ru"),
+                            )
+                        } label: {
+                            Label("lyrics.offline_download", systemImage: "arrow.down.circle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: .capsule)
+                                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    }
+
+                    if isManualScrolling && lyrics.isSynced {
+                        Button {
+                            isManualScrolling = false
+                            resumeTask?.cancel()
+                            if let activeIndex, activeIndex < lyrics.lines.count {
+                                let lineId = lyrics.lines[activeIndex].id
+                                withAnimation(.easeInOut(duration: 0.38)) {
+                                    proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                                }
+                            }
+                        } label: {
+                            Label("lyrics.sync_button", systemImage: "arrow.up.and.down.text.horizontal")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(.ultraThinMaterial, in: .capsule)
+                                .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    if let lineText = activeInsightLine {
+                        FloatingLyricInsightCard(
+                            track: track,
+                            lineText: lineText,
+                            compact: compact,
+                            onClose: dismissInsight,
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    }
+                }
+                .padding(.horizontal, compact ? 10 : 18)
+                .padding(.bottom, compact ? 10 : 20)
+                .animation(.easeInOut(duration: 0.24), value: isManualScrolling)
+                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: activeInsightLine)
+                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: translationStore.applePackNeedsDownloadForSource)
+            }
+        }
+        .translationTask(offlineDownloadConfig) { session in
+            do {
+                try await session.prepareTranslation()
+                let sourceId = offlineDownloadConfig?.source?.minimalIdentifier ?? "en"
+                await MainActor.run {
+                    translationStore.markApplePackInstalled(sourceCode: sourceId)
+                    offlineDownloadConfig = nil
+                    triggerDualSubtitlesIfNeeded(lyrics)
+                }
+            } catch {
+                await MainActor.run {
+                    offlineDownloadConfig = nil
+                }
+            }
+        }
+        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)") {
+            syncActiveIndex(for: lyrics)
+            guard lyrics.isSynced, isRenderActive else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(playbackViewModel.isPlaying ? 50 : 220))
+                guard !Task.isCancelled else { break }
+                syncActiveIndex(for: lyrics)
+            }
+        }
+    }
+
+    private func pauseAutoScrollTemporarily() {
+        isManualScrolling = true
+        resumeTask?.cancel()
+        resumeTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            isManualScrolling = false
+        }
+    }
+
+    // MARK: - Placeholders
+
+    private var loadingState: some View {
+        LyricsSkeleton(compact: compact)
+    }
+
+    private func emptyState(symbol: String, title: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.white.opacity(0.38))
+            Text(title)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(.white.opacity(0.55))
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+    }
+}
+
+// MARK: - Vitrine Line Row
+
+private struct VitrineLyricLineRow: View {
+    let line: TimedLyricLine
+    let isActive: Bool
+    let distance: Int
+    let isSynced: Bool
+    let isManualScrolling: Bool
+    let compact: Bool
+    var fontScale: CGFloat = 1.0
+    let maxSubtitleWidth: CGFloat
+    let subtitleLineHeight: CGFloat
+    let dualSubtitleText: String?
+    let showsDualSkeleton: Bool
+    let dualRevealState: DualRevealState
+    let onTap: () -> Void
+    let onRequestInsight: () -> Void
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(WindowState.self) private var windowState
+
+    private var isRenderActive: Bool {
+        AppRenderLifecycle.shared.isWindowVisible && (!compact || !windowState.isFullScreenPlayer)
+    }
+
+    @State private var isHovering = false
+
+    private var fontSize: CGFloat {
+        compact ? 19 : (30 * fontScale).rounded()
+    }
+
+    private var unsyncedFontSize: CGFloat {
+        compact ? 15 : (22 * fontScale).rounded()
+    }
+
+    private var inactiveOpacity: Double {
+        if !isSynced { return 0.9 }
+        if isHovering { return 0.92 }
+        if isManualScrolling { return 0.65 }
+        switch distance {
+        case 1: return 0.42
+        case 2: return 0.28
+        default: return 0.20
+        }
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: line.isRtl ? .trailing : .leading, spacing: 0) {
+                Group {
+                    if line.isInstrumental {
+                        if isActive {
+                            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
+                                VitrineBreakDots(
+                                    isActive: true,
+                                    positionMs: Int(playbackViewModel.interpolatedPositionMs),
+                                    startMs: line.startTimeMs,
+                                    endMs: line.endTimeMs,
+                                    fontSize: fontSize,
+                                )
+                            }
+                            .padding(.vertical, compact ? 4 : 8)
+                        } else {
+                            VitrineBreakDots(
+                                isActive: false,
+                                positionMs: line.startTimeMs,
+                                startMs: line.startTimeMs,
+                                endMs: line.endTimeMs,
+                                fontSize: fontSize,
+                            )
+                            .padding(.vertical, compact ? 4 : 8)
+                        }
+                    } else if !line.words.isEmpty && isSynced {
+                        if isActive {
+                            TimelineView(.animation(minimumInterval: compact ? 1.0 / 30.0 : 1.0 / 60.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
+                                KaraokeWordFlow(
+                                    words: line.words,
+                                    positionMs: Int(playbackViewModel.interpolatedPositionMs),
+                                    fontSize: fontSize,
+                                    isRtl: line.isRtl,
+                                    isActive: true,
+                                    inactiveOpacity: 1.0,
+                                )
+                            }
+                        } else {
+                            KaraokeWordFlow(
+                                words: line.words,
+                                positionMs: line.startTimeMs,
+                                fontSize: fontSize,
+                                isRtl: line.isRtl,
+                                isActive: false,
+                                inactiveOpacity: inactiveOpacity,
+                            )
+                        }
+                    } else {
+                        Text(line.rawText)
+                            .font(.system(size: isSynced ? fontSize : unsyncedFontSize, weight: .bold))
+                            .foregroundStyle(.white.opacity(isActive ? 1.0 : inactiveOpacity))
+                            .multilineTextAlignment(line.isRtl ? .trailing : .leading)
+                            .lineSpacing(2)
+                    }
+                }
+
+                if !line.isInstrumental, dualRevealState.isVisible, (dualSubtitleText?.isEmpty == false || showsDualSkeleton) {
+                    let dualOpacity: Double = if isActive || !isSynced {
+                        0.88
+                    } else if isHovering {
+                        0.82
+                    } else {
+                        inactiveOpacity * 0.88
+                    }
+                    let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
+
+                    DualSubtitleFadeContainer(
+                        dualSubtitleText: dualSubtitleText,
+                        showsDualSkeleton: showsDualSkeleton,
+                        dualRevealState: dualRevealState,
+                        sourceText: line.rawText,
+                        maxWidth: maxSubtitleWidth,
+                        fontSize: subtitleFontSize,
+                        lineHeight: subtitleLineHeight,
+                        topGap: compact ? 4 : 6,
+                        isRtl: line.isRtl,
+                        opacity: dualOpacity,
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: line.isRtl ? .trailing : .leading)
+            // Keep trailing room reserved permanently so hover badges never re-wrap long lines.
+            .padding(.leading, line.isRtl && isSynced ? (compact ? 64 : 82) : (compact ? 8 : 12))
+            .padding(.trailing, !line.isRtl && isSynced ? (compact ? 64 : 82) : (compact ? 8 : 12))
+            .padding(.vertical, compact ? 4 : 6)
+            .background(
+                RoundedRectangle(cornerRadius: compact ? 9 : 12)
+                    .fill(.white.opacity(isHovering && isSynced ? 0.08 : 0.0)),
+            )
+            .contentShape(.rect(cornerRadius: compact ? 9 : 12))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: line.isRtl ? .leading : .trailing) {
+            if isHovering && !line.isInstrumental {
+                HStack(spacing: 4) {
+                    Button(action: onRequestInsight) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(width: 24, height: 22)
+                            .background(.white.opacity(0.18), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .help("lyrics.tooltip.translation")
+
+                    if isSynced {
+                        Text(verbatim: formatTrackTime(milliseconds: line.startTimeMs))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.72))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.14), in: .capsule)
+                    }
+                }
+                .padding(.horizontal, compact ? 4 : 8)
+                .transition(.opacity)
+            }
+        }
+        .scaleEffect(isActive || !isSynced ? 1.0 : 0.955, anchor: line.isRtl ? .trailing : .leading)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .animation(.easeOut(duration: 0.28), value: isActive)
+        .animation(.easeOut(duration: 0.16), value: isHovering)
+        .animation(.easeOut(duration: 0.22), value: isManualScrolling)
+    }
+}
+
+// MARK: - Minimal Liquid Glass Translation, Genius & Word Breakdown Card
+
+private struct FloatingLyricInsightCard: View {
+    let track: Track?
+    let lineText: String
+    let compact: Bool
+    let onClose: () -> Void
+
+    @Environment(\.openSettings) private var openSettings
+
+    private let translationStore = LyricsTranslationStore.shared
+    private let geniusStore = GeniusStore.shared
+    private let wordStore = WordInsightStore.shared
+    private let prefs = LyricsPreferences.shared
+
+    @State private var translatedLine: String?
+    @State private var isTranslatingLine = false
+    @State private var translatedAnnotation: String?
+    @State private var isTranslatingAnnotation = false
+    @State private var selectedWordToken: String?
+
+    private var geniusState: GeniusLookupState {
+        guard let track else { return .notFound }
+        return geniusStore.state(for: track.id)
+    }
+
+    private var wordTokens: [String] {
+        WordInsightStore.tokenizeWords(from: lineText)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 7 : 10) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if LyricsTranslationStore.isLikelyRussian(lineText) {
+                        Text(verbatim: lineText)
+                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                    } else {
+                        if let translated = translatedLine ?? translationStore.translation(forLineText: lineText) {
+                            Text(verbatim: translated)
+                                .font(.system(size: compact ? 13.5 : 15.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .transition(.opacity)
+                        } else if isTranslatingLine {
+                            InsightTextSkeleton(lines: 1)
+                        } else {
+                            Text("lyrics.tooltip.translation_unavailable")
+                                .font(.system(size: compact ? 12.5 : 14))
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+
+                        interactiveWordTokensRow
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.70))
+                        .frame(width: 24, height: 24)
+                        .background(.white.opacity(0.10), in: .circle)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let token = selectedWordToken {
+                WordBreakdownPanel(
+                    wordToken: token,
+                    lineText: lineText,
+                    compact: compact,
+                    onClose: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            selectedWordToken = nil
+                        }
+                    },
+                )
+                .id(token)
+                .transition(.asymmetric(
+                    insertion: .opacity
+                        .combined(with: .offset(y: 6))
+                        .combined(with: .scale(scale: 0.985, anchor: .top)),
+                    removal: .opacity.combined(with: .offset(y: -4)),
+                ))
+            }
+
+            geniusFooter
+        }
+        .padding(.horizontal, compact ? 12 : 16)
+        .padding(.vertical, compact ? 10 : 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(0.36), radius: 22, y: 8)
+        .contentShape(.rect(cornerRadius: 18))
+        // Consume internal background taps so empty-space dismiss only closes on clicks outside the card.
+        .onTapGesture {}
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedWordToken)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: geniusState)
+        .task(id: "\(track?.id ?? "")|\(lineText)") {
+            selectedWordToken = nil
+            translatedAnnotation = nil
+            translatedLine = nil
+            await loadInsights()
+        }
+        .onChange(of: prefs.geniusTranslateToRussian) { _, enabled in
+            if enabled {
+                Task { await translateActiveAnnotationIfNeeded() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var interactiveWordTokensRow: some View {
+        let tokens = wordTokens
+        if tokens.isEmpty {
+            Text(verbatim: lineText)
+                .font(.system(size: compact ? 11 : 12))
+                .foregroundStyle(.white.opacity(0.46))
+        } else {
+            WordWrapLayout(
+                spaceWidth: compact ? 4 : 5,
+                lineSpacing: 4,
+                isRtl: false,
+                joinedFlags: Array(repeating: false, count: tokens.count),
+            ) {
+                ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
+                    let cleanToken = WordInsightStore.sanitizeWord(token)
+                    let isSelected = selectedWordToken?.caseInsensitiveCompare(cleanToken) == .orderedSame
+                    ClickableInsightWordChip(
+                        displayToken: token,
+                        isSelected: isSelected,
+                        compact: compact,
+                    ) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            if isSelected {
+                                selectedWordToken = nil
+                            } else {
+                                selectedWordToken = cleanToken
+                            }
+                        }
+                        if !isSelected {
+                            Task {
+                                await wordStore.lookupIfNeeded(word: cleanToken, inLine: lineText)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    @ViewBuilder
+    private var geniusFooter: some View {
+        switch geniusState {
+        case .missingToken:
+            HStack(spacing: 8) {
+                Button {
+                    openSettings()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Genius: \(String(localized: "soloist.open_settings"))")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(0.10), in: .capsule)
+                }
+                .buttonStyle(.plain)
+
+                if let track, let webURL = GeniusStore.webSearchURL(trackName: track.name, artistName: track.artistName) {
+                    Link(destination: webURL) {
+                        Text("Genius ↗")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+            }
+
+        case .idle, .loading:
+            InsightTextSkeleton(lines: 2)
+
+        case let .loaded(knowledge):
+            let referent = knowledge.bestReferent(forLine: lineText)
+            let rawBody = referent?.annotation ?? knowledge.songDescription
+            if let rawBody, !rawBody.isEmpty {
+                let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
+                let isShowingRussian = prefs.geniusTranslateToRussian && translatedAnnotation != nil
+                let displayBody = isShowingRussian ? (translatedAnnotation ?? rawBody) : rawBody
+                let langKey = isShowingRussian ? "ru" : "en"
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        ZStack(alignment: .topLeading) {
+                            Text(verbatim: displayBody)
+                                .font(.system(size: compact ? 11.5 : 12.5))
+                                .foregroundStyle(.white.opacity(0.84))
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("\(cacheKey)-\(langKey)")
+                                .transition(.asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .offset(y: 6))
+                                        .combined(with: .scale(scale: 0.985, anchor: .topLeading)),
+                                    removal: .opacity
+                                        .combined(with: .offset(y: -5)),
+                                ))
+                        }
+                        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: langKey)
+                    }
+                    .frame(maxHeight: compact ? 64 : 104)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                prefs.geniusTranslateToRussian.toggle()
+                            }
+                        } label: {
+                            Text(prefs.geniusTranslateToRussian ? "RU" : "EN")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white.opacity(prefs.geniusTranslateToRussian ? 0.95 : 0.65))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.white.opacity(prefs.geniusTranslateToRussian ? 0.22 : 0.10), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+
+                        if isTranslatingAnnotation && prefs.geniusTranslateToRussian {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini).tint(.white.opacity(0.65))
+                                Text("lyrics.tooltip.translating")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.white.opacity(0.50))
+                            }
+                            .transition(.opacity)
+                        }
+
+                        Spacer()
+
+                        if let url = referent?.url ?? knowledge.songURL {
+                            Link(destination: url) {
+                                Text("Genius ↗")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.56))
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("lyrics.tooltip.genius_no_annotation")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.48))
+            }
+
+        case .notFound:
+            EmptyView()
+
+        case let .failed(message):
+            Text(verbatim: message)
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.55))
+        }
+    }
+
+    private func loadInsights() async {
+        isTranslatingLine = true
+        async let lineTask = translationStore.ensureLineTranslated(lineText)
+        async let geniusTask: Void = {
+            guard let track else { return }
+            await geniusStore.loadIfNeeded(trackId: track.id, trackName: track.name, artistName: track.artistName)
+        }()
+
+        let lineResult = await lineTask
+        withAnimation(.easeOut(duration: 0.18)) {
+            translatedLine = lineResult
+            isTranslatingLine = false
+        }
+
+        _ = await geniusTask
+        await translateActiveAnnotationIfNeeded()
+    }
+
+    private func translateActiveAnnotationIfNeeded() async {
+        guard prefs.geniusTranslateToRussian,
+              let track,
+              case let .loaded(knowledge) = geniusStore.state(for: track.id)
+        else { return }
+
+        let referent = knowledge.bestReferent(forLine: lineText)
+        guard let body = referent?.annotation ?? knowledge.songDescription else { return }
+        let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
+
+        if let cached = translationStore.translatedAnnotation(forKey: cacheKey) {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                translatedAnnotation = cached
+            }
+            return
+        }
+        isTranslatingAnnotation = true
+        let translated = await translationStore.ensureLongTextTranslated(body, cacheKey: cacheKey)
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            translatedAnnotation = translated
+            isTranslatingAnnotation = false
+        }
+    }
+}
+
+private struct ClickableInsightWordChip: View {
+    let displayToken: String
+    let isSelected: Bool
+    let compact: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: displayToken)
+                .font(.system(size: compact ? 11.5 : 12.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.white.opacity(isSelected ? 1.0 : (isHovering ? 0.90 : 0.62)))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(.white.opacity(isSelected ? 0.24 : (isHovering ? 0.12 : 0.05))),
+                )
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.white.opacity(0.32), lineWidth: 0.75)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(isHovering ? 1.03 : 1.0)
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
+        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isSelected)
+    }
+}
+
+private struct WordBreakdownPanel: View {
+    let wordToken: String
+    let lineText: String
+    let compact: Bool
+    let onClose: () -> Void
+
+    private let wordStore = WordInsightStore.shared
+    private let dictionaryStore = OfflineDictionaryStore.shared
+    @Environment(\.openSettings) private var openSettings
+
+    private var insight: WordInsightResult? {
+        wordStore.result(for: wordToken, inLine: lineText)
+    }
+
+    private var isLoading: Bool {
+        wordStore.isLoading(word: wordToken, inLine: lineText)
+    }
+
+    private var didFail: Bool {
+        wordStore.didFail(word: wordToken, inLine: lineText)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(verbatim: insight?.lookupWord ?? wordToken.lowercased())
+                    .font(.system(size: compact ? 12.5 : 13.5, weight: .bold))
+                    .foregroundStyle(.white)
+
+                if let phonetic = insight?.phonetic, !phonetic.isEmpty {
+                    Text(verbatim: phonetic)
+                        .font(.system(size: compact ? 11 : 11.5))
+                        .foregroundStyle(.white.opacity(0.58))
+                }
+
+                if let pos = insight?.contextualPOS, !pos.isEmpty {
+                    Text(verbatim: pos)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.14), in: .capsule)
+                }
+
+                if let lemma = insight?.lemma,
+                   lemma.caseInsensitiveCompare(wordToken) != .orderedSame,
+                   lemma.caseInsensitiveCompare(insight?.lookupWord ?? "") != .orderedSame
+                {
+                    Text(verbatim: "← \(lemma)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.52))
+                }
+
+                Spacer(minLength: 8)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 18, height: 18)
+                        .background(.white.opacity(0.08), in: .circle)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let insight {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !insight.translations.isEmpty {
+                        Text(verbatim: insight.translations.joined(separator: "  •  "))
+                            .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(spacing: 8) {
+                            Text("lyrics.tooltip.translation_unavailable")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.white.opacity(0.52))
+                            if !dictionaryStore.isInstalled {
+                                Button {
+                                    openSettings()
+                                } label: {
+                                    Text("lyrics.settings.dictionary_download")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(.white.opacity(0.14), in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if !insight.senses.isEmpty || !insight.corpusExamples.isEmpty {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(insight.senses) { sense in
+                                    VStack(alignment: .leading, spacing: 2.5) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                            if !sense.partOfSpeech.isEmpty {
+                                                Text(verbatim: sense.partOfSpeech)
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.54))
+                                            }
+                                            Text(verbatim: sense.definitionRu ?? sense.definitionEn)
+                                                .font(.system(size: compact ? 11 : 11.5))
+                                                .foregroundStyle(.white.opacity(0.84))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+
+                                        if sense.definitionRu != nil, !sense.definitionEn.isEmpty {
+                                            Text(verbatim: sense.definitionEn)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.white.opacity(0.45))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+
+                                        if let example = sense.example {
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                Text(verbatim: "“\(example.english)”")
+                                                    .font(.system(size: 10.5).italic())
+                                                    .foregroundStyle(.white.opacity(0.76))
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                if let exRu = example.russian {
+                                                    Text(verbatim: exRu)
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(.white.opacity(0.52))
+                                                        .fixedSize(horizontal: false, vertical: true)
+                                                }
+                                            }
+                                            .padding(.leading, 8)
+                                            .overlay(alignment: .leading) {
+                                                Rectangle()
+                                                    .fill(.white.opacity(0.22))
+                                                    .frame(width: 2)
+                                            }
+                                            .padding(.top, 1)
+                                        }
+
+                                        if !sense.synonyms.isEmpty {
+                                            Text(verbatim: "≈ \(sense.synonyms.joined(separator: ", "))")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.white.opacity(0.48))
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+
+                                if insight.senses.allSatisfy({ $0.example == nil }), !insight.corpusExamples.isEmpty {
+                                    ForEach(insight.corpusExamples) { ex in
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(verbatim: "“\(ex.english)”")
+                                                .font(.system(size: 10.5).italic())
+                                                .foregroundStyle(.white.opacity(0.76))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            if let exRu = ex.russian {
+                                                Text(verbatim: exRu)
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(.white.opacity(0.52))
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                        }
+                                        .padding(.leading, 8)
+                                        .overlay(alignment: .leading) {
+                                            Rectangle()
+                                                .fill(.white.opacity(0.22))
+                                                .frame(width: 2)
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: compact ? 105 : 150)
+                    }
+                }
+                .transition(.opacity)
+            } else if isLoading {
+                InsightTextSkeleton(lines: 2)
+            } else if didFail {
+                HStack(spacing: 8) {
+                    Text("lyrics.tooltip.translation_unavailable")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.56))
+                    if !dictionaryStore.isInstalled {
+                        Button {
+                            openSettings()
+                        } label: {
+                            Text("lyrics.settings.dictionary_download")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.white.opacity(0.14), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("common.try_again") {
+                        Task {
+                            await wordStore.lookupIfNeeded(word: wordToken, inLine: lineText, forceRetry: true)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.white.opacity(0.14), in: .capsule)
+                }
+            } else {
+                InsightTextSkeleton(lines: 2)
+                    .task {
+                        await wordStore.lookupIfNeeded(word: wordToken, inLine: lineText)
+                    }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.08), in: .rect(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.white.opacity(0.10), lineWidth: 0.6)
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: insight != nil)
+    }
+}
+
+// MARK: - Word-by-Word Flow & Sweep (Vitrine KaraokeLines)
+
+private struct KaraokeWordFlow: View {
+    let words: [TimedLyricWord]
+    let positionMs: Int
+    let fontSize: CGFloat
+    let isRtl: Bool
+    let isActive: Bool
+    let inactiveOpacity: Double
+
+    var body: some View {
+        WordWrapLayout(
+            spaceWidth: fontSize * 0.26,
+            lineSpacing: 2,
+            isRtl: isRtl,
+            joinedFlags: words.map(\.joined),
+        ) {
+            ForEach(words) { word in
+                KaraokeWordView(
+                    word: word,
+                    positionMs: Double(positionMs),
+                    fontSize: fontSize,
+                    isRtl: isRtl,
+                    isActive: isActive,
+                    inactiveOpacity: inactiveOpacity,
+                )
+            }
+        }
+    }
+}
+
+private struct KaraokeWordView: View {
+    let word: TimedLyricWord
+    let positionMs: Double
+    let fontSize: CGFloat
+    let isRtl: Bool
+    let isActive: Bool
+    let inactiveOpacity: Double
+
+    private static let liftAmount: CGFloat = 2.5
+    private static let floatMinMs: Double = 700
+    private static let floatLeadMs: Double = 80
+    private static let glowFromMs: Double = 900
+    private static let glowFullMs: Double = 2400
+    private static let glowFadeMs: Double = 450
+    private static let glowRadius: CGFloat = 9
+    private static let dimAlpha: Double = 0.30
+
+    private var sweepProgress: Double {
+        let span = max(Double(word.endTimeMs - word.startTimeMs), 1)
+        return min(max((positionMs - Double(word.startTimeMs)) / span, 0), 1)
+    }
+
+    /// Vitrine's critically damped float-up curve: `1 - (1 + x) * exp(-x)`.
+    private var lift: CGFloat {
+        let duration = max(Double(word.endTimeMs - word.startTimeMs), Self.floatMinMs)
+        let x = max(0, positionMs - Double(word.startTimeMs) + Self.floatLeadMs) / duration * 5.0
+        return Self.liftAmount * CGFloat(1.0 - (1.0 + x) * exp(-x))
+    }
+
+    /// Soft white bloom for held words (>= 900 ms).
+    private var glowIntensity: Double {
+        let held = Double(word.endTimeMs - word.startTimeMs)
+        guard held >= Self.glowFromMs else { return 0 }
+        let strength = min(1.0, (held - Self.glowFromMs) / (Self.glowFullMs - Self.glowFromMs) + 0.25)
+        let envelope: Double = if positionMs < Double(word.startTimeMs) {
+            0
+        } else if positionMs <= Double(word.endTimeMs) {
+            (positionMs - Double(word.startTimeMs)) / held
+        } else {
+            max(0, 1.0 - (positionMs - Double(word.endTimeMs)) / Self.glowFadeMs)
+        }
+        return strength * envelope
+    }
+
+    var body: some View {
+        let baseText = Text(word.text)
+            .font(.system(size: fontSize, weight: .bold))
+
+        if !isActive {
+            baseText
+                .foregroundStyle(.white.opacity(inactiveOpacity))
+        } else {
+            ZStack(alignment: .leading) {
+                // Unsung dim layer
+                baseText
+                    .foregroundStyle(.white.opacity(Self.dimAlpha))
+
+                // Lit layer swept with a feathered horizontal gradient mask
+                if sweepProgress > 0 {
+                    litLayer(baseText)
+                }
+            }
+            .offset(y: -lift)
+        }
+    }
+
+    @ViewBuilder
+    private func litLayer(_ text: Text) -> some View {
+        let styled = text
+            .foregroundStyle(.white)
+            .shadow(
+                color: glowIntensity > 0 ? .white.opacity(0.85 * glowIntensity) : .clear,
+                radius: glowIntensity > 0 ? Self.glowRadius * (0.5 + glowIntensity / 2) : 0,
+            )
+
+        if sweepProgress >= 1.0 {
+            styled
+        } else {
+            let feather = 0.28
+            let edgeEnd = sweepProgress * (1.0 + feather)
+            let edgeStart = max(0, edgeEnd - feather)
+            styled.mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .white, location: 0),
+                        .init(color: .white, location: edgeStart),
+                        .init(color: .clear, location: min(1, edgeEnd)),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: isRtl ? .trailing : .leading,
+                    endPoint: isRtl ? .leading : .trailing,
+                )
+            }
+        }
+    }
+}
+
+/// Custom SwiftUI Layout that wraps word views onto rows, respecting `joined` flags
+/// (no space before CJK syllables or split tokens) and RTL alignment.
+private struct WordWrapLayout: Layout {
+    let spaceWidth: CGFloat
+    let lineSpacing: CGFloat
+    let isRtl: Bool
+    let joinedFlags: [Bool]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let positions = computePositions(maxWidth: maxWidth, subviews: subviews)
+        return positions.totalSize
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let positions = computePositions(maxWidth: bounds.width, subviews: subviews)
+        for (index, subview) in subviews.enumerated() where index < positions.frames.count {
+            let frame = positions.frames[index]
+            let x = isRtl ? (bounds.maxX - frame.maxX) : (bounds.minX + frame.minX)
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size),
+            )
+        }
+    }
+
+    private func computePositions(maxWidth: CGFloat, subviews: Subviews) -> (frames: [CGRect], totalSize: CGSize) {
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxUsedWidth: CGFloat = 0
+
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(.unspecified)
+            let isJoined = index < joinedFlags.count ? joinedFlags[index] : false
+            let lead = (x > 0 && !isJoined) ? spaceWidth : 0
+
+            if x > 0 && x + lead + size.width > maxWidth {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+
+            let actualLead = x > 0 && !isJoined ? spaceWidth : 0
+            x += actualLead
+            let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            frames.append(rect)
+            x += size.width
+            rowHeight = max(rowHeight, size.height)
+            maxUsedWidth = max(maxUsedWidth, x)
+        }
+
+        let totalHeight = subviews.isEmpty ? 0 : (y + rowHeight)
+        return (frames, CGSize(width: maxUsedWidth, height: totalHeight))
+    }
+}
+
+// MARK: - Vitrine Instrumental Dots
+
+private struct VitrineBreakDots: View {
+    let isActive: Bool
+    let positionMs: Int
+    let startMs: Int
+    let endMs: Int
+    let fontSize: CGFloat
+
+    var body: some View {
+        let dotSize = fontSize * 0.50
+        let dotGap = fontSize * 0.27
+        let span = max(endMs - startMs, 1)
+        let progress = isActive ? min(max(Double(positionMs - startMs) / Double(span), 0), 1) : 0
+        let breath = isActive ? (0.85 + 0.27 * (0.5 + 0.5 * sin(Double(positionMs) / 636.0))) : 0.85
+
+        HStack(spacing: dotGap) {
+            ForEach(0 ..< 3, id: \.self) { idx in
+                let segStart = Double(idx) / 3.0
+                let segEnd = Double(idx + 1) / 3.0
+                let rawFill = isActive ? min(max((progress - segStart) / (segEnd - segStart), 0), 1) : 0
+                let easedFill = rawFill * rawFill * (3.0 - 2.0 * rawFill)
+                let wave = isActive
+                    ? (0.92 + 0.14 * (0.5 + 0.5 * sin(Double(positionMs) / 420.0 - Double(idx) * 0.85)))
+                    : 0.88
+                let opacity = isActive ? (0.28 + 0.68 * easedFill) : 0.25
+                let scale = isActive ? (wave * (0.94 + 0.14 * easedFill)) : breath * 0.90
+
+                Circle()
+                    .fill(.white.opacity(opacity))
+                    .shadow(color: .white.opacity(0.45 * easedFill), radius: 5 * easedFill)
+                    .frame(width: dotSize, height: dotSize)
+                    .scaleEffect(scale)
+            }
+        }
+    }
+}
+
+// MARK: - Dual Subtitle Fade-In & Smart Skeleton
+
+private struct DualHeightScaleLayout: Layout {
+    let fraction: CGFloat
+
+    func makeCache(subviews _: Subviews) -> CGSize? { nil }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGSize?) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        if fraction <= 0.001 {
+            return CGSize(width: proposal.width ?? 0, height: 0)
+        }
+        let natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        cache = natural
+        if fraction >= 0.999 {
+            return natural
+        }
+        return CGSize(width: natural.width, height: (natural.height * fraction).rounded(.toNearestOrAwayFromZero))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout CGSize?) {
+        guard let subview = subviews.first, fraction > 0.001 else { return }
+        let natural = cache ?? subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: natural.width, height: natural.height),
+        )
+    }
+}
+
+private extension SyncedLyricsView {
+    static var cachedLineHeights: [CGFloat: CGFloat] = [:]
+
+    static func cachedSubtitleLineHeight(fontSize: CGFloat) -> CGFloat {
+        if let hit = cachedLineHeights[fontSize] { return hit }
+        let nsFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let computed = ceil(nsFont.ascender - nsFont.descender + nsFont.leading)
+        cachedLineHeights[fontSize] = computed
+        return computed
+    }
+}
+
+private struct DualRevealState: Equatable {
+    let heightFraction: CGFloat
+    let textOpacity: Double
+    let offsetY: CGFloat
+    let isAnimating: Bool
+
+    var isVisible: Bool {
+        heightFraction > 0.001 || textOpacity > 0.001
+    }
+
+    static let shown = DualRevealState(
+        heightFraction: 1.0,
+        textOpacity: 1.0,
+        offsetY: 0,
+        isAnimating: false,
+    )
+
+    static let hidden = DualRevealState(
+        heightFraction: 0.0,
+        textOpacity: 0.0,
+        offsetY: 0,
+        isAnimating: false,
+    )
+}
+
+private struct DualSubtitleFadeContainer: View {
+    let dualSubtitleText: String?
+    let showsDualSkeleton: Bool
+    let dualRevealState: DualRevealState
+    let sourceText: String
+    let maxWidth: CGFloat
+    let fontSize: CGFloat
+    let lineHeight: CGFloat
+    let topGap: CGFloat
+    let isRtl: Bool
+    let opacity: Double
+
+    var body: some View {
+        DualHeightScaleLayout(fraction: dualRevealState.heightFraction) {
+            ZStack(alignment: isRtl ? .trailing : .leading) {
+                if let dualSubtitleText, !dualSubtitleText.isEmpty {
+                    Text(dualSubtitleText)
+                        .font(.system(size: fontSize, weight: .semibold))
+                        .foregroundStyle(.white.opacity(opacity))
+                        .multilineTextAlignment(isRtl ? .trailing : .leading)
+                        .transition(.opacity)
+                } else if showsDualSkeleton {
+                    DualSubtitleSkeleton(
+                        sourceText: sourceText,
+                        maxWidth: maxWidth,
+                        fontSize: fontSize,
+                        lineHeight: lineHeight,
+                        isRtl: isRtl,
+                        opacity: opacity,
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .padding(.top, topGap)
+            .opacity(dualRevealState.textOpacity)
+            .offset(y: dualRevealState.offsetY)
+            .animation(.easeOut(duration: 0.20), value: dualSubtitleText != nil)
+        }
+        .clipped()
+    }
+}
+
+private struct DualSubtitleSkeleton: View {
+    let sourceText: String
+    let maxWidth: CGFloat
+    let fontSize: CGFloat
+    let lineHeight: CGFloat
+    let isRtl: Bool
+    let opacity: Double
+
+    var body: some View {
+        let widths = LyricsTranslationEstimator.estimateLineWidths(
+            for: sourceText,
+            maxWidth: maxWidth,
+            fontSize: fontSize,
+        )
+        let barHeight = max(8, (fontSize * 0.62).rounded())
+
+        VStack(alignment: isRtl ? .trailing : .leading, spacing: 0) {
+            ForEach(Array(widths.enumerated()), id: \.offset) { _, width in
+                Capsule()
+                    .fill(.white.opacity(max(0.09, min(0.20, opacity * 0.24))))
+                    .frame(width: width, height: barHeight)
+                    .frame(height: lineHeight, alignment: .center)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}

@@ -1,0 +1,175 @@
+//
+//  LoggedInLifecycleModifier.swift
+//  Spotifly
+//
+//  Encapsulates startup and session lifecycle side effects for LoggedInView.
+//
+
+import SwiftUI
+
+struct LoggedInLifecycleModifier: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @Environment(PlayerModel.self) private var player
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(HomeService.self) private var homeService
+    @Environment(ProfileService.self) private var profileService
+    /// Only the debug hooks use these two.
+    @Environment(DeviceService.self) private var deviceService
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                // The session's, which outlives the window (`LoggedInSession`): this runs
+                // again when a window reopens on it, and each step is one that does nothing
+                // the second time, or only what a reopened window should, such as asking
+                // again for a start page that failed. The session follows the player from the
+                // sign-in (`AuthViewModel.startSession`), not from here.
+                //
+                // The profile and the start page are independent requests on the same grant, so
+                // they run together. Neither blocks: an app that cannot say who you are is
+                // still an app that plays music.
+                async let profile: () = profileService.loadForSession()
+                async let home: () = homeService.loadHome()
+                _ = await (profile, home)
+
+                #if DEBUG
+                    // Headless test scaffolding: SPOTIFLY_DEBUG_AUTOPLAY=1 starts
+                    // a fixed album shortly after launch, where a play goes, so
+                    // playback can be exercised without touching the UI. A
+                    // spotify: uri instead of 1 plays that.
+                    if let autoplay = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_AUTOPLAY"] {
+                        let uri = autoplay.hasPrefix("spotify:") ? autoplay : "spotify:album:1LVj9ljlwsn2DOsXkRDOeI"
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(5))
+                            debugLog("DebugAutoplay", "Starting \(uri)")
+                            await playbackViewModel.play(uri: uri)
+
+                            // SPOTIFLY_DEBUG_PAUSE_AFTER=<seconds>: pause through the
+                            // same PlaybackViewModel path the buttons use, then resume.
+                            if let pauseAfter = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_PAUSE_AFTER"],
+                               let seconds = Double(pauseAfter)
+                            {
+                                try? await Task.sleep(for: .seconds(seconds))
+                                debugLog("DebugAutoplay", "Pause")
+                                playbackViewModel.pause()
+                                try? await Task.sleep(for: .seconds(6))
+                                debugLog("DebugAutoplay", "Resume")
+                                playbackViewModel.resume()
+                            }
+
+                            // SPOTIFLY_DEBUG_NEXT_AFTER=<seconds>: skip twice, a
+                            // few seconds apart, as a full track is too long to wait for.
+                            if let nextAfter = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_NEXT_AFTER"],
+                               let seconds = Double(nextAfter)
+                            {
+                                for skip in 1 ... 2 {
+                                    try? await Task.sleep(for: .seconds(seconds))
+                                    debugLog("DebugAutoplay", "Next (\(skip))")
+                                    playbackViewModel.next()
+                                }
+                            }
+                        }
+                    }
+
+                    // SPOTIFLY_DEBUG_TRANSFER_TO=<device name> with
+                    // SPOTIFLY_DEBUG_TRANSFER_TO_AFTER=<seconds>: hand playback to that
+                    // device the way picking it in Speakers does.
+                    if let target = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_TRANSFER_TO"],
+                       let after = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_TRANSFER_TO_AFTER"],
+                       let seconds = Double(after)
+                    {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(seconds))
+                            guard let device = player.devices.first(where: { $0.name == target }) else {
+                                debugLog("DebugAutoplay", "No device named \(target); have \(player.devices.map(\.name))")
+                                return
+                            }
+                            debugLog("DebugAutoplay", "Handing playback to \(target)")
+                            let accepted = await deviceService.transferPlayback(to: device)
+                            debugLog("DebugAutoplay", "Transfer to \(target) \(accepted ? "accepted" : "rejected")")
+                        }
+                    }
+
+                    // SPOTIFLY_DEBUG_REINIT_AFTER=<seconds>: rebuild the session the way
+                    // Speakers → Reconnect does, and log what the bar holds before and
+                    // after. The model passes on changes only, so a rebuild that loses
+                    // the track shows nothing wrong anywhere else.
+                    if let reinitAfter = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_REINIT_AFTER"],
+                       let seconds = Double(reinitAfter)
+                    {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(seconds))
+                            debugLog("DebugAutoplay", "Rebuilding; before: \(debugPlaybackSummary())")
+                            await playbackViewModel.forceReinitialize()
+                            debugLog("DebugAutoplay", "Rebuilt: \(debugPlaybackSummary())")
+                            try? await Task.sleep(for: .seconds(3))
+                            debugLog("DebugAutoplay", "Rebuilt, 3 s on: \(debugPlaybackSummary())")
+                        }
+                    }
+
+                    // SPOTIFLY_DEBUG_RESUME_AFTER=<seconds>: press Play, as the bar's
+                    // button does. On another device's track, mirrored, that takes it over.
+                    if let resumeAfter = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_RESUME_AFTER"],
+                       let seconds = Double(resumeAfter)
+                    {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(seconds))
+                            debugLog("DebugAutoplay", "Resume; before: \(debugPlaybackSummary())")
+                            playbackViewModel.resume()
+                            try? await Task.sleep(for: .seconds(4))
+                            debugLog("DebugAutoplay", "Resumed, 4 s on: \(debugPlaybackSummary())")
+                        }
+                    }
+
+                    // SPOTIFLY_DEBUG_OPEN=<album, artist or playlist uri>: open that page, for
+                    // an id nothing in the app leads to, such as an album from another market.
+                    if let open = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_OPEN"] {
+                        debugLog("DebugAutoplay", "Opening \(open)")
+                        if let route = Route(contextUri: open) {
+                            navigationCoordinator.navigate(to: route)
+                        }
+                    }
+
+                    // SPOTIFLY_DEBUG_QUEUE_AFTER=<seconds>: queue a track, then an
+                    // album, through the path the context menus use: Connect commands to
+                    // the device that plays.
+                    if let queueAfter = ProcessInfo.processInfo.environment["SPOTIFLY_DEBUG_QUEUE_AFTER"],
+                       let seconds = Double(queueAfter)
+                    {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(seconds))
+                            debugLog("DebugAutoplay", "Queueing a track")
+                            await playbackViewModel.addToQueue(uri: "spotify:track:0Y9muyQw5qQ6l7ZMEkkUNG")
+                            try? await Task.sleep(for: .seconds(3))
+                            debugLog("DebugAutoplay", "Queueing an album")
+                            await playbackViewModel.addToQueue(uri: "spotify:album:1LVj9ljlwsn2DOsXkRDOeI")
+                        }
+                    }
+                #endif
+            }
+            // The two loads started here, asked for again when the network is back. Launched
+            // offline, the start page shows its error, and the sidebar has no profile and so no
+            // avatar, until the next launch. Here rather than on the start page, which may not
+            // be on screen when the network returns. A second profile request, from a return
+            // while the launch's is still out, is harmless; skipping it lost the only retry
+            // when that one then failed.
+            .retryingWhenNetworkReturns(if: store.homeErrorMessage != nil) { await homeService.refresh() }
+            .retryingWhenNetworkReturns(if: profileService.needsProfile) { await profileService.askAgain() }
+            // The connect, which the session's start makes (`AuthViewModel.startSession`), asked
+            // for again too, if it failed. It was asked again by this window's task, after the two
+            // loads, which tried at once after a failure, offline as well, and never again.
+            .retryingWhenNetworkReturns(if: !playbackViewModel.isInitialized) {
+                await playbackViewModel.initializeIfNeeded()
+            }
+    }
+
+    #if DEBUG
+        /// What the bar shows, and whether the player model agrees it is playing.
+        private func debugPlaybackSummary() -> String {
+            "uri=\(playbackViewModel.currentTrackUri ?? "nil") at \(playbackViewModel.interpolatedPositionMs)ms, "
+                + "playing=\(playbackViewModel.isPlaying), model playing=\(PlayerModel.shared.playback?.isPlaying == true), "
+                + "active=\(player.activeDeviceId ?? "nobody")"
+        }
+    #endif
+}
