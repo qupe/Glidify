@@ -8,6 +8,8 @@
 import SwiftUI
 
 struct ArtistsListView: View {
+    var isActive = true
+
     @Environment(AppStore.self) private var store
     @Environment(ArtistService.self) private var artistService
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
@@ -44,6 +46,7 @@ struct ArtistsListView: View {
                 artworkShape: AnyShape(.circle),
             ),
             filterPrompt: "library.filter.artists",
+            isActive: isActive,
         )
     }
 }

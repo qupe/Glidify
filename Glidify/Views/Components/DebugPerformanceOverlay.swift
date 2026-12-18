@@ -126,9 +126,8 @@ struct DebugPerformanceOverlay: View {
         )
         .overlay(
             Capsule()
-                .strokeBorder(.white.opacity(0.14), lineWidth: 1),
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1),
         )
-        .shadow(color: .black.opacity(0.42), radius: 14, y: 5)
     }
 
     // MARK: - Expanded HUD
@@ -167,9 +166,8 @@ struct DebugPerformanceOverlay: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(.white.opacity(0.14), lineWidth: 1),
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1),
         )
-        .shadow(color: .black.opacity(0.48), radius: 22, y: 8)
     }
 
     private var headerBar: some View {

@@ -465,6 +465,48 @@ final class AppStore {
         favoriteAddedAt.merge(addedAt) { min($0, $1) }
     }
 
+    /// Applies one Favorites page in a single store update so SwiftUI views invalidate once
+    /// per page instead of three separate times.
+    func applyFavoritesPage(tracks newTracks: [Track], addedAt: [String: Date], offset: Int) {
+        if !newTracks.isEmpty {
+            var updatedTracks = tracks
+            var updatedFavorites = favoriteTrackIds
+            var updatedResolved = resolvedFavoriteTrackIds
+            var pageIds: [String] = []
+            pageIds.reserveCapacity(newTracks.count)
+
+            for var track in newTracks {
+                if track.playCount == nil, let existingPlayCount = updatedTracks[track.id]?.playCount {
+                    track.playCount = existingPlayCount
+                }
+                updatedTracks[track.id] = track
+                updatedFavorites.insert(track.id)
+                updatedResolved.insert(track.id)
+                pageIds.append(track.id)
+            }
+
+            tracks = updatedTracks
+            favoriteTrackIds = updatedFavorites
+            resolvedFavoriteTrackIds = updatedResolved
+
+            if offset == 0 {
+                savedTrackIds = pageIds.uniqued()
+                favoriteAddedAt = addedAt
+            } else {
+                var seen = Set(savedTrackIds)
+                var merged = savedTrackIds
+                for id in pageIds where seen.insert(id).inserted {
+                    merged.append(id)
+                }
+                savedTrackIds = merged
+                favoriteAddedAt.merge(addedAt) { min($0, $1) }
+            }
+        } else if offset == 0 {
+            savedTrackIds = []
+            favoriteAddedAt = [:]
+        }
+    }
+
     // MARK: - Favorite Actions
 
     /// Add track to favorites (optimistic update)

@@ -99,9 +99,7 @@ struct NowPlayingBarView: View {
                         (proxy.size.width / 160).rounded() * 160
                     } action: { newWidth in
                         if newWidth > 0, newWidth != containerWidth {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                                containerWidth = newWidth
-                            }
+                            containerWidth = newWidth
                         }
                     }
             }
@@ -215,9 +213,7 @@ struct NowPlayingBarView: View {
                 .named("full_screen_player.menu")
 
                 Button {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        windowState.isInspectorPresented.toggle()
-                    }
+                    windowState.isInspectorPresented.toggle()
                 } label: {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 15, weight: .medium))

@@ -240,9 +240,16 @@ final class PerformanceMonitor: NSObject {
     @ObservationIgnored private var runLoopHistory: [Double] = []
     @ObservationIgnored private var cpuHistory: [Double] = []
     @ObservationIgnored private var windowPeakFrameMs: Double = 0
-    @ObservationIgnored private var idlePublishSkip = false
     @ObservationIgnored private var windowHasFrame = false
     @ObservationIgnored private var recent5sPeaks: [Double] = []
+    @ObservationIgnored private var metricsQueue = DispatchQueue(label: "com.qupe.Glidify.PerfMetrics", qos: .utility)
+    @ObservationIgnored private var mainThreadPort: thread_t = thread_t(MACH_PORT_NULL)
+    @ObservationIgnored private var isMetricsRunning = false
+    @ObservationIgnored private var isSamplingMetrics = false
+    @ObservationIgnored private var lastPublishTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastCacheSampleTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastCacheMemoryMB: Double = 0
+    @ObservationIgnored private var lastCacheDiskMB: Double = 0
 
     @ObservationIgnored private var worstFrameMs: Double = 0
     @ObservationIgnored private var hitchCount: Int = 0
@@ -340,8 +347,13 @@ final class PerformanceMonitor: NSObject {
             }
         }
 
+        if mainThreadPort == thread_t(MACH_PORT_NULL) {
+            mainThreadPort = mach_thread_self()
+        }
+        isMetricsRunning = true
+
         if publishTimer == nil {
-            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.publishSnapshot()
                 }
@@ -370,6 +382,11 @@ final class PerformanceMonitor: NSObject {
         if let scrollBoundsObserver {
             NotificationCenter.default.removeObserver(scrollBoundsObserver)
             self.scrollBoundsObserver = nil
+        }
+        isMetricsRunning = false
+        if mainThreadPort != thread_t(MACH_PORT_NULL) {
+            mach_port_deallocate(mach_task_self_, mainThreadPort)
+            mainThreadPort = thread_t(MACH_PORT_NULL)
         }
         lastTimestamp = 0
         runLoopTurnStart = 0
@@ -1045,13 +1062,44 @@ final class PerformanceMonitor: NSObject {
         }
     }
 
-    private func publishSnapshot() {
-        if !isRecording {
-            idlePublishSkip.toggle()
-            if idlePublishSkip { return }
+    private func scheduleProcessMetricsSample(now: CFTimeInterval) {
+        guard isMetricsRunning, !isSamplingMetrics else { return }
+        let mainPort = mainThreadPort
+        guard mainPort != thread_t(MACH_PORT_NULL) else { return }
+        let shouldSampleCache = (now - lastCacheSampleTime) >= 2.0 || lastCacheSampleTime == 0
+        if shouldSampleCache {
+            lastCacheSampleTime = now
         }
+        isSamplingMetrics = true
+        metricsQueue.async { [weak self] in
+            let proc = Self.sampleProcessMetrics(mainPort: mainPort)
+            let cacheMemMB = shouldSampleCache ? Double(URLCache.shared.currentMemoryUsage) / (1024.0 * 1024.0) : nil
+            let cacheDiskMB = shouldSampleCache ? Double(URLCache.shared.currentDiskUsage) / (1024.0 * 1024.0) : nil
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSamplingMetrics = false
+                guard self.isMetricsRunning else { return }
+                self.lastTotalCPU = proc.totalCPU
+                self.lastMainCPU = proc.mainCPU
+                self.lastMemoryMB = proc.memoryMB
+                self.lastThreads = proc.threadCount
+                if let cacheMemMB, let cacheDiskMB {
+                    self.lastCacheMemoryMB = cacheMemMB
+                    self.lastCacheDiskMB = cacheDiskMB
+                }
+            }
+        }
+    }
+
+    private func publishSnapshot() {
         let now = CACurrentMediaTime()
         let isScrollActive = (now - lastScrollEventTime) < 0.35
+        // Defer HUD SwiftUI redraws slightly during active live scrolling so the overlay never competes
+        // with track-table cell creation; DisplayLink/RunLoop telemetry stays real-time.
+        if !isRecording, isScrollActive, (now - lastPublishTime) < 1.0 {
+            return
+        }
+        lastPublishTime = now
 
         let bucketFrameMs = max(windowHasFrame ? windowPeakFrameMs : 0, windowRunLoopPeakMs, windowDispatchLagMs)
         let bucketRLMs = windowRunLoopPeakMs
@@ -1075,8 +1123,8 @@ final class PerformanceMonitor: NSObject {
                 frameHistory.removeFirst(frameHistory.count - 90)
             }
             recent5sPeaks.append(bucketFrameMs)
-            if recent5sPeaks.count > 20 {
-                recent5sPeaks.removeFirst(recent5sPeaks.count - 20)
+            if recent5sPeaks.count > 10 {
+                recent5sPeaks.removeFirst(recent5sPeaks.count - 10)
             }
         }
 
@@ -1085,8 +1133,8 @@ final class PerformanceMonitor: NSObject {
             runLoopHistory.removeFirst(runLoopHistory.count - 90)
         }
         recent5sRunLoopPeaks.append(bucketRLMs)
-        if recent5sRunLoopPeaks.count > 20 {
-            recent5sRunLoopPeaks.removeFirst(recent5sRunLoopPeaks.count - 20)
+        if recent5sRunLoopPeaks.count > 10 {
+            recent5sRunLoopPeaks.removeFirst(recent5sRunLoopPeaks.count - 10)
         }
 
         var avgMs = 0.0
@@ -1110,13 +1158,10 @@ final class PerformanceMonitor: NSObject {
             onePercentLow = slowAvg > 0 ? min(Double(refreshRateHz), 1000.0 / slowAvg) : 0
         }
 
-        let proc = Self.sampleProcessMetrics()
-        lastTotalCPU = proc.totalCPU
-        lastMainCPU = proc.mainCPU
-        lastMemoryMB = proc.memoryMB
-        lastThreads = proc.threadCount
+        // Sample Mach thread stats & URLCache off the Main Thread so the HUD never stalls rendering.
+        scheduleProcessMetricsSample(now: now)
 
-        cpuHistory.append(proc.totalCPU)
+        cpuHistory.append(lastTotalCPU)
         if cpuHistory.count > 60 {
             cpuHistory.removeFirst(cpuHistory.count - 60)
         }
@@ -1127,13 +1172,11 @@ final class PerformanceMonitor: NSObject {
             appendTrace(
                 category: .stat,
                 screen: contextProvider?() ?? "App",
-                message: String(format: "FPS:%.0f 1%%:%.0f RL:%.1fms LAG:%.1fms CPU:%.0f%% MAIN:%.0f%% RAM:%.0fM THR:%d", fps, onePercentLow, bucketRLMs, bucketLagMs, proc.totalCPU, proc.mainCPU, proc.memoryMB, proc.threadCount),
+                message: String(format: "FPS:%.0f 1%%:%.0f RL:%.1fms LAG:%.1fms CPU:%.0f%% MAIN:%.0f%% RAM:%.0fM THR:%d", fps, onePercentLow, bucketRLMs, bucketLagMs, lastTotalCPU, lastMainCPU, lastMemoryMB, lastThreads),
                 now: now,
             )
         }
 
-        let cacheMemMB = Double(URLCache.shared.currentMemoryUsage) / (1024.0 * 1024.0)
-        let cacheDiskMB = Double(URLCache.shared.currentDiskUsage) / (1024.0 * 1024.0)
         let peak5s = recent5sPeaks.max() ?? bucketFrameMs
         let rlPeak5s = recent5sRunLoopPeaks.max() ?? bucketRLMs
 
@@ -1158,19 +1201,19 @@ final class PerformanceMonitor: NSObject {
             frameHistoryMs: frameHistory,
             runLoopHistoryMs: runLoopHistory,
             cpuHistory: cpuHistory,
-            totalCPUPercent: proc.totalCPU,
-            mainThreadCPUPercent: proc.mainCPU,
-            memoryMB: proc.memoryMB,
-            threadCount: proc.threadCount,
-            urlCacheMemoryMB: cacheMemMB,
-            urlCacheDiskMB: cacheDiskMB,
+            totalCPUPercent: lastTotalCPU,
+            mainThreadCPUPercent: lastMainCPU,
+            memoryMB: lastMemoryMB,
+            threadCount: lastThreads,
+            urlCacheMemoryMB: lastCacheMemoryMB,
+            urlCacheDiskMB: lastCacheDiskMB,
             hitchCount: hitchCount,
             freezeCount: freezeCount,
             recentSpikes: recentSpikes,
         )
     }
 
-    private static func sampleProcessMetrics() -> (totalCPU: Double, mainCPU: Double, memoryMB: Double, threadCount: Int) {
+    private nonisolated static func sampleProcessMetrics(mainPort: thread_t) -> (totalCPU: Double, mainCPU: Double, memoryMB: Double, threadCount: Int) {
         var memoryMB = 0.0
         var vmInfo = task_vm_info_data_t()
         var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -1193,7 +1236,6 @@ final class PerformanceMonitor: NSObject {
            let list = threadList
         {
             totalThreads = Int(threadCount)
-            let mainPort = mach_thread_self()
             for i in 0 ..< totalThreads {
                 let thread = list[i]
                 var info = thread_basic_info_data_t()
@@ -1212,7 +1254,6 @@ final class PerformanceMonitor: NSObject {
                 }
                 mach_port_deallocate(mach_task_self_, thread)
             }
-            mach_port_deallocate(mach_task_self_, mainPort)
             let listSize = vm_size_t(totalThreads * MemoryLayout<thread_t>.stride)
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), listSize)
         }

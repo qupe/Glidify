@@ -49,11 +49,10 @@ final class WindowState {
         let win = NSApp.mainWindow ?? NSApp.keyWindow
         let key = ObjectIdentifier(self)
         ScrollCursorLock.shared.setScrolling(true, key: key, window: win)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-            isSidebarVisible.toggle()
-        }
+        // Lock cursor rasterization during the unified 260ms sidebar slide animation.
+        isSidebarVisible.toggle()
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(420))
+            try? await Task.sleep(for: .milliseconds(320))
             ScrollCursorLock.shared.setScrolling(false, key: key, window: win)
         }
     }

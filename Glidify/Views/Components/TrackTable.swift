@@ -112,11 +112,21 @@ struct TrackTable<Header: View>: View {
         let rowsRevision: Int
     }
 
+    private struct VisibleWindow: Equatable {
+        var start: Int
+        var end: Int
+    }
+
     @State private var sortColumn: SortColumn = .number
     @State private var sortAscending = true
     @State private var selection: TrackTableRow.ID?
     @State private var cachedSortedRows: [TrackTableRow] = []
     @State private var isScrolling = false
+    @State private var visibleWindow = VisibleWindow(start: 0, end: 32)
+    @State private var headerHeight: CGFloat = 240
+    @State private var viewportHeight: CGFloat = 760
+    @State private var viewportWidth: CGFloat = 960
+    @State private var scrollPosition = ScrollPosition(edge: .top)
     /// The track the menu's "New Playlist…" was chosen for. Held here: a menu's content cannot
     /// present anything of its own.
     @State private var newPlaylistTrackId: String?
@@ -197,61 +207,100 @@ struct TrackTable<Header: View>: View {
 
     var body: some View {
         let _ = PerfProbe.recordRender("TrackTable.\(currentSection)")
-        ScrollViewReader { proxy in
-            table
-                .onReceive(NotificationCenter.default.publisher(for: .scrollToCurrentTrack)) { _ in
-                    guard let currentRowId else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(currentRowId, anchor: .center)
-                    }
+        table
+            .onReceive(NotificationCenter.default.publisher(for: .scrollToCurrentTrack)) { _ in
+                guard let currentRowId,
+                      let idx = displayedRows.firstIndex(where: { $0.id == currentRowId || $0.track.uri == playbackViewModel.currentTrackUri })
+                else { return }
+                let s = UIScaleState.shared.scale
+                let rowStride = (48 * s).rounded() + 2
+                let targetY = max(0, headerHeight + CGFloat(idx) * rowStride - viewportHeight * 0.4)
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    scrollPosition.scrollTo(y: targetY)
                 }
-        }
+            }
     }
 
     private var table: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                header()
+        let s = UIScaleState.shared.scale
+        let rowHeight = (48 * s).rounded()
+        let rowSpacing: CGFloat = 2
+        let rowStride = rowHeight + rowSpacing
+        let albumColWidth = min(340 * s, max(120 * s, (viewportWidth * 0.27).rounded()))
+        let totalRows = displayedRows.count
+        let safeStart = totalRows > 0 ? min(max(0, visibleWindow.start), totalRows - 1) : 0
+        let safeEnd = totalRows > 0 ? min(totalRows, max(safeStart + 1, visibleWindow.end)) : 0
+        let totalListHeight = totalRows > 0
+            ? max(0, CGFloat(totalRows) * rowStride - rowSpacing)
+            : 0
 
-                headerBar
-                Divider()
-                    .opacity(0.6)
+        return ScrollView {
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    header()
+
+                    headerBar
+                    Divider()
+                        .opacity(0.6)
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    (proxy.size.height / 4).rounded() * 4
+                } action: { h in
+                    if h > 0, abs(h - headerHeight) >= 4 {
+                        headerHeight = h
+                    }
+                }
 
                 let playingUri = playbackViewModel.currentTrackUri
                 let playbackActive = playbackViewModel.isPlaying
 
-                LazyVStack(spacing: 2) {
-                    ForEach(Array(displayedRows.enumerated()), id: \.element.id) { index, row in
-                        let isRowPlaying = row.isPlaying(currentRowId: currentRowId, playingUri: playingUri)
-                        let rowView = TrackTableRowView(
-                            row: row,
-                            columns: columns,
-                            currentSection: currentSection,
-                            selectionId: selectionId,
-                            isPlaying: isRowPlaying,
-                            isPlaybackActive: isRowPlaying && playbackActive,
-                            isSelected: selection == row.id,
-                            isScrolling: isScrolling,
-                            onSelect: { selection = row.id },
-                            onPlay: { playRow(row) },
-                            onNewPlaylist: { newPlaylistTrackId = row.track.id },
-                        )
-                        .equatable()
-                        .id(row.id)
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: totalListHeight)
 
-                        if reorder != nil && isInListOrder {
-                            rowView
-                                .draggable(row.id)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard let droppedId = items.first,
-                                          droppedId != row.id
-                                    else { return false }
-                                    reorder?(droppedId, index)
-                                    return true
+                    if totalRows > 0 {
+                        VStack(spacing: rowSpacing) {
+                            ForEach(displayedRows[safeStart ..< safeEnd]) { row in
+                                let isRowPlaying = row.isPlaying(currentRowId: currentRowId, playingUri: playingUri)
+                                let rowView = TrackTableRowView(
+                                    row: row,
+                                    columns: columns,
+                                    currentSection: currentSection,
+                                    selectionId: selectionId,
+                                    isPlaying: isRowPlaying,
+                                    isPlaybackActive: isRowPlaying && playbackActive,
+                                    isSelected: selection == row.id,
+                                    isScrolling: isScrolling,
+                                    albumColWidth: albumColWidth,
+                                    onSelect: { selection = row.id },
+                                    onPlay: { playRow(row) },
+                                    onNewPlaylist: { newPlaylistTrackId = row.track.id },
+                                )
+                                .equatable()
+                                .layoutFirewall()
+                                .frame(height: rowHeight)
+                                .id(row.id)
+
+                                if reorder != nil && isInListOrder {
+                                    rowView
+                                        .draggable(row.id)
+                                        .dropDestination(for: String.self) { items, _ in
+                                            guard let droppedId = items.first,
+                                                  droppedId != row.id,
+                                                  let targetIndex = displayedRows.firstIndex(where: { $0.id == row.id })
+                                            else { return false }
+                                            reorder?(droppedId, targetIndex)
+                                            return true
+                                        }
+                                } else {
+                                    rowView
                                 }
-                        } else {
-                            rowView
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .offset(y: CGFloat(safeStart) * rowStride)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -260,8 +309,36 @@ struct TrackTable<Header: View>: View {
             .padding(.leading, libraryLeadingInset)
             .trackpadScrollOptimized()
         }
+        .scrollPosition($scrollPosition)
         .scrollEdgeEffectStyle(.hard, for: .top)
         .accessibilityIdentifier("scroll.trackTable.\(currentSection)")
+        .onScrollGeometryChange(for: VisibleWindow.self) { geo in
+            let viewH = max(geo.containerSize.height, 400)
+            let topInList = max(0, geo.contentOffset.y + geo.contentInsets.top - headerHeight)
+            let rawStart = Int(floor(topInList / rowStride))
+            let rawEnd = Int(ceil((topInList + viewH) / rowStride))
+            let overscan = 10
+            let qStart = max(0, ((rawStart - overscan) / 8) * 8)
+            let qEnd = max(qStart + 24, ((rawEnd + overscan + 7) / 8) * 8)
+            return VisibleWindow(start: qStart, end: qEnd)
+        } action: { _, next in
+            if next != visibleWindow {
+                visibleWindow = next
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            CGSize(
+                width: (proxy.size.width / 120).rounded() * 120,
+                height: (proxy.size.height / 40).rounded() * 40,
+            )
+        } action: { size in
+            if size.height > 0, size.height != viewportHeight {
+                viewportHeight = size.height
+            }
+            if size.width > 0, size.width != viewportWidth {
+                viewportWidth = size.width
+            }
+        }
         .onScrollPhaseChange { _, newPhase in
             let scrolling = (newPhase == .interacting || newPhase == .decelerating)
             if scrolling != isScrolling {
@@ -271,6 +348,7 @@ struct TrackTable<Header: View>: View {
         // One check for every row's heart, rather than one per row as it scrolls in; again when
         // the rows change, which a queue does at the same count.
         .task(id: rowsIdHash) {
+            guard currentSection != .favorites else { return }
             await trackService.ensureFavoriteStatuses(trackIds: rows.map(\.track.id))
         }
         .onChange(of: sortCacheKey, initial: true) { _, _ in
@@ -294,6 +372,7 @@ struct TrackTable<Header: View>: View {
 
     private var headerBar: some View {
         let s = UIScaleState.shared.scale
+        let albumColWidth = min(340 * s, max(120 * s, (viewportWidth * 0.27).rounded()))
         return HStack(spacing: 12 * s) {
             if columns.contains(.number) {
                 headerButton(column: .number, alignment: .trailing) {
@@ -311,7 +390,7 @@ struct TrackTable<Header: View>: View {
                 headerButton(column: .album, alignment: .leading) {
                     Text("table.album")
                 }
-                .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
+                .frame(width: albumColWidth, alignment: .leading)
             }
 
             if columns.contains(.added) {
@@ -326,9 +405,6 @@ struct TrackTable<Header: View>: View {
                     Text("table.plays")
                 }
                 .frame(width: 124 * s, alignment: .trailing)
-
-                Spacer(minLength: 16 * s)
-                    .frame(maxWidth: .infinity)
             }
 
             headerButton(column: .duration, alignment: .trailing) {
@@ -337,7 +413,7 @@ struct TrackTable<Header: View>: View {
             .frame(width: 52 * s, alignment: .trailing)
 
             Spacer()
-                .frame(width: 52 * s)
+                .frame(width: 56 * s)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
@@ -436,6 +512,7 @@ private struct TrackTableRowView: View, Equatable {
             && lhs.isPlaybackActive == rhs.isPlaybackActive
             && lhs.isSelected == rhs.isSelected
             && lhs.isScrolling == rhs.isScrolling
+            && lhs.albumColWidth == rhs.albumColWidth
     }
 
     let row: TrackTableRow
@@ -446,12 +523,25 @@ private struct TrackTableRowView: View, Equatable {
     let isPlaybackActive: Bool
     let isSelected: Bool
     let isScrolling: Bool
+    let albumColWidth: CGFloat
     let onSelect: () -> Void
     let onPlay: () -> Void
     let onNewPlaylist: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
+
+    private static let addedDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("dMMMyyyy")
+        return f
+    }()
+
+    private static let playCountFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
 
     private var accentColor: Color {
         AccentColorState.shared.option.resolvedColor(for: colorScheme)
@@ -472,62 +562,50 @@ private struct TrackTableRowView: View, Equatable {
                 .frame(width: 34 * s, alignment: .trailing)
             }
 
-            ZStack {
-                Color.clear
-                    .contentShape(.rect)
-                    .onTapGesture(count: 2, perform: onPlay)
-                    .onTapGesture(count: 1, perform: onSelect)
+            TitleCell(row: row, isPlaying: isPlaying, isHoveringRow: isHovering)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 12 * s) {
-                    TitleCell(row: row, isPlaying: isPlaying, isHoveringRow: isHovering)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if columns.contains(.album) {
-                        AlbumCell(row: row)
-                            .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
-                    }
-
-                    if columns.contains(.added) {
-                        Group {
-                            if let addedAt = row.addedAt {
-                                Text(addedAt, format: .dateTime.day().month(.abbreviated).year())
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Spacer()
-                            }
-                        }
-                        .font(.subheadline)
-                        .frame(width: 112 * s, alignment: .leading)
-                        .allowsHitTesting(false)
-                    }
-
-                    if columns.contains(.plays) {
-                        Group {
-                            if let playCount = row.track.playCount {
-                                Text(playCount, format: .number)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(verbatim: "—")
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .frame(width: 124 * s, alignment: .trailing)
-                        .allowsHitTesting(false)
-
-                        Spacer(minLength: 16 * s)
-                            .frame(maxWidth: .infinity)
-                    }
-
-                    Text(row.track.durationFormatted)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 52 * s, alignment: .trailing)
-                        .allowsHitTesting(false)
-                }
+            if columns.contains(.album) {
+                AlbumCell(row: row, isHoveringRow: isHovering)
+                    .frame(width: albumColWidth, alignment: .leading)
             }
+
+            if columns.contains(.added) {
+                Group {
+                    if let addedAt = row.addedAt {
+                        Text(verbatim: Self.addedDateFormatter.string(from: addedAt))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .font(.subheadline)
+                .frame(width: 112 * s, alignment: .leading)
+                .allowsHitTesting(false)
+            }
+
+            if columns.contains(.plays) {
+                Group {
+                    if let playCount = row.track.playCount {
+                        Text(verbatim: Self.playCountFormatter.string(from: NSNumber(value: playCount)) ?? "\(playCount)")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: "—")
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .font(.subheadline)
+                .monospacedDigit()
+                .frame(width: 124 * s, alignment: .trailing)
+                .allowsHitTesting(false)
+            }
+
+            Text(row.track.durationFormatted)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 52 * s, alignment: .trailing)
+                .allowsHitTesting(false)
 
             RowActions(
                 row: row,
@@ -541,16 +619,20 @@ private struct TrackTableRowView: View, Equatable {
         .padding(.horizontal, 10 * s)
         .frame(height: (48 * s).rounded())
         .background {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(rowBackground)
-                .overlay {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(accentColor.opacity(0.22), lineWidth: 0.75)
+            if isHovering || isSelected {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(rowBackground)
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(accentColor.opacity(0.22), lineWidth: 0.75)
+                        }
                     }
-                }
+            }
         }
-        .contentShape(.rect(cornerRadius: 8))
+        .contentShape(.rect)
+        .onTapGesture(count: 2, perform: onPlay)
+        .onTapGesture(count: 1, perform: onSelect)
         .onHover { hovering in
             if !isScrolling {
                 isHovering = hovering
@@ -610,7 +692,7 @@ private struct NumberCell: View {
                     .foregroundStyle(.tint)
                     .symbolEffect(.variableColor.iterative, isActive: isPlaybackActive)
             } else {
-                Text(row.number, format: .number)
+                Text(verbatim: "\(row.number)")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
@@ -639,7 +721,7 @@ private struct TitleCell: View {
         let _ = PerfProbe.recordRender("TrackTableRow")
         let s = UIScaleState.shared.scale
         HStack(spacing: 10 * s) {
-            Artwork(images: track.images, size: (32 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption)
+            Artwork(images: track.images, size: (32 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption, placeholderWhileLoading: true)
                 .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -647,7 +729,7 @@ private struct TitleCell: View {
                     .fontWeight(isPlaying ? .medium : .regular)
                     .foregroundStyle(isPlaying ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .allowsHitTesting(false)
-                if let artistId = track.artistId, navigationCoordinator.selectedArtistId != artistId {
+                if isHoveringRow, let artistId = track.artistId, navigationCoordinator.selectedArtistId != artistId {
                     ClickableMetadataText(text: track.artistName, font: .subheadline) {
                         navigationCoordinator.navigateToArtistSection(artistId: artistId)
                     }
@@ -677,11 +759,13 @@ private struct TitleCell: View {
 
 private struct AlbumCell: View {
     let row: TrackTableRow
+    let isHoveringRow: Bool
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
 
     var body: some View {
-        if let albumId = row.track.albumId, !row.album.isEmpty,
+        if isHoveringRow,
+           let albumId = row.track.albumId, !row.album.isEmpty,
            navigationCoordinator.selectedAlbumId != albumId
         {
             ClickableMetadataText(text: row.album, font: .body) {
@@ -691,6 +775,7 @@ private struct AlbumCell: View {
             Text(row.album)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -713,42 +798,55 @@ private struct RowActions: View {
         let isFavorite = store.isFavorite(row.track.id)
 
         HStack(spacing: 6) {
-            Button {
-                Task {
-                    do {
-                        try await trackService.toggleFavorite(trackId: row.track.id)
-                    } catch {
-                        playbackViewModel.errorMessage = String(localized: "error.update_favorite \(error.localizedDescription)")
+            if isHoveringRow {
+                Button {
+                    Task {
+                        do {
+                            try await trackService.toggleFavorite(trackId: row.track.id)
+                        } catch {
+                            playbackViewModel.errorMessage = String(localized: "error.update_favorite \(error.localizedDescription)")
+                        }
                     }
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isFavorite ? Color.red : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .scaleEffect(isHoveringHeart ? 1.18 : 1.0)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHoveringHeart)
+                        .contentShape(.rect)
                 }
-            } label: {
+                .buttonStyle(.plain)
+                .onHover { isHoveringHeart = $0 }
+                .named(.favoriteToggle(isFavorited: isFavorite))
+
+                Menu {
+                    RowMenu(row: row, currentSection: currentSection, selectionId: selectionId, newPlaylist: newPlaylist)
+                } label: {
+                    Label("action.more", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("action.more")
+            } else {
+                // Lightweight static glyphs while not hovered avoid mounting per-row
+                // AppKit NSPopUpButton menus and tracking areas across long track tables.
                 Image(systemName: isFavorite ? "heart.fill" : "heart")
                     .font(.system(size: 13))
                     .foregroundStyle(isFavorite ? Color.red : Color.secondary)
                     .frame(width: 24, height: 24)
-                    .scaleEffect(isHoveringHeart ? 1.18 : 1.0)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHoveringHeart)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .onHover { isHoveringHeart = $0 }
-            .opacity(isFavorite || isHoveringRow ? 1 : 0.45)
-            .named(.favoriteToggle(isFavorited: isFavorite))
+                    .opacity(isFavorite ? 1 : 0.45)
 
-            Menu {
-                RowMenu(row: row, currentSection: currentSection, selectionId: selectionId, newPlaylist: newPlaylist)
-            } label: {
-                Label("action.more", systemImage: "ellipsis")
-                    .labelStyle(.iconOnly)
+                Image(systemName: "ellipsis")
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
-                    .contentShape(.rect)
+                    .opacity(0.45)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .opacity(isHoveringRow ? 1 : 0.45)
-            .help("action.more")
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

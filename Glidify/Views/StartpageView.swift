@@ -311,7 +311,7 @@ struct StartpageView: View {
     // MARK: - Sections & Quick Picks
 
     private func focusTabBar(scale s: CGFloat) -> some View {
-        HStack(spacing: 6 * s) {
+        HStack(spacing: 2 * s) {
             ForEach(FocusTab.allCases, id: \.self) { tab in
                 let isSelected = focusTab == tab
                 Button {
@@ -322,20 +322,21 @@ struct StartpageView: View {
                     Text(tab.titleKey)
                         .font(.system(size: 12.5 * s, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 12 * s)
-                        .padding(.vertical, 6 * s)
+                        .padding(.horizontal, 14 * s)
+                        .padding(.vertical, 7 * s)
                         .background {
                             if isSelected {
                                 Capsule()
                                     .fill(Color.primary.opacity(0.14))
                             }
                         }
+                        .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
             }
         }
-        .padding(4 * s)
+        .padding(3 * s)
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 28 * s)
         .padding(.top, 10 * s)
@@ -878,11 +879,11 @@ private struct QuickPickTile: View {
             }
             .padding(6 * scale)
             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .contentShape(.rect(cornerRadius: corner))
             .scaleEffect(isHovering ? 1.015 : 1.0)
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .contentShape(.rect(cornerRadius: corner))
         .onHover { isHovering = $0 }
         .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
     }

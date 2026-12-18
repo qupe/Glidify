@@ -136,25 +136,21 @@ struct AlbumDetailView: View {
                         }
                     },
                 )
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 6)).combined(with: .scale(scale: 0.992, anchor: .top)),
-                    removal: .opacity,
-                ))
+                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.88), value: contentPhase)
+        .animation(.easeOut(duration: 0.16), value: contentPhase)
     }
 
     private func header(_ album: Album, tracks: [Track]) -> some View {
         let isSaved = store.userAlbumIds.contains(albumId)
-        let primaryGlow = headerPalette.first.map(ArtworkColorExtractor.luminousVariant) ?? ArtworkColorExtractor.defaultPalette[0]
 
         return DetailHeader(
             kind: album.releaseYear.map { String(localized: "detail.kind.album \($0)") } ?? String(localized: "detail.kind.album"),
             title: album.name,
         ) {
             Artwork.detailHeader(album.images, symbol: "music.note")
-                .shadow(color: primaryGlow.opacity(0.42), radius: 18, y: 6)
+                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
         } metadata: {
             HStack(spacing: 4) {
                 // Only an album that names its artist can offer the way to them.

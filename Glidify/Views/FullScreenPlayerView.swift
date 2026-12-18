@@ -167,24 +167,10 @@ struct FullScreenPlayerView: View {
     // MARK: - Top Controls
 
     private var topControls: some View {
-        let lyricsPrefs = LyricsPreferences.shared
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             if showLyrics && hasLyricsForTrack {
-                Button {
-                    lyricsPrefs.dualSubtitlesEnabled.toggle()
-                } label: {
-                    Image(systemName: lyricsPrefs.dualSubtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(lyricsPrefs.dualSubtitlesEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.85)))
-                }
-                .buttonStyle(PlayerControlButtonStyle(
-                    size: 34,
-                    baseFillOpacity: lyricsPrefs.dualSubtitlesEnabled ? 0.22 : 0.12,
-                    hoverFillOpacity: 0.28,
-                ))
-                .help("lyrics.dual_subtitles")
-                .accessibilityLabel("lyrics.dual_subtitles")
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                DualSubtitlesToggleButton()
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
 
             let lyricsActive = showLyrics && hasLyricsForTrack
@@ -533,115 +519,97 @@ private struct SpicyMeshBackdrop: View {
         let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
         let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
 
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            let minDim = min(w, h)
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { context in
+            let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
+            let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
+            let t = sample.phase
+            let liveEnergy = sample.energy
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
-                let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
-                let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
-                let t = sample.phase
-                let liveEnergy = sample.energy
+            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
+                let w = size.width
+                let h = size.height
+                let minDim = min(w, h)
+                let fullRect = CGRect(origin: .zero, size: size)
 
-                ZStack {
-                    // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
-                    Color(red: 0.03, green: 0.03, blue: 0.05)
+                // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
+                ctx.fill(Path(fullRect), with: .color(Color(red: 0.03, green: 0.03, blue: 0.05)))
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [c0.opacity(0.45), c3.opacity(0.35), Color.black.opacity(0.65)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: w, y: h),
+                    ),
+                )
 
-                    LinearGradient(
-                        colors: [c0.opacity(0.45), c3.opacity(0.35), Color.black.opacity(0.65)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing,
+                if let artImage {
+                    let resolved = ctx.resolve(artImage)
+                    let srcW = max(resolved.size.width, 1)
+                    let srcH = max(resolved.size.height, 1)
+                    let fillScale = max(w / srcW, h / srcH)
+                    let drawRect = CGRect(
+                        x: -srcW * fillScale * 0.5,
+                        y: -srcH * fillScale * 0.5,
+                        width: srcW * fillScale,
+                        height: srcH * fillScale,
                     )
 
-                    if let artImage {
-                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
-                            .equatable()
-                            .frame(width: w, height: h)
-                            .scaleEffect(1.58 + 0.03 * liveEnergy)
-                            .rotationEffect(.degrees(t * 14.0))
-                            .offset(x: cos(t * 0.55) * 46, y: sin(t * 0.45) * 34)
-                            .opacity(0.64)
+                    var art1 = ctx
+                    art1.opacity = 0.64
+                    art1.translateBy(x: w * 0.5 + cos(t * 0.55) * 46, y: h * 0.5 + sin(t * 0.45) * 34)
+                    art1.rotate(by: .degrees(t * 14.0))
+                    let s1 = 1.58 + 0.03 * liveEnergy
+                    art1.scaleBy(x: s1, y: s1)
+                    art1.draw(resolved, in: drawRect)
 
-                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
-                            .equatable()
-                            .frame(width: w, height: h)
-                            .scaleEffect(1.48)
-                            .rotationEffect(.degrees(-t * 11.0 + 125.0))
-                            .offset(x: sin(t * 0.42) * 42, y: cos(t * 0.50) * 32)
-                            .opacity(0.40)
-                            .blendMode(.screen)
-                    }
-
-                    // Broad, overlapping soft color lobes blending with the artwork waves
-                    // (avoiding small distinct circles floating on top).
-                    ZStack {
-                        auroraOrb(
-                            color: l0,
-                            diameter: minDim * 1.38,
-                            opacity: 0.40 + 0.12 * liveEnergy,
-                            x: w * (0.24 + 0.24 * sin(t * 0.78)),
-                            y: h * (0.34 + 0.28 * cos(t * 0.62)),
-                        )
-                        auroraOrb(
-                            color: l1,
-                            diameter: minDim * 1.44,
-                            opacity: 0.44 + 0.12 * liveEnergy,
-                            x: w * (0.76 + 0.22 * cos(t * 0.68)),
-                            y: h * (0.38 + 0.30 * sin(t * 0.74)),
-                        )
-                        auroraOrb(
-                            color: l2,
-                            diameter: minDim * 1.32,
-                            opacity: 0.36 + 0.10 * liveEnergy,
-                            x: w * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
-                            y: h * (0.72 + 0.22 * cos(t * 0.70)),
-                        )
-                        auroraOrb(
-                            color: l3,
-                            diameter: minDim * 1.28,
-                            opacity: 0.32 + 0.10 * liveEnergy,
-                            x: w * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
-                            y: h * (0.24 + 0.28 * cos(t * 0.58)),
-                        )
-                    }
-                    .frame(width: w, height: h)
-                    .blendMode(.screen)
-
-                    // Light edge readability scrim keeping lyrics sharp without hiding waves
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.16),
-                            Color.black.opacity(0.22),
-                            Color.black.opacity(0.34),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom,
-                    )
+                    var art2 = ctx
+                    art2.blendMode = .screen
+                    art2.opacity = 0.40
+                    art2.translateBy(x: w * 0.5 + sin(t * 0.42) * 42, y: h * 0.5 + cos(t * 0.50) * 32)
+                    art2.rotate(by: .degrees(-t * 11.0 + 125.0))
+                    art2.scaleBy(x: 1.48, y: 1.48)
+                    art2.draw(resolved, in: drawRect)
                 }
-                .frame(width: w, height: h)
-                .clipped()
+
+                // Broad, overlapping soft color lobes blending with the artwork waves
+                var orbs = ctx
+                orbs.blendMode = .screen
+                Self.drawOrb(in: &orbs, color: l0, diameter: minDim * 1.38, opacity: 0.40 + 0.12 * liveEnergy, x: w * (0.24 + 0.24 * sin(t * 0.78)), y: h * (0.34 + 0.28 * cos(t * 0.62)))
+                Self.drawOrb(in: &orbs, color: l1, diameter: minDim * 1.44, opacity: 0.44 + 0.12 * liveEnergy, x: w * (0.76 + 0.22 * cos(t * 0.68)), y: h * (0.38 + 0.30 * sin(t * 0.74)))
+                Self.drawOrb(in: &orbs, color: l2, diameter: minDim * 1.32, opacity: 0.36 + 0.10 * liveEnergy, x: w * (0.50 + 0.36 * sin(t * 0.56 + 1.4)), y: h * (0.72 + 0.22 * cos(t * 0.70)))
+                Self.drawOrb(in: &orbs, color: l3, diameter: minDim * 1.28, opacity: 0.32 + 0.10 * liveEnergy, x: w * (0.74 + 0.20 * sin(t * 0.88 + 2.6)), y: h * (0.24 + 0.28 * cos(t * 0.58)))
+
+                // Light edge readability scrim keeping lyrics sharp without hiding waves
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [Color.black.opacity(0.16), Color.black.opacity(0.22), Color.black.opacity(0.34)]),
+                        startPoint: CGPoint(x: w * 0.5, y: 0),
+                        endPoint: CGPoint(x: w * 0.5, y: h),
+                    ),
+                )
             }
         }
+        .allowsHitTesting(false)
     }
 
-    private func auroraOrb(color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) -> some View {
+    private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
         let clamped = min(0.95, opacity)
-        return Circle()
-            .fill(
-                RadialGradient(
-                    stops: [
-                        .init(color: color.opacity(clamped), location: 0.0),
-                        .init(color: color.opacity(clamped * 0.38), location: 0.48),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: diameter * 0.5,
-                ),
-            )
-            .frame(width: diameter, height: diameter)
-            .position(x: x, y: y)
+        let r = diameter * 0.5
+        let rect = CGRect(x: x - r, y: y - r, width: diameter, height: diameter)
+        ctx.fill(
+            Path(ellipseIn: rect),
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: color.opacity(clamped), location: 0.0),
+                    .init(color: color.opacity(clamped * 0.38), location: 0.48),
+                    .init(color: .clear, location: 1.0),
+                ]),
+                center: CGPoint(x: x, y: y),
+                startRadius: 0,
+                endRadius: r,
+            ),
+        )
     }
 }
 
@@ -719,6 +687,7 @@ private struct BeatReactiveArtwork: View {
         }
         .scaleEffect(isPlaying ? 1.0 : 0.94)
         .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
+        .allowsHitTesting(false)
     }
 
     private func resolveBeat() -> (kick: Double, bass: Double, beatIndex: Int) {
@@ -881,6 +850,28 @@ private struct FullScreenBottomRow: View {
 }
 
 // MARK: - Interactive Hover/Press Button Style
+
+private struct DualSubtitlesToggleButton: View {
+    private let lyricsPrefs = LyricsPreferences.shared
+
+    var body: some View {
+        let enabled = lyricsPrefs.dualSubtitlesEnabled
+        Button {
+            lyricsPrefs.dualSubtitlesEnabled.toggle()
+        } label: {
+            Image(systemName: enabled ? "captions.bubble.fill" : "captions.bubble")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.85)))
+        }
+        .buttonStyle(PlayerControlButtonStyle(
+            size: 34,
+            baseFillOpacity: enabled ? 0.22 : 0.12,
+            hoverFillOpacity: 0.28,
+        ))
+        .help("lyrics.dual_subtitles")
+        .accessibilityLabel("lyrics.dual_subtitles")
+    }
+}
 
 private struct PlayerControlButtonStyle: ButtonStyle {
     let size: CGFloat

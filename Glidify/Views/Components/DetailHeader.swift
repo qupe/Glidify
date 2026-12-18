@@ -22,34 +22,11 @@ struct DetailHeader<Art: View, Metadata: View, Actions: View>: View {
         132
     }
 
-    private nonisolated enum LayoutTier: Equatable {
-        case narrow
-        case regular
-        case wide
-
-        init(width: CGFloat) {
-            if width < 520 {
-                self = .narrow
-            } else if width >= 1040 {
-                self = .wide
-            } else {
-                self = .regular
-            }
-        }
-    }
-
-    @State private var tier: LayoutTier = .regular
-
     var body: some View {
         let s = UIScaleState.shared.scale
-        let isNarrow = tier == .narrow
-        let isWide = tier == .wide
-        let artSize: CGFloat = ((isWide ? 156 : Self.artSize) * s).rounded()
-        let layout = isNarrow
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12 * s))
-            : AnyLayout(HStackLayout(alignment: .bottom, spacing: (isWide ? 26 : 22) * s))
+        let artSize: CGFloat = (Self.artSize * s).rounded()
 
-        layout {
+        HStack(alignment: .bottom, spacing: 22 * s) {
             art
                 .frame(width: artSize, height: artSize)
 
@@ -58,7 +35,7 @@ struct DetailHeader<Art: View, Metadata: View, Actions: View>: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(title)
-                    .font(.system(size: ((isNarrow ? 24 : (isWide ? 34 : 30)) * s).rounded(), weight: .bold))
+                    .font(.system(size: (30 * s).rounded(), weight: .bold))
                     .lineLimit(2)
                     .padding(.top, 2 * s)
                     .padding(.bottom, 4 * s)
@@ -77,11 +54,10 @@ struct DetailHeader<Art: View, Metadata: View, Actions: View>: View {
                 .padding(.top, 12 * s)
             }
         }
-        .padding(.horizontal, (isNarrow ? 20 : (isWide ? 36 : 28)) * s)
+        .padding(.horizontal, 28 * s)
         .padding(.top, 16 * s)
-        .padding(.bottom, (isNarrow ? 16 : (isWide ? 20 : 18)) * s)
+        .padding(.bottom, 18 * s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: LayoutTier.self) { LayoutTier(width: $0.size.width) } action: { tier = $0 }
     }
 }
 

@@ -113,16 +113,11 @@ final class TrackService {
                 // See AlbumService.loadUserAlbums: a superseded run must not write.
                 try Task.checkCancellation()
 
-                let tracks = page.tracks
-                self.store.upsertTracks(tracks)
-
-                let trackIds = tracks.map(\.id)
-                if offset == 0 {
-                    self.store.setSavedTrackIds(trackIds, addedAt: page.addedAtByTrackId)
-                } else {
-                    self.store.appendSavedTrackIds(trackIds, addedAt: page.addedAtByTrackId)
-                }
-                self.store.markTracksAsFavorite(trackIds)
+                self.store.applyFavoritesPage(
+                    tracks: page.tracks,
+                    addedAt: page.addedAtByTrackId,
+                    offset: offset,
+                )
 
                 return (page.items?.count ?? 0, page.totalCount ?? 0)
             }

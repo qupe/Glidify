@@ -191,9 +191,7 @@ private struct CompactSidebarTopBarNav: View {
         let isHovered = hoveredKey == item.id
 
         return Button {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                navigationCoordinator.selectNavigationItem(item)
-            }
+            navigationCoordinator.selectNavigationItem(item)
         } label: {
             Image(systemName: item.icon)
                 .font(.system(size: 13 * scale, weight: isSelected ? .bold : .medium))

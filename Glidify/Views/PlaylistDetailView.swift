@@ -225,13 +225,10 @@ struct PlaylistDetailView: View {
                         }
                     },
                 )
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 6)).combined(with: .scale(scale: 0.992, anchor: .top)),
-                    removal: .opacity,
-                ))
+                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.88), value: contentPhase)
+        .animation(.easeOut(duration: 0.16), value: contentPhase)
     }
 
     /// The rows, each named by its item's uid: a playlist can hold one song twice, and moving
@@ -249,15 +246,13 @@ struct PlaylistDetailView: View {
     }
 
     private func header(_ playlist: Playlist, tracks: [Track]) -> some View {
-        let primaryGlow = headerPalette.first.map(ArtworkColorExtractor.luminousVariant) ?? ArtworkColorExtractor.defaultPalette[0]
-
-        return DetailHeader(
+        DetailHeader(
             kind: isOwner || !isFollowed ? String(localized: "detail.kind.playlist") : String(localized: "detail.kind.followed_playlist"),
             title: playlistName,
             description: playlistDescription,
         ) {
             Artwork.detailHeader(playlist.images, symbol: "music.note.list")
-                .shadow(color: primaryGlow.opacity(0.42), radius: 18, y: 6)
+                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
         } metadata: {
             Text(verbatim: metadataLine(
                 localizedTextString("metadata.by_owner", playlist.ownerName),

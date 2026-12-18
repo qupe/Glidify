@@ -19,6 +19,10 @@ import SwiftUI
 @MainActor
 final class PerfBenchRunner: NSObject {
     static let isEnabled = CommandLine.arguments.contains("--perf-bench")
+    static let isLyricsMode = CommandLine.arguments.contains("--perf-bench-lyrics")
+    static let isReproMode = CommandLine.arguments.contains("--perf-repro-user")
+    static let isAllMode = CommandLine.arguments.contains("--perf-bench-all")
+    static let isPanelsMode = CommandLine.arguments.contains("--perf-bench-panels")
     static var active: PerfBenchRunner?
 
     private struct PhaseResult {
@@ -29,7 +33,10 @@ final class PerfBenchRunner: NSObject {
         let avgFrameMs: Double
         let p95FrameMs: Double
         let maxVsyncMs: Double
+        let p95RunLoopMs: Double
         let maxRunLoopMs: Double
+        let rlOver16: Int
+        let rlOver33: Int
         let hitches: Int
         let freezes: Int
         let avgCPU: Double
@@ -44,6 +51,8 @@ final class PerfBenchRunner: NSObject {
     private var expectedMs: Double = 16.67
     private var refreshHz: Int = 60
     private var rlTurnStart: CFTimeInterval = 0
+    private var rlTurnStartCPUMs: Double = 0
+    private var rlDiagCount = 0
 
     // Per-phase accumulators
     private var phaseVsyncMs: [Double] = []
@@ -71,7 +80,7 @@ final class PerfBenchRunner: NSObject {
         windowState: WindowState,
         playbackViewModel: PlaybackViewModel,
     ) {
-        guard isEnabled, active == nil else { return }
+        guard (isEnabled || isLyricsMode || isReproMode || isAllMode || isPanelsMode), active == nil else { return }
         let runner = PerfBenchRunner()
         active = runner
         Task { @MainActor in
@@ -112,10 +121,15 @@ final class PerfBenchRunner: NSObject {
         let savedSidebar = windowState.isSidebarVisible
         let savedInspector = windowState.isInspectorPresented
         let savedDual = LyricsPreferences.shared.dualSubtitlesEnabled
-        DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+        if !Self.isReproMode && !Self.isAllMode && !Self.isPanelsMode {
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+        } else {
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = true
+            DebugHUDPreferences.shared.isCollapsed = false
+        }
         windowState.isFullScreenPlayer = false
         windowState.isSidebarVisible = true
-        windowState.isInspectorPresented = false
+        windowState.isInspectorPresented = Self.isReproMode || Self.isAllMode || Self.isPanelsMode
 
         // Wait for app window & populated home content (not just an empty first frame)
         for _ in 0 ..< 60 {
@@ -125,11 +139,22 @@ final class PerfBenchRunner: NSObject {
             try? await Task.sleep(for: .milliseconds(250))
         }
 
-        // Open Glidify in its own dedicated macOS Full Screen Space so it never covers the desktop
+        // Open Glidify in its own dedicated macOS Full Screen Space (except repro mode, which keeps normal desktop window like the user trace)
         if let win = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first {
-            if !win.styleMask.contains(.fullScreen) {
-                win.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if Self.isReproMode || Self.isAllMode || Self.isPanelsMode {
+                if win.styleMask.contains(.fullScreen) {
+                    win.toggleFullScreen(nil)
+                    try? await Task.sleep(for: .milliseconds(900))
+                }
+                if let screen = win.screen ?? NSScreen.main {
+                    let vis = screen.visibleFrame
+                    let w = min(1440, vis.width - 24)
+                    let h = min(900, vis.height - 24)
+                    win.setFrame(NSRect(x: vis.midX - w / 2, y: vis.midY - h / 2, width: w, height: h), display: true)
+                }
+            } else if !win.styleMask.contains(.fullScreen) {
                 win.toggleFullScreen(nil)
                 try? await Task.sleep(for: .milliseconds(1200))
             } else if let screen = win.screen ?? NSScreen.main {
@@ -141,6 +166,729 @@ final class PerfBenchRunner: NSObject {
         try? await Task.sleep(for: .milliseconds(1200))
 
         attachTelemetry()
+
+        if Self.isPanelsMode {
+            await runPanelsSuite(store: store, coordinator: coordinator, windowState: windowState)
+        } else if Self.isAllMode {
+            await runAllFeaturesSuite(store: store, coordinator: coordinator, windowState: windowState, playbackViewModel: playbackViewModel)
+        } else if Self.isReproMode {
+            await runUserReproSuite(store: store, coordinator: coordinator, windowState: windowState, playbackViewModel: playbackViewModel)
+        } else if Self.isLyricsMode {
+            await runLyricsSuite(store: store, coordinator: coordinator, windowState: windowState, playbackViewModel: playbackViewModel)
+        } else {
+            await runFullSuite(store: store, coordinator: coordinator, windowState: windowState, playbackViewModel: playbackViewModel)
+        }
+
+        detachTelemetry()
+
+        // Restore preferences before exiting cleanly
+        windowState.isFullScreenPlayer = false
+        windowState.isSidebarVisible = savedSidebar
+        windowState.isInspectorPresented = savedInspector
+        LyricsPreferences.shared.dualSubtitlesEnabled = savedDual
+        DebugHUDPreferences.shared.isPerformanceHUDEnabled = savedHUD
+        UserDefaults.standard.synchronize()
+
+        let report = buildReport()
+        let outName = Self.isAllMode
+            ? "perf-bench-all-latest.txt"
+            : (Self.isReproMode ? "perf-repro-user-latest.txt" : (Self.isLyricsMode ? "perf-bench-lyrics-latest.txt" : "perf-bench-latest.txt"))
+        let outURL = Self.logsDir.appendingPathComponent(outName)
+        try? report.write(to: outURL, atomically: true, encoding: .utf8)
+        logProgress("DONE file=\(outURL.path)")
+
+        try? await Task.sleep(for: .milliseconds(120))
+        exit(0)
+    }
+
+    private func dumpWindowDiagnostics(tag: String) {
+        guard let win = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first else {
+            logProgress("DIAG \(tag) NO_WINDOW")
+            return
+        }
+        let winID = win.windowNumber
+        let frame = win.frame
+        let contentSafe = win.contentView?.safeAreaInsets ?? NSEdgeInsetsZero
+        var scrollInfo: [String] = []
+        if let root = win.contentView {
+            var svs: [NSScrollView] = []
+            collectScrollViews(in: root, into: &svs)
+            for (idx, sv) in svs.enumerated() where !sv.isHidden {
+                let r = sv.convert(sv.bounds, to: nil)
+                let docH = sv.documentView?.bounds.height ?? 0
+                let topInset = sv.contentInsets.top
+                let id = sv.accessibilityIdentifier()
+                scrollInfo.append("sv\(idx)[\(id)]:(\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))) docH=\(Int(docH)) topIn=\(Int(topInset))")
+            }
+        }
+        var glassInfo: [String] = []
+        var pocketInfo: [String] = []
+        if let root = win.contentView {
+            var stack = [root]
+            while let v = stack.popLast() {
+                let name = String(describing: type(of: v))
+                if name.contains("Glass") || name.contains("VisualEffect") || name.contains("SafeArea") || name.contains("Backdrop") || name.contains("Pocket") || name.contains("Edge") || name.contains("DragNSView") {
+                    let r = v.convert(v.bounds, to: nil)
+                    let desc = "\(name)(\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height)) a=\(String(format: "%.2f", v.alphaValue)) h=\(v.isHidden ? 1 : 0))"
+                    if name.contains("Pocket") || name.contains("Edge") {
+                        pocketInfo.append(desc)
+                    } else if glassInfo.count < 16 {
+                        glassInfo.append(desc)
+                    }
+                }
+                stack.append(contentsOf: v.subviews)
+            }
+        }
+        logProgress("DIAG \(tag) winID=\(winID) frame=\(Int(frame.width))x\(Int(frame.height)) safeTop=\(Int(contentSafe.top)) pockets=[\(pocketInfo.joined(separator: ","))] fx=[\(glassInfo.joined(separator: ","))] scrolls=\(scrollInfo.joined(separator: ";"))")
+    }
+
+    private func ensureSyncedLyricsTrackPlaying(
+        store: AppStore,
+        playbackViewModel: PlaybackViewModel,
+    ) async -> Track? {
+        func checkLoadedSynced(_ track: Track) -> TrackLyrics? {
+            if case let .loaded(lyrics) = LyricsStore.shared.state(for: track.id),
+               lyrics.isSynced,
+               lyrics.lines.count >= 8
+            {
+                return lyrics
+            }
+            return nil
+        }
+
+        if let current = playbackViewModel.currentTrack {
+            await LyricsStore.shared.loadIfNeeded(
+                trackId: current.id,
+                imageURL: current.images.variants.first?.url,
+                trackName: current.name,
+                artistName: current.artistName,
+                albumName: current.albumName,
+                durationMs: current.durationMs,
+            )
+            if let lyrics = checkLoadedSynced(current) {
+                if !playbackViewModel.isPlaying {
+                    playbackViewModel.resume()
+                    for _ in 0 ..< 24 {
+                        if playbackViewModel.isPlaying { break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+                let startLine = lyrics.lines.first(where: { !$0.isInstrumental && $0.rawText.count > 12 }) ?? lyrics.lines[0]
+                playbackViewModel.seek(to: UInt32(max(0, startLine.startTimeMs)))
+                try? await Task.sleep(for: .milliseconds(900))
+                logProgress("LYRICS_TRACK name=\"\(current.name)\" lines=\(lyrics.lines.count) hasWords=\(lyrics.lines.contains { !$0.words.isEmpty }) isPlaying=\(playbackViewModel.isPlaying)")
+                return current
+            }
+        }
+
+        let candidates = (store.favoriteTracks + Array(store.tracks.values.prefix(20)))
+            .filter { $0.isPlayable }
+        var tried = Set<String>()
+        for candidate in candidates where tried.insert(candidate.id).inserted && tried.count <= 10 {
+            await LyricsStore.shared.loadIfNeeded(
+                trackId: candidate.id,
+                imageURL: candidate.images.variants.first?.url,
+                trackName: candidate.name,
+                artistName: candidate.artistName,
+                albumName: candidate.albumName,
+                durationMs: candidate.durationMs,
+            )
+            if let lyrics = checkLoadedSynced(candidate) {
+                await playbackViewModel.play(uri: candidate.uri)
+                for _ in 0 ..< 24 {
+                    if playbackViewModel.isPlaying { break }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                let startLine = lyrics.lines.first(where: { !$0.isInstrumental && $0.rawText.count > 12 }) ?? lyrics.lines[0]
+                playbackViewModel.seek(to: UInt32(max(0, startLine.startTimeMs)))
+                try? await Task.sleep(for: .milliseconds(700))
+                logProgress("LYRICS_TRACK name=\"\(candidate.name)\" lines=\(lyrics.lines.count) hasWords=\(lyrics.lines.contains { !$0.words.isEmpty }) isPlaying=\(playbackViewModel.isPlaying)")
+                return candidate
+            }
+        }
+        logProgress("LYRICS_TRACK NONE_FOUND fallbackCurrent=\"\(playbackViewModel.currentTrack?.name ?? "nil")\"")
+        return playbackViewModel.currentTrack
+    }
+
+    private func runPanelsSuite(
+        store _: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+    ) async {
+        // Warm Albums & Startpage
+        coordinator.selectNavigationItem(.albums)
+        try? await Task.sleep(for: .milliseconds(1000))
+        await measurePhase("panel_sidebar_albums") {
+            for _ in 0 ..< 3 {
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        coordinator.selectNavigationItem(.startpage)
+        try? await Task.sleep(for: .milliseconds(900))
+        await measurePhase("panel_sidebar_start") {
+            for _ in 0 ..< 3 {
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        await measurePhase("panel_inspector_start") {
+            for _ in 0 ..< 3 {
+                windowState.isInspectorPresented = false
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.isInspectorPresented = true
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        coordinator.selectNavigationItem(.albums)
+        try? await Task.sleep(for: .milliseconds(900))
+        await measurePhase("panel_inspector_albums") {
+            for _ in 0 ..< 3 {
+                windowState.isInspectorPresented = false
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.isInspectorPresented = true
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        await measurePhase("panel_2col_3col_churn") {
+            let tabs: [NavigationItem] = [.startpage, .albums, .favorites, .artists, .startpage, .playlists, .queue, .albums]
+            for tab in tabs {
+                coordinator.selectNavigationItem(tab)
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+        }
+    }
+
+    private func runAllFeaturesSuite(
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+        playbackViewModel: PlaybackViewModel,
+    ) async {
+        // Ensure playback starts paused for deterministic cold tab-open measurements.
+        if playbackViewModel.isPlaying {
+            playbackViewModel.pause()
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        LyricsPreferences.shared.dualSubtitlesEnabled = false
+
+        // 1. Startpage (idle + slow/fast scroll)
+        await measurePhase("all_start_idle") {
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+        await measurePhase("all_start_scroll_s") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 5)
+        }
+        await measurePhase("all_start_scroll_f") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 40)
+        }
+
+        // 2. Search navigation + query switch + scroll
+        await measurePhase("all_search_open") {
+            coordinator.navigateToSearchResults(query: "radiohead")
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+        await measurePhase("all_search_scroll") {
+            await self.driveScroll(zone: .body, durationSec: 2.2, stepPx: 22)
+        }
+        await measurePhase("all_search_query2") {
+            coordinator.navigateToSearchResults(query: "deftones")
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+
+        // 3. Favorites (open + wait + slow/fast scroll)
+        await measurePhase("all_favorites_open") {
+            coordinator.selectNavigationItem(.favorites)
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+        try? await Task.sleep(for: .milliseconds(1500))
+        logProgress("FAV_STATE count=\(store.favoriteTracks.count) hasMore=\(store.favoritesPagination.hasMore) total=\(store.favoritesPagination.total)")
+        await measurePhase("all_favorites_scr_s") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 6)
+        }
+        await measurePhase("all_favorites_scr_f") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 42)
+        }
+
+        // 4. Playlists (open + switch + left/body scroll)
+        let playlistIds = Array(store.userPlaylistIds.prefix(3))
+        await measurePhase("all_playlists_open") {
+            coordinator.selectNavigationItem(.playlists)
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+        await measurePhase("all_playlists_switch") {
+            for pid in playlistIds {
+                coordinator.navigateToPlaylistSection(playlistId: pid)
+                try? await Task.sleep(for: .milliseconds(1100))
+            }
+        }
+        await measurePhase("all_playlists_l_scr") {
+            await self.driveScroll(zone: .left, durationSec: 2.2, stepPx: 20)
+        }
+        await measurePhase("all_playlists_b_scr") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 30)
+        }
+
+        // 5. Albums (open + switch + left/body scroll)
+        let albumIds = Array(store.userAlbumIds.prefix(3))
+        await measurePhase("all_albums_open") {
+            coordinator.selectNavigationItem(.albums)
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+        await measurePhase("all_albums_switch") {
+            for aid in albumIds {
+                coordinator.navigateToAlbumSection(albumId: aid)
+                try? await Task.sleep(for: .milliseconds(1100))
+            }
+        }
+        await measurePhase("all_albums_l_scr") {
+            await self.driveScroll(zone: .left, durationSec: 2.2, stepPx: 22)
+        }
+        await measurePhase("all_albums_b_scr") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 28)
+        }
+
+        // 6. Artists (open + switch + discography scroll)
+        await measurePhase("all_artists_open") {
+            coordinator.selectNavigationItem(.artists)
+            for _ in 0 ..< 16 {
+                if !store.userArtistIds.isEmpty { break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+        }
+        let artistIds = Array(store.userArtistIds.prefix(2))
+        await measurePhase("all_artists_switch") {
+            if artistIds.isEmpty {
+                try? await Task.sleep(for: .milliseconds(800))
+            } else {
+                for aid in artistIds {
+                    coordinator.navigateToArtistSection(artistId: aid)
+                    try? await Task.sleep(for: .milliseconds(1500))
+                }
+            }
+        }
+        await measurePhase("all_artists_scroll") {
+            await self.driveScroll(zone: .body, durationSec: 2.5, stepPx: 24)
+        }
+
+        // 7. Queue, Speakers, Profile
+        await measurePhase("all_queue_open") {
+            coordinator.selectNavigationItem(.queue)
+            try? await Task.sleep(for: .milliseconds(2000))
+        }
+        await measurePhase("all_queue_scroll") {
+            await self.driveScroll(zone: .body, durationSec: 2.0, stepPx: 24)
+        }
+        await measurePhase("all_speakers_open") {
+            coordinator.selectNavigationItem(.speakers)
+            try? await Task.sleep(for: .milliseconds(2000))
+        }
+        await measurePhase("all_profile_open") {
+            coordinator.selectNavigationItem(.profile)
+            try? await Task.sleep(for: .milliseconds(2000))
+        }
+
+        // 8. History Back / Forward
+        await measurePhase("all_history_nav") {
+            for _ in 0 ..< 4 {
+                coordinator.navigateBackward()
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+            for _ in 0 ..< 4 {
+                coordinator.navigateForward()
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+        }
+
+        // 9. Sidebar collapse/expand on Albums & Startpage
+        coordinator.selectNavigationItem(.albums)
+        try? await Task.sleep(for: .milliseconds(1000))
+        await measurePhase("all_sidebar_albums") {
+            for _ in 0 ..< 3 {
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        coordinator.selectNavigationItem(.startpage)
+        try? await Task.sleep(for: .milliseconds(900))
+        await measurePhase("all_sidebar_start") {
+            for _ in 0 ..< 2 {
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.toggleSidebar()
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+
+        // 10. Inspector toggle (paused)
+        await measurePhase("all_inspector_tog") {
+            for _ in 0 ..< 2 {
+                windowState.isInspectorPresented = false
+                try? await Task.sleep(for: .milliseconds(650))
+                windowState.isInspectorPresented = true
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+
+        // 11. Settings window open & close (preserve main window focus!)
+        let benchMainWindow = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible })
+        await measurePhase("all_settings_open") {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            try? await Task.sleep(for: .milliseconds(1600))
+            for win in NSApp.windows where win !== benchMainWindow && win.isVisible && win.level == .normal {
+                win.close()
+            }
+            benchMainWindow?.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .milliseconds(700))
+        }
+
+        // 12. Window live resize
+        await measurePhase("all_window_resize") {
+            if let win = benchMainWindow ?? NSApp.mainWindow ?? NSApp.windows.first {
+                let orig = win.frame
+                for step in [(-180, -80), (-300, -140), (-120, -40), (0, 0)] {
+                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(920, orig.width + CGFloat(step.0)), height: max(640, orig.height + CGFloat(step.1)))
+                    win.setFrame(target, display: true, animate: false)
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            }
+        }
+
+        // 13. HUD collapse/expand toggle
+        await measurePhase("all_hud_toggle") {
+            DebugHUDPreferences.shared.isCollapsed = true
+            try? await Task.sleep(for: .milliseconds(800))
+            DebugHUDPreferences.shared.isCollapsed = false
+            try? await Task.sleep(for: .milliseconds(800))
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+            try? await Task.sleep(for: .milliseconds(800))
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = true
+            try? await Task.sleep(for: .milliseconds(800))
+        }
+
+        // 14. Active playback across tabs (with Inspector + HUD ON)
+        let activeTrack = await ensureSyncedLyricsTrackPlaying(store: store, playbackViewModel: playbackViewModel)
+        if !playbackViewModel.isPlaying {
+            playbackViewModel.resume()
+            for _ in 0 ..< 24 {
+                if playbackViewModel.isPlaying { break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        let activeLyrics: TrackLyrics? = activeTrack.flatMap {
+            if case let .loaded(l) = LyricsStore.shared.state(for: $0.id) { return l }
+            return nil
+        }
+
+        await measurePhase("all_play_albums") {
+            coordinator.selectNavigationItem(.albums)
+            try? await Task.sleep(for: .milliseconds(3500))
+        }
+        await measurePhase("all_play_startpage") {
+            coordinator.selectNavigationItem(.startpage)
+            try? await Task.sleep(for: .milliseconds(3500))
+        }
+        await measurePhase("all_play_tab_churn") {
+            let tabs: [NavigationItem] = [.favorites, .playlists, .albums, .artists, .queue, .speakers, .startpage]
+            for tab in tabs {
+                coordinator.selectNavigationItem(tab)
+                try? await Task.sleep(for: .milliseconds(900))
+            }
+        }
+        await measurePhase("all_play_insp_dual") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = true
+            try? await Task.sleep(for: .milliseconds(4500))
+        }
+        LyricsPreferences.shared.dualSubtitlesEnabled = false
+        try? await Task.sleep(for: .milliseconds(500))
+
+        // 15. FullScreen player: open, play, seek, scroll, dual ON/OFF, beat pulse toggle, track switch, close
+        await measurePhase("all_fs_open") {
+            windowState.isFullScreenPlayer = true
+            try? await Task.sleep(for: .milliseconds(1600))
+        }
+        await measurePhase("all_fs_playing") {
+            try? await Task.sleep(for: .milliseconds(6000))
+        }
+        await measurePhase("all_fs_seek_lines") {
+            if let lyrics = activeLyrics, lyrics.isSynced, lyrics.lines.count > 10 {
+                for idx in [lyrics.lines.count / 5, lyrics.lines.count / 2, (lyrics.lines.count * 4) / 5] {
+                    let target = lyrics.lines[min(idx, lyrics.lines.count - 1)]
+                    playbackViewModel.seek(to: UInt32(max(0, target.startTimeMs)))
+                    try? await Task.sleep(for: .milliseconds(1200))
+                }
+            } else {
+                try? await Task.sleep(for: .milliseconds(2500))
+            }
+        }
+        await measurePhase("all_fs_lyr_scr_s") {
+            await self.driveScroll(zone: .right, durationSec: 2.5, stepPx: 5)
+        }
+        await measurePhase("all_fs_lyr_scr_f") {
+            await self.driveScroll(zone: .right, durationSec: 2.5, stepPx: 34)
+        }
+        await measurePhase("all_fs_dual_on") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = true
+            try? await Task.sleep(for: .milliseconds(5500))
+        }
+        await measurePhase("all_fs_dual_scr") {
+            await self.driveScroll(zone: .right, durationSec: 2.5, stepPx: 18)
+        }
+        await measurePhase("all_fs_dual_off") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = false
+            try? await Task.sleep(for: .milliseconds(3000))
+        }
+        await measurePhase("all_fs_beat_toggle") {
+            let key = "fullScreenBeatPulse"
+            let prev = UserDefaults.standard.bool(forKey: key)
+            UserDefaults.standard.set(!prev, forKey: key)
+            try? await Task.sleep(for: .milliseconds(1400))
+            UserDefaults.standard.set(prev, forKey: key)
+            try? await Task.sleep(for: .milliseconds(1400))
+        }
+        await measurePhase("all_fs_track_switch") {
+            if playbackViewModel.hasNext {
+                playbackViewModel.next()
+                try? await Task.sleep(for: .milliseconds(3500))
+            }
+            playbackViewModel.previous()
+            try? await Task.sleep(for: .milliseconds(3500))
+        }
+        await measurePhase("all_fs_close") {
+            windowState.isFullScreenPlayer = false
+            try? await Task.sleep(for: .milliseconds(1800))
+        }
+        await measurePhase("all_pause_recovery") {
+            playbackViewModel.pause()
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+    }
+
+    private func runUserReproSuite(
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+        playbackViewModel: PlaybackViewModel,
+    ) async {
+        // Exact repro of perf-trace-20261218-232554: normal desktop window + expanded HUD + Inspector + playing track + FullScreen + dual toggle
+        if let firstAlbum = store.userAlbumIds.first {
+            coordinator.navigateToAlbumSection(albumId: firstAlbum)
+        } else {
+            coordinator.selectNavigationItem(.albums)
+        }
+        windowState.isInspectorPresented = true
+        LyricsPreferences.shared.dualSubtitlesEnabled = false
+        try? await Task.sleep(for: .milliseconds(1500))
+
+        await measurePhase("repro_albums_paused") {
+            try? await Task.sleep(for: .milliseconds(2500))
+        }
+
+        _ = await ensureSyncedLyricsTrackPlaying(store: store, playbackViewModel: playbackViewModel)
+
+        await measurePhase("repro_albums_playing") {
+            if !playbackViewModel.isPlaying {
+                playbackViewModel.resume()
+                for _ in 0 ..< 20 {
+                    if playbackViewModel.isPlaying { break }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            self.logProgress("SAMPLE_MARKER repro_albums_playing isPlaying=\(playbackViewModel.isPlaying)")
+            try? await Task.sleep(for: .milliseconds(5000))
+        }
+
+        await measurePhase("repro_fs_playing_hud_on") {
+            windowState.isFullScreenPlayer = true
+            try? await Task.sleep(for: .milliseconds(1200))
+            self.logProgress("SAMPLE_MARKER repro_fs_playing")
+            try? await Task.sleep(for: .milliseconds(5000))
+        }
+
+        await measurePhase("repro_fs_playing_hud_off") {
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+            try? await Task.sleep(for: .milliseconds(4500))
+        }
+
+        await measurePhase("repro_fs_dual_on_nohud") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = true
+            try? await Task.sleep(for: .milliseconds(5000))
+        }
+
+        await measurePhase("repro_fs_dual_off_nohud") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = false
+            try? await Task.sleep(for: .milliseconds(3500))
+        }
+
+        await measurePhase("repro_albums_after_fs") {
+            DebugHUDPreferences.shared.isPerformanceHUDEnabled = true
+            windowState.isFullScreenPlayer = false
+            try? await Task.sleep(for: .milliseconds(4500))
+        }
+
+        await measurePhase("repro_albums_paused_end") {
+            playbackViewModel.pause()
+            try? await Task.sleep(for: .milliseconds(3000))
+        }
+
+        // Also compare Favorites vs Playlists vs Startpage pocket state right after scrolling
+        coordinator.selectNavigationItem(.favorites)
+        try? await Task.sleep(for: .milliseconds(3000))
+        await measurePhase("repro_favorites_scroll") {
+            await self.driveScroll(zone: .body, durationSec: 1.8, stepPx: 14)
+            try? await Task.sleep(for: .milliseconds(400))
+            self.dumpWindowDiagnostics(tag: "repro_favorites_scrolled")
+        }
+    }
+
+    private func runLyricsSuite(
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+        playbackViewModel: PlaybackViewModel,
+    ) async {
+        // 0. Inspect Favorites vs Startpage vs Playlists topbar & scroll pockets
+        self.dumpWindowDiagnostics(tag: "startpage_top")
+        await measurePhase("favorites_top_inspect") {
+            coordinator.selectNavigationItem(.favorites)
+            try? await Task.sleep(for: .milliseconds(1500))
+            self.dumpWindowDiagnostics(tag: "favorites_top")
+        }
+        await measurePhase("favorites_scrolled_inspect") {
+            await self.driveScroll(zone: .body, durationSec: 1.5, stepPx: 14)
+            self.dumpWindowDiagnostics(tag: "favorites_scrolled")
+        }
+        coordinator.selectNavigationItem(.playlists)
+        try? await Task.sleep(for: .milliseconds(1000))
+        self.dumpWindowDiagnostics(tag: "playlists_top")
+
+        // 1. Ensure a track with synced lyrics is actively playing
+        coordinator.selectNavigationItem(.startpage)
+        LyricsPreferences.shared.dualSubtitlesEnabled = false
+        windowState.isFullScreenPlayer = false
+        windowState.isInspectorPresented = false
+        try? await Task.sleep(for: .milliseconds(500))
+
+        let activeTrack = await ensureSyncedLyricsTrackPlaying(store: store, playbackViewModel: playbackViewModel)
+        let activeLyrics: TrackLyrics? = activeTrack.flatMap {
+            if case let .loaded(l) = LyricsStore.shared.state(for: $0.id) { return l }
+            return nil
+        }
+
+        // 2. Right Inspector Lyrics while playing (dual OFF)
+        await measurePhase("lyrics_inspector_playing") {
+            windowState.isInspectorPresented = true
+            try? await Task.sleep(for: .milliseconds(7000))
+        }
+        windowState.isInspectorPresented = false
+        try? await Task.sleep(for: .milliseconds(400))
+
+        // 3. FullScreen Lyrics playing (dual OFF) — let lines auto-advance naturally
+        await measurePhase("lyrics_fs_open") {
+            windowState.isFullScreenPlayer = true
+            try? await Task.sleep(for: .milliseconds(1500))
+            self.dumpWindowDiagnostics(tag: "fullscreen_dual_off")
+        }
+        await measurePhase("lyrics_fs_playing") {
+            self.logProgress("SAMPLE_MARKER lyrics_fs_playing_start")
+            try? await Task.sleep(for: .milliseconds(8000))
+            self.logProgress("SAMPLE_MARKER lyrics_fs_playing_end")
+        }
+
+        // 4. Seek across multiple synced lines while playing
+        await measurePhase("lyrics_fs_seek_lines") {
+            if let lyrics = activeLyrics, lyrics.isSynced, lyrics.lines.count > 10 {
+                let targets = [lyrics.lines.count / 4, lyrics.lines.count / 2, (lyrics.lines.count * 3) / 4]
+                for idx in targets {
+                    let target = lyrics.lines[min(idx, lyrics.lines.count - 1)]
+                    playbackViewModel.seek(to: UInt32(max(0, target.startTimeMs)))
+                    try? await Task.sleep(for: .milliseconds(1200))
+                }
+            } else {
+                try? await Task.sleep(for: .milliseconds(2000))
+            }
+        }
+
+        // 5. Auto-switch track while FullScreen Lyrics is visible and playing
+        await measurePhase("lyrics_fs_auto_switch") {
+            if let dur = playbackViewModel.displayedDurationMs, dur > 5000 {
+                // Jump near track end to trigger real auto-advance if possible, otherwise call next()
+                playbackViewModel.seek(to: dur - 2200)
+                try? await Task.sleep(for: .milliseconds(3600))
+            }
+            if playbackViewModel.currentTrack?.id == activeTrack?.id, playbackViewModel.hasNext {
+                playbackViewModel.next()
+                try? await Task.sleep(for: .milliseconds(2800))
+            }
+            self.logProgress("AFTER_SWITCH track=\"\(playbackViewModel.currentTrack?.name ?? "nil")\" isPlaying=\(playbackViewModel.isPlaying)")
+        }
+
+        // Re-load lyrics for the new track (and wait briefly so auto-switch settles)
+        if let switched = playbackViewModel.currentTrack {
+            await LyricsStore.shared.loadIfNeeded(
+                trackId: switched.id,
+                imageURL: switched.images.variants.first?.url,
+                trackName: switched.name,
+                artistName: switched.artistName,
+                albumName: switched.albumName,
+                durationMs: switched.durationMs,
+            )
+            if case let .loaded(l) = LyricsStore.shared.state(for: switched.id),
+               let firstWordLine = l.lines.first(where: { !$0.isInstrumental && $0.rawText.count > 10 })
+            {
+                playbackViewModel.seek(to: UInt32(max(0, firstWordLine.startTimeMs)))
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+        }
+
+        // 6. Toggle Dual Subtitles ON while playing
+        await measurePhase("lyrics_dual_enable") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = true
+            try? await Task.sleep(for: .milliseconds(4500))
+            self.dumpWindowDiagnostics(tag: "fullscreen_dual_on")
+        }
+
+        // 7. FullScreen Lyrics playing WITH Dual Subtitles ON (auto-advancing lines)
+        await measurePhase("lyrics_fs_dual_playing") {
+            self.logProgress("SAMPLE_MARKER lyrics_fs_dual_playing_start")
+            try? await Task.sleep(for: .milliseconds(8000))
+            self.logProgress("SAMPLE_MARKER lyrics_fs_dual_playing_end")
+        }
+
+        // 8. Scroll Lyrics WITH Dual Subtitles ON while playing
+        await measurePhase("lyrics_fs_dual_scroll") {
+            await self.driveScroll(zone: .right, durationSec: 2.5, stepPx: 14)
+        }
+
+        // 9. Toggle Dual Subtitles OFF while playing
+        await measurePhase("lyrics_dual_disable") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = false
+            try? await Task.sleep(for: .milliseconds(2200))
+        }
+
+        // 10. Inspector Lyrics playing WITH Dual Subtitles ON
+        windowState.isFullScreenPlayer = false
+        try? await Task.sleep(for: .milliseconds(600))
+        await measurePhase("lyrics_insp_dual_play") {
+            LyricsPreferences.shared.dualSubtitlesEnabled = true
+            windowState.isInspectorPresented = true
+            try? await Task.sleep(for: .milliseconds(6500))
+        }
+    }
+
+    private func runFullSuite(
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+        playbackViewModel: PlaybackViewModel,
+    ) async {
 
         // 1. Startpage idle + slow/fast scroll
         await measurePhase("startpage_idle") {
@@ -282,24 +1030,6 @@ final class PerfBenchRunner: NSObject {
             windowState.isFullScreenPlayer = false
             try? await Task.sleep(for: .milliseconds(1200))
         }
-
-        detachTelemetry()
-
-        // Restore preferences before exiting cleanly
-        windowState.isFullScreenPlayer = false
-        windowState.isSidebarVisible = savedSidebar
-        windowState.isInspectorPresented = savedInspector
-        LyricsPreferences.shared.dualSubtitlesEnabled = savedDual
-        DebugHUDPreferences.shared.isPerformanceHUDEnabled = savedHUD
-        UserDefaults.standard.synchronize()
-
-        let report = buildReport()
-        let outURL = Self.logsDir.appendingPathComponent("perf-bench-latest.txt")
-        try? report.write(to: outURL, atomically: true, encoding: .utf8)
-        logProgress("DONE file=\(outURL.path)")
-
-        try? await Task.sleep(for: .milliseconds(120))
-        exit(0)
     }
 
     private enum ScrollZone { case left, body, right }
@@ -357,6 +1087,7 @@ final class PerfBenchRunner: NSObject {
         var y: CGFloat = sv.contentView.bounds.origin.y
         var dir: CGFloat = 1
         let start = CACurrentMediaTime()
+        var nextTick = start
         while CACurrentMediaTime() - start < durationSec {
             y += dir * stepPx
             if y >= maxY {
@@ -368,7 +1099,9 @@ final class PerfBenchRunner: NSObject {
             }
             sv.contentView.scroll(to: NSPoint(x: 0, y: y))
             sv.reflectScrolledClipView(sv.contentView)
-            try? await Task.sleep(for: .milliseconds(16))
+            nextTick += 1.0 / 60.0
+            let sleepSec = max(0.004, nextTick - CACurrentMediaTime())
+            try? await Task.sleep(for: .nanoseconds(Int64(sleepSec * 1_000_000_000)))
         }
     }
 
@@ -431,6 +1164,7 @@ final class PerfBenchRunner: NSObject {
         phaseStartTs = CACurrentMediaTime()
         lastLinkTs = 0
         rlTurnStart = 0
+        rlDiagCount = 0
         isCollecting = true
         logProgress("PHASE \(name)")
 
@@ -460,6 +1194,11 @@ final class PerfBenchRunner: NSObject {
         let avgMain = phaseCPUSamples.isEmpty ? 0 : phaseCPUSamples.map(\.main).reduce(0, +) / Double(phaseCPUSamples.count)
         let peakRAM = phaseCPUSamples.map(\.ram).max() ?? 0
 
+        let rlSamples = phaseRunLoopMs.sorted()
+        let p95RL = rlSamples.isEmpty ? 0 : rlSamples[min(rlSamples.count - 1, Int(Double(rlSamples.count - 1) * 0.95))]
+        let rlOver16 = rlSamples.filter { $0 >= 16.0 }.count
+        let rlOver33 = rlSamples.filter { $0 >= 33.0 }.count
+
         let res = PhaseResult(
             name: name,
             durationSec: elapsed,
@@ -468,7 +1207,10 @@ final class PerfBenchRunner: NSObject {
             avgFrameMs: avgMs,
             p95FrameMs: p95Ms,
             maxVsyncMs: phaseMaxVsync,
+            p95RunLoopMs: p95RL,
             maxRunLoopMs: phaseMaxRL,
+            rlOver16: rlOver16,
+            rlOver33: rlOver33,
             hitches: phaseHitches,
             freezes: phaseFreezes,
             avgCPU: avgCPU,
@@ -478,8 +1220,8 @@ final class PerfBenchRunner: NSObject {
         )
         results.append(res)
         logProgress(String(
-            format: "RESULT %@ fps=%.1f low=%.1f p95=%.1f maxVSY=%.1f maxRL=%.1f hitches=%d freezes=%d cpu=%.0f%% main=%.0f%% ram=%.0fM",
-            name, fps, onePctLow, p95Ms, phaseMaxVsync, phaseMaxRL, phaseHitches, phaseFreezes, avgCPU, avgMain, peakRAM,
+            format: "RESULT %@ fps=%.1f low=%.1f p95=%.1f maxVSY=%.1f p95RL=%.1f maxRL=%.1f rl16=%d rl33=%d hitches=%d freezes=%d cpu=%.0f%% main=%.0f%% ram=%.0fM",
+            name, fps, onePctLow, p95Ms, phaseMaxVsync, p95RL, phaseMaxRL, rlOver16, rlOver33, phaseHitches, phaseFreezes, avgCPU, avgMain, peakRAM,
         ))
     }
 
@@ -506,17 +1248,41 @@ final class PerfBenchRunner: NSObject {
         }
     }
 
+    private static func currentThreadCPUMs() -> Double {
+        var info = thread_basic_info_data_t()
+        var infoCount = mach_msg_type_number_t(MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let selfPort = mach_thread_self()
+        defer { mach_port_deallocate(mach_task_self_, selfPort) }
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(infoCount)) { intPtr in
+                thread_info(selfPort, thread_flavor_t(THREAD_BASIC_INFO), intPtr, &infoCount)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        let userMs = Double(info.user_time.seconds) * 1000.0 + Double(info.user_time.microseconds) / 1000.0
+        let sysMs = Double(info.system_time.seconds) * 1000.0 + Double(info.system_time.microseconds) / 1000.0
+        return userMs + sysMs
+    }
+
     private func onRunLoop(_ activity: CFRunLoopActivity, now: CFTimeInterval) {
         guard isCollecting else { return }
         if activity.contains(.afterWaiting) || activity.contains(.beforeTimers) || activity.contains(.beforeSources) {
-            if rlTurnStart == 0 { rlTurnStart = now }
+            if rlTurnStart == 0 {
+                rlTurnStart = now
+                rlTurnStartCPUMs = Self.currentThreadCPUMs()
+            }
         } else if activity.contains(.beforeWaiting) {
             guard rlTurnStart > 0 else { return }
             let busyMs = (now - rlTurnStart) * 1000.0
+            let cpuDeltaMs = max(0, Self.currentThreadCPUMs() - rlTurnStartCPUMs)
             rlTurnStart = 0
             guard busyMs > 0.2 && busyMs <= 5000.0 else { return }
             phaseRunLoopMs.append(busyMs)
             phaseMaxRL = max(phaseMaxRL, busyMs)
+            if busyMs >= 20.0 && rlDiagCount < 6 {
+                rlDiagCount += 1
+                logProgress(String(format: "  RL_DIAG wall=%.1fms cpu=%.1fms wait=%.1fms", busyMs, cpuDeltaMs, max(0, busyMs - cpuDeltaMs)))
+            }
             if busyMs >= 45.0 {
                 phaseFreezes += 1
             }
@@ -530,15 +1296,26 @@ final class PerfBenchRunner: NSObject {
         lines.append("=== Glidify Full-Screen Automated Perf Benchmark ===")
         lines.append("Date: \(ISO8601DateFormatter().string(from: Date())) | Display: \(refreshHz)Hz | macOS: \(os) | v\(version)")
         lines.append("")
-        lines.append("Phase                     FPS    1%Low   Avg(ms) P95(ms) MaxVSY  MaxRL   Hitch Freeze  CPU   Main  RAM(M)")
-        lines.append("------------------------------------------------------------------------------------------------------------")
+        lines.append("Phase                     FPS    1%Low   Avg(ms) P95(ms) MaxVSY  P95RL   MaxRL  RL>16 RL>33 Hitch Freeze  CPU   Main  RAM(M)")
+        lines.append("--------------------------------------------------------------------------------------------------------------------------------")
         for r in results {
             let padded = r.name.padding(toLength: 25, withPad: " ", startingAt: 0)
             lines.append(String(
-                format: "%@ %5.1f  %5.1f   %5.1f   %5.1f   %6.1f  %6.1f  %4d  %4d    %3.0f%%  %3.0f%%  %5.0f",
-                padded, r.fps, r.onePercentLow, r.avgFrameMs, r.p95FrameMs, r.maxVsyncMs, r.maxRunLoopMs,
-                r.hitches, r.freezes, r.avgCPU, r.avgMainCPU, r.peakRAMMB,
+                format: "%@ %5.1f  %5.1f   %5.1f   %5.1f   %6.1f  %6.1f  %6.1f  %4d  %4d  %4d  %4d    %3.0f%%  %3.0f%%  %5.0f",
+                padded, r.fps, r.onePercentLow, r.avgFrameMs, r.p95FrameMs, r.maxVsyncMs, r.p95RunLoopMs, r.maxRunLoopMs,
+                r.rlOver16, r.rlOver33, r.hitches, r.freezes, r.avgCPU, r.avgMainCPU, r.peakRAMMB,
             ))
+        }
+        let below59 = results.filter { $0.fps < 59.0 }
+        lines.append("")
+        if below59.isEmpty {
+            lines.append("PASS: ALL \(results.count) phases >= 59.0 FPS")
+        } else {
+            lines.append("BELOW 59.0 FPS (\(below59.count)/\(results.count)):")
+            for r in below59.sorted(by: { $0.fps < $1.fps }) {
+                let padded = r.name.padding(toLength: 25, withPad: " ", startingAt: 0)
+                lines.append(String(format: "  - %@ %5.1f FPS  low=%5.1f  P95RL=%5.1f  MaxRL=%6.1f  hitch=%d  freeze=%d", padded, r.fps, r.onePercentLow, r.p95RunLoopMs, r.maxRunLoopMs, r.hitches, r.freezes))
+            }
         }
         return lines.joined(separator: "\n") + "\n"
     }

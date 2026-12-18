@@ -50,6 +50,9 @@ struct LoggedInContentRouterView: View {
     /// all-tracks page is drawn here from the search's own results, so the search's state governs
     /// both of its pages.
     private var routeIdentity: String {
+        if store.searchIsLoading {
+            return "search:loading"
+        }
         if let query = navigationCoordinator.displayedSearchQuery {
             return "search:\(query):\(String(describing: navigationCoordinator.current.searchScope))"
         }
@@ -66,25 +69,24 @@ struct LoggedInContentRouterView: View {
                 .ignoresSafeArea(.all, edges: .top)
                 .allowsHitTesting(false)
 
-            ZStack {
-                Group {
-                    if store.searchIsLoading {
-                        SearchResultsSkeleton()
-                    } else if let query = navigationCoordinator.displayedSearchQuery,
-                              let searchResults = store.searchResults(for: query)
-                    {
-                        SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
-                    } else if let query = navigationCoordinator.displayedSearchQuery,
-                              let failure = store.searchFailure(for: query)
-                    {
-                        InlineLoadError(failure: failure) { await searchService.search(query: query) }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        contentView
-                    }
+            Group {
+                if store.searchIsLoading {
+                    SearchResultsSkeleton()
+                } else if let query = navigationCoordinator.displayedSearchQuery,
+                          let searchResults = store.searchResults(for: query)
+                {
+                    SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
+                } else if let query = navigationCoordinator.displayedSearchQuery,
+                          let failure = store.searchFailure(for: query)
+                {
+                    InlineLoadError(failure: failure) { await searchService.search(query: query) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    contentView
                 }
-                .id(routeIdentity)
             }
+            .id(routeIdentity)
+            .pageEntrance(key: routeIdentity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

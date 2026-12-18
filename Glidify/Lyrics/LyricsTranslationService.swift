@@ -185,15 +185,30 @@ final class LyricsTranslationStore {
         return lineTranslations[key]
     }
 
+    /// Zero-allocation Unicode script check safe to call in SwiftUI view bodies.
+    nonisolated static func isLikelyRussianFast(_ text: String) -> Bool {
+        var cyrillic = 0
+        var letters = 0
+        for scalar in text.unicodeScalars {
+            if (0x0400 ... 0x04FF).contains(scalar.value) {
+                cyrillic += 1
+                letters += 1
+            } else if CharacterSet.letters.contains(scalar) {
+                letters += 1
+            }
+        }
+        return letters > 0 && cyrillic * 2 > letters
+    }
+
     func shouldShowDualSkeleton(for text: String) -> Bool {
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !Self.isLikelyRussian(key) else { return false }
+        guard !key.isEmpty, !Self.isLikelyRussianFast(key) else { return false }
         return lineTranslations[key] == nil && !failedLines.contains(key)
     }
 
     func isLinePendingTranslation(_ text: String, trackId: String?) -> Bool {
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !Self.isLikelyRussian(key) else { return false }
+        guard !key.isEmpty, !Self.isLikelyRussianFast(key) else { return false }
         if lineTranslations[key] != nil || failedLines.contains(key) {
             return false
         }
@@ -221,7 +236,7 @@ final class LyricsTranslationStore {
 
     func ensureLineTranslated(_ text: String, sourceHint: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !Self.isLikelyRussian(trimmed) else { return nil }
+        guard !trimmed.isEmpty, !Self.isLikelyRussianFast(trimmed) else { return nil }
         if let cached = lineTranslations[trimmed] {
             return cached
         }
@@ -254,7 +269,7 @@ final class LyricsTranslationStore {
         let indexedTranslatable = lines.enumerated().compactMap { index, line -> (index: Int, text: String)? in
             guard !line.isInstrumental else { return nil }
             let trimmed = line.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !Self.isLikelyRussian(trimmed) else { return nil }
+            guard !trimmed.isEmpty, !Self.isLikelyRussianFast(trimmed) else { return nil }
             return (index, trimmed)
         }
         guard !indexedTranslatable.isEmpty else { return }
@@ -425,7 +440,7 @@ final class LyricsTranslationStore {
     func ensureLongTextTranslated(_ text: String, cacheKey: String) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if Self.isLikelyRussian(trimmed) { return trimmed }
+        if Self.isLikelyRussianFast(trimmed) { return trimmed }
         if let cached = textTranslations[cacheKey] { return cached }
         if inFlightTexts.contains(cacheKey) {
             for _ in 0 ..< 40 {

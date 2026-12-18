@@ -148,9 +148,7 @@ struct SidebarView: View {
                 }
             },
             action: {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    selection = item
-                }
+                selection = item
             },
         )
     }

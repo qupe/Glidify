@@ -208,11 +208,10 @@ struct ArtistDetailView: View {
 
     private func header(_ artist: Artist) -> some View {
         let isFollowed = store.userArtistIds.contains(artistId)
-        let primaryGlow = headerPalette.first.map(ArtworkColorExtractor.luminousVariant) ?? ArtworkColorExtractor.defaultPalette[0]
 
         return DetailHeader(kind: String(localized: "detail.kind.artist"), title: artist.name) {
             Artwork.detailHeader(artist.images, shape: AnyShape(.circle), symbol: "person.fill")
-                .shadow(color: primaryGlow.opacity(0.45), radius: 18, y: 6)
+                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
         } metadata: {
             EmptyView()
         } actions: {

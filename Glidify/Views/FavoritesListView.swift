@@ -89,13 +89,10 @@ struct FavoritesListView: View {
                         }
                     },
                 )
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 6)).combined(with: .scale(scale: 0.992, anchor: .top)),
-                    removal: .opacity,
-                ))
+                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.88), value: store.favoriteTracks.isEmpty)
+        .animation(.easeOut(duration: 0.16), value: store.favoriteTracks.isEmpty)
         .task {
             if store.favoriteTracks.isEmpty, !store.favoritesPagination.isLoading {
                 await loadFavorites()

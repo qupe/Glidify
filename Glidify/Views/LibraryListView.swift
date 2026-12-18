@@ -52,6 +52,8 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     let filterPrompt: LocalizedStringKey
     /// The row's second line, under the name, where the kind has one.
     var subtitle: (Entity) -> String? = { _ in nil }
+    /// False while kept warmly mounted off-screen so background loads never hijack navigation.
+    var isActive = true
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
 
@@ -228,6 +230,11 @@ struct LibraryListView<Entity: LibraryEntity>: View {
         .onChange(of: items) { _, _ in
             selectFirstIfNeeded()
         }
+        .onChange(of: isActive) { _, active in
+            if active {
+                selectFirstIfNeeded()
+            }
+        }
     }
 
     private func row(for entity: Entity) -> some View {
@@ -249,7 +256,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     /// coordinator is told at this call site that the step is automatic, so it replaces the
     /// route rather than recording a history entry the user never asked for.
     private func selectFirstIfNeeded() {
-        guard selectedId == nil, let first = items.first else { return }
+        guard isActive, selectedId == nil, let first = items.first else { return }
         select(first.id, false)
     }
 
@@ -330,7 +337,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
                     : Color.primary.opacity(isHovering ? 0.10 : 0),
                 in: .rect(cornerRadius: 10),
             )
-            .contentShape(.rect(cornerRadius: 10))
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(entity.name)
@@ -388,7 +395,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
                     : Color.primary.opacity(isHovering ? 0.09 : 0),
                 in: .rect(cornerRadius: 10),
             )
-            .contentShape(.rect(cornerRadius: 10))
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

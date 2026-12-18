@@ -8,6 +8,8 @@
 import SwiftUI
 
 struct PlaylistsListView: View {
+    var isActive = true
+
     @Environment(AppStore.self) private var store
     @Environment(PlaylistService.self) private var playlistService
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
@@ -45,6 +47,7 @@ struct PlaylistsListView: View {
             ),
             filterPrompt: "library.filter.playlists",
             subtitle: { localizedTextString("metadata.by_owner", $0.ownerName) },
+            isActive: isActive,
         )
     }
 }

@@ -21,7 +21,6 @@ struct NowPlayingInspector: View {
     /// How many of the next tracks it lists.
     private static let upNextLimit = 14
 
-    private let lyricsPrefs = LyricsPreferences.shared
     private let lyricsStore = LyricsStore.shared
     @State private var isHoveringArt = false
     @State private var panelSize: CGSize = CGSize(width: 350, height: 800)
@@ -46,21 +45,7 @@ struct NowPlayingInspector: View {
                 Spacer()
 
                 if playbackViewModel.currentTrack != nil {
-                    Button {
-                        lyricsPrefs.dualSubtitlesEnabled.toggle()
-                    } label: {
-                        Image(systemName: lyricsPrefs.dualSubtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(lyricsPrefs.dualSubtitlesEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                            .padding(6)
-                            .background(
-                                Circle()
-                                    .fill(lyricsPrefs.dualSubtitlesEnabled ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(Color.primary.opacity(0.06))),
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("lyrics.dual_subtitles")
-                    .accessibilityLabel("lyrics.dual_subtitles")
+                    InspectorDualSubtitlesButton()
                 }
             }
             .padding(.horizontal, 16)
@@ -68,7 +53,7 @@ struct NowPlayingInspector: View {
 
             if let track = playbackViewModel.currentTrack {
                 let lyricsState = lyricsStore.state(for: track.id)
-                let showInspectorLyrics = lyricsState != .unavailable
+                let showInspectorLyrics = lyricsState != .unavailable && !windowState.isFullScreenPlayer
 
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -243,7 +228,7 @@ private struct InspectorLyricsCard: View {
     @State private var loadedURL: String?
 
     var body: some View {
-        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && !windowState.isFullScreenPlayer
+        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.isInspectorPresented && !windowState.isFullScreenPlayer
         SyncedLyricsView(track: track, compact: true)
             .padding(.vertical, 6)
             .background {
@@ -357,91 +342,104 @@ private struct InspectorShimmerBackdrop: View {
         let l2 = ArtworkColorExtractor.luminousVariant(of: c2)
         let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
 
-        GeometryReader { geo in
-            let minDim = min(geo.size.width, geo.size.height)
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isPlaying)) { context in
+            let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
 
-            TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isPlaying)) { context in
-                let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
+            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
+                let w = size.width
+                let h = size.height
+                let minDim = min(w, h)
+                let fullRect = CGRect(origin: .zero, size: size)
 
-                ZStack {
-                    Color(red: 0.04, green: 0.04, blue: 0.06)
+                ctx.fill(Path(fullRect), with: .color(Color(red: 0.04, green: 0.04, blue: 0.06)))
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [c0.opacity(0.42), c3.opacity(0.35), Color.black.opacity(0.55)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: w, y: h),
+                    ),
+                )
 
-                    LinearGradient(
-                        colors: [c0.opacity(0.42), c3.opacity(0.35), Color.black.opacity(0.55)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing,
+                if let artImage {
+                    let resolved = ctx.resolve(artImage)
+                    let srcW = max(resolved.size.width, 1)
+                    let srcH = max(resolved.size.height, 1)
+                    let fillScale = max(w / srcW, h / srcH)
+                    let drawRect = CGRect(
+                        x: -srcW * fillScale * 0.5,
+                        y: -srcH * fillScale * 0.5,
+                        width: srcW * fillScale,
+                        height: srcH * fillScale,
                     )
-
-                    if let artImage {
-                        StaticInspectorBlurredArt(artImage: artImage, artKey: artKey)
-                            .equatable()
-                            .scaleEffect(1.52)
-                            .rotationEffect(.degrees(t * 14.0))
-                            .offset(x: cos(t * 0.55) * 20, y: sin(t * 0.46) * 20)
-                            .opacity(0.38)
-                            .blendMode(.screen)
-                    }
-
-                    // Live GPU RadialGradient shimmer orbs over dark base
-                    ZStack {
-                        shimmerOrb(
-                            color: l1,
-                            diameter: minDim * 1.24,
-                            opacity: 0.68,
-                            x: geo.size.width * (0.28 + 0.34 * sin(t * 0.80)),
-                            y: geo.size.height * (0.26 + 0.26 * cos(t * 0.64)),
-                        )
-                        shimmerOrb(
-                            color: l2,
-                            diameter: minDim * 1.32,
-                            opacity: 0.66,
-                            x: geo.size.width * (0.72 + 0.30 * cos(t * 0.68)),
-                            y: geo.size.height * (0.68 + 0.26 * sin(t * 0.74)),
-                        )
-                        shimmerOrb(
-                            color: l0,
-                            diameter: minDim * 1.16,
-                            opacity: 0.60,
-                            x: geo.size.width * (0.50 + 0.36 * sin(t * 0.58 + 1.4)),
-                            y: geo.size.height * (0.48 + 0.32 * cos(t * 0.66)),
-                        )
-                        shimmerOrb(
-                            color: l3,
-                            diameter: minDim * 1.08,
-                            opacity: 0.56,
-                            x: geo.size.width * (0.65 + 0.28 * cos(t * 0.86 + 2.1)),
-                            y: geo.size.height * (0.22 + 0.24 * sin(t * 0.58)),
-                        )
-                    }
-                    .blendMode(.screen)
-
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.14), Color.black.opacity(0.32)],
-                        startPoint: .top,
-                        endPoint: .bottom,
-                    )
+                    var artCtx = ctx
+                    artCtx.blendMode = .screen
+                    artCtx.opacity = 0.38
+                    artCtx.translateBy(x: w * 0.5 + cos(t * 0.55) * 20, y: h * 0.5 + sin(t * 0.46) * 20)
+                    artCtx.rotate(by: .degrees(t * 14.0))
+                    artCtx.scaleBy(x: 1.52, y: 1.52)
+                    artCtx.draw(resolved, in: drawRect)
                 }
-                .clipped()
+
+                var orbs = ctx
+                orbs.blendMode = .screen
+                Self.drawOrb(in: &orbs, color: l1, diameter: minDim * 1.24, opacity: 0.68, x: w * (0.28 + 0.34 * sin(t * 0.80)), y: h * (0.26 + 0.26 * cos(t * 0.64)))
+                Self.drawOrb(in: &orbs, color: l2, diameter: minDim * 1.32, opacity: 0.66, x: w * (0.72 + 0.30 * cos(t * 0.68)), y: h * (0.68 + 0.26 * sin(t * 0.74)))
+                Self.drawOrb(in: &orbs, color: l0, diameter: minDim * 1.16, opacity: 0.60, x: w * (0.50 + 0.36 * sin(t * 0.58 + 1.4)), y: h * (0.48 + 0.32 * cos(t * 0.66)))
+                Self.drawOrb(in: &orbs, color: l3, diameter: minDim * 1.08, opacity: 0.56, x: w * (0.65 + 0.28 * cos(t * 0.86 + 2.1)), y: h * (0.22 + 0.24 * sin(t * 0.58)))
+
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [Color.black.opacity(0.14), Color.black.opacity(0.32)]),
+                        startPoint: CGPoint(x: w * 0.5, y: 0),
+                        endPoint: CGPoint(x: w * 0.5, y: h),
+                    ),
+                )
             }
         }
+        .allowsHitTesting(false)
     }
 
-    private func shimmerOrb(color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) -> some View {
-        Circle()
-            .fill(
-                RadialGradient(
-                    stops: [
-                        .init(color: color.opacity(opacity), location: 0.0),
-                        .init(color: color.opacity(opacity * 0.38), location: 0.48),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: diameter * 0.5,
-                ),
-            )
-            .frame(width: diameter, height: diameter)
-            .position(x: x, y: y)
+    private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
+        let r = diameter * 0.5
+        let rect = CGRect(x: x - r, y: y - r, width: diameter, height: diameter)
+        ctx.fill(
+            Path(ellipseIn: rect),
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: color.opacity(opacity), location: 0.0),
+                    .init(color: color.opacity(opacity * 0.38), location: 0.48),
+                    .init(color: .clear, location: 1.0),
+                ]),
+                center: CGPoint(x: x, y: y),
+                startRadius: 0,
+                endRadius: r,
+            ),
+        )
+    }
+}
+
+private struct InspectorDualSubtitlesButton: View {
+    private let lyricsPrefs = LyricsPreferences.shared
+
+    var body: some View {
+        let enabled = lyricsPrefs.dualSubtitlesEnabled
+        Button {
+            lyricsPrefs.dualSubtitlesEnabled.toggle()
+        } label: {
+            Image(systemName: enabled ? "captions.bubble.fill" : "captions.bubble")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .padding(6)
+                .background(
+                    Circle()
+                        .fill(enabled ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(Color.primary.opacity(0.06))),
+                )
+        }
+        .buttonStyle(.plain)
+        .help("lyrics.dual_subtitles")
+        .accessibilityLabel("lyrics.dual_subtitles")
     }
 }
 

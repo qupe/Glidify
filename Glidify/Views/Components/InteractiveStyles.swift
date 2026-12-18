@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import ObjectiveC.runtime
 import SwiftUI
 
 private struct StartpageArtworkSaturationKey: EnvironmentKey {
@@ -60,6 +61,94 @@ struct ClickableMetadataText: View {
     }
 }
 
+/// Coalesces redundant `-[NSCursor set]` calls emitted by AppKit's `_NSTrackingAreaAKManager`
+/// on every SwiftUI animation tick while the pointer is stationary.
+/// On macOS 27 with a customized Accessibility cursor size (`mouseDriverCursorSize != 1.0`),
+/// each redundant `set` re-rasterizes the cursor image on the CPU (`_AXFMouseCursorGenerator`).
+enum CursorSetCoalescer {
+    private nonisolated(unsafe) static var installed = false
+    private nonisolated(unsafe) static weak var lastCursor: NSCursor?
+    private nonisolated(unsafe) static weak var lastImage: NSImage?
+    private nonisolated(unsafe) static var lastHotSpot: NSPoint = .zero
+    private nonisolated(unsafe) static var lastMouseLocation: NSPoint = .zero
+    private nonisolated(unsafe) static var lastSetUptime: TimeInterval = 0
+    private nonisolated(unsafe) static var lastWindowNumber: Int = 0
+    private nonisolated(unsafe) static var tokens: [NSObjectProtocol] = []
+
+    static func install() {
+        guard !installed, Thread.isMainThread else { return }
+        installed = true
+
+        guard let original = class_getInstanceMethod(NSCursor.self, #selector(NSCursor.set)),
+              let replacement = class_getInstanceMethod(NSCursor.self, #selector(NSCursor.glidify_coalescedSet))
+        else { return }
+        method_exchangeImplementations(original, replacement)
+
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didChangeScreenParametersNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didChangeScreenNotification,
+        ]
+        tokens = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                invalidate()
+            }
+        }
+    }
+
+    static func invalidate() {
+        guard Thread.isMainThread else { return }
+        lastCursor = nil
+        lastImage = nil
+        lastSetUptime = 0
+        lastWindowNumber = 0
+    }
+
+    fileprivate static func shouldSkipSet(cursor: NSCursor) -> Bool {
+        guard Thread.isMainThread,
+              let app = NSApp,
+              app.isActive
+        else {
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let loc = NSEvent.mouseLocation
+        let winNum = app.keyWindow?.windowNumber ?? 0
+
+        let sameCursor = (lastCursor === cursor)
+            || (lastImage != nil && lastImage === cursor.image && lastHotSpot == cursor.hotSpot)
+        let sameSpot = abs(loc.x - lastMouseLocation.x) <= 0.5
+            && abs(loc.y - lastMouseLocation.y) <= 0.5
+        let sameWindow = (winNum == lastWindowNumber)
+
+        if sameCursor, sameSpot, sameWindow, (now - lastSetUptime) < 0.75 {
+            return true
+        }
+
+        lastCursor = cursor
+        lastImage = cursor.image
+        lastHotSpot = cursor.hotSpot
+        lastMouseLocation = loc
+        lastSetUptime = now
+        lastWindowNumber = winNum
+        return false
+    }
+}
+
+private extension NSCursor {
+    @objc func glidify_coalescedSet() {
+        if CursorSetCoalescer.shouldSkipSet(cursor: self) {
+            return
+        }
+        // After method swizzling, this invokes AppKit's original `-[NSCursor set]`.
+        glidify_coalescedSet()
+    }
+}
+
 /// Disables AppKit cursor-rect / tracking-area rasterization (`_AXFCursorSetAndReturnSeed`)
 /// during active scrolling so macOS doesn't re-render cursor masks on every scrolled frame.
 @MainActor
@@ -82,7 +171,6 @@ final class ScrollCursorLock {
             if wasActive, activeKeys.isEmpty {
                 if let win = lockedWindow ?? window {
                     win.enableCursorRects()
-                    win.resetCursorRects()
                 }
                 lockedWindow = nil
             }
@@ -161,8 +249,73 @@ private struct TrackpadScrollConfigurator: NSViewRepresentable {
     }
 }
 
+/// Short-circuits upward `sizeThatFits` / `explicitAlignment` / `minSize` probing in SwiftUI.
+/// Prevents `NSHostingView.updateWindowContentSizeExtremaIfNecessary` and nested `HStack`/`ZStack`
+/// containers from re-walking deep `ScrollView` and `TrackTable` subtrees on every frame or scroll tick.
+struct LayoutFirewall: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let childProposal = ProposedViewSize(bounds.size)
+        for subview in subviews {
+            subview.place(at: bounds.origin, anchor: .topLeading, proposal: childProposal)
+        }
+    }
+}
+
 extension View {
     func trackpadScrollOptimized() -> some View {
         background(TrackpadScrollConfigurator())
+    }
+
+    func layoutFirewall() -> some View {
+        LayoutFirewall { self }
+    }
+
+    /// Smooth single-tree GPU opacity reveal on page/route switches without keeping
+    /// the outgoing view hierarchy alive or shifting header artwork vertically.
+    func pageEntrance<Key: Equatable>(key: Key, duration: Double = 0.16) -> some View {
+        modifier(PageEntranceModifier(key: key, duration: duration))
+    }
+}
+
+private struct PageEntranceModifier<Key: Equatable>: ViewModifier {
+    let key: Key
+    let duration: Double
+
+    @State private var isRevealed = false
+    @State private var revealToken = 0
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isRevealed ? 1 : 0)
+            .onAppear {
+                triggerReveal()
+            }
+            .onChange(of: key) { _, _ in
+                triggerReveal()
+            }
+    }
+
+    private func triggerReveal() {
+        revealToken &+= 1
+        let token = revealToken
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            isRevealed = false
+        }
+        // Defer one run-loop turn so CoreAnimation commits the starting frame after SwiftUI
+        // finishes mounting the new page, preserving the full curve without stalling frame 0.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard token == revealToken else { return }
+                withAnimation(.easeOut(duration: duration)) {
+                    isRevealed = true
+                }
+            }
+        }
     }
 }

@@ -62,10 +62,11 @@ struct LoggedInView: View {
         }
     }
 
+    static let panelAnimation: Animation = .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22)
+
     @State private var searchText = ""
     @State private var inspectorWidthTier: InspectorWidthTier = .regular
-    @State private var contentPaneWidth: CGFloat = 1040
-    @State private var frozenLibrarySection: NavigationItem = .albums
+    @State private var mountedLibrarySections: Set<NavigationItem> = []
     private let scaleState = UIScaleState.shared
 
     /// Tiered inspector width avoids re-laying out LoggedInView on every frame of sidebar animation.
@@ -124,52 +125,65 @@ struct LoggedInView: View {
             if windowState.isMiniPlayerMode {
                 NowPlayingBarView()
             } else {
+                let sidebarTotalWidth = scaledSidebarWidth(scale: s) + SidebarResizeDivider.totalWidth
                 HStack(spacing: 0) {
-                    if windowState.isSidebarVisible {
-                        HStack(spacing: 0) {
-                            SidebarView(
-                                selection: $navigationCoordinator.selectedNavigationItem,
-                                userProfile: session.store.userProfile,
-                            )
-                            .padding(.top, DetailTopBar.height(scale: s))
-                            .frame(width: scaledSidebarWidth(scale: s))
-                            .background {
-                                SidebarVisualEffectBackground()
-                                    .ignoresSafeArea(.all)
-                            }
-                            .overlay(alignment: .topLeading) {
-                                WindowDragArea()
-                                    .frame(height: DetailTopBar.height(scale: s))
-                                    .ignoresSafeArea(.container, edges: .top)
-                            }
-
-                            SidebarResizeDivider(
-                                width: $sidebarWidth,
-                                minWidth: Self.sidebarMinWidth,
-                                maxWidth: Self.sidebarMaxWidth,
-                                onCommit: { newWidth in
-                                    persistedSidebarWidth = Double(newWidth)
-                                },
-                            )
+                    HStack(spacing: 0) {
+                        SidebarView(
+                            selection: $navigationCoordinator.selectedNavigationItem,
+                            userProfile: session.store.userProfile,
+                        )
+                        .padding(.top, DetailTopBar.height(scale: s))
+                        .layoutFirewall()
+                        .frame(width: scaledSidebarWidth(scale: s))
+                        .background {
+                            SidebarVisualEffectBackground()
+                                .ignoresSafeArea(.all)
                         }
-                        .ignoresSafeArea(.container, edges: .top)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                        .zIndex(2)
+                        .overlay(alignment: .topLeading) {
+                            WindowDragArea()
+                                .frame(height: DetailTopBar.height(scale: s))
+                                .ignoresSafeArea(.container, edges: .top)
+                        }
+
+                        SidebarResizeDivider(
+                            width: $sidebarWidth,
+                            minWidth: Self.sidebarMinWidth,
+                            maxWidth: Self.sidebarMaxWidth,
+                            onCommit: { newWidth in
+                                persistedSidebarWidth = Double(newWidth)
+                            },
+                        )
                     }
+                    .frame(width: sidebarTotalWidth)
+                    .frame(width: windowState.isSidebarVisible ? sidebarTotalWidth : 0, alignment: .trailing)
+                    .opacity(windowState.isSidebarVisible ? 1 : 0)
+                    .clipped()
+                    .allowsHitTesting(windowState.isSidebarVisible)
+                    .accessibilityHidden(!windowState.isSidebarVisible)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .zIndex(2)
 
                     contentRegion
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .zIndex(0)
                 }
-                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isSidebarVisible)
                 .onChange(of: navigationCoordinator.selectedNavigationItem, initial: true) { old, new in
                     if new == .playlists || new == .albums || new == .artists, let new {
-                        frozenLibrarySection = new
+                        mountedLibrarySections.insert(new)
                     }
                     if new == .favorites {
                         searchText = ""
                     } else if old == .favorites {
                         searchText = navigationCoordinator.displayedSearchQuery ?? ""
+                    }
+                }
+                .onChange(of: windowState.isInspectorPresented) { _, _ in
+                    let win = NSApp.mainWindow ?? NSApp.keyWindow
+                    let key = ObjectIdentifier(windowState)
+                    ScrollCursorLock.shared.setScrolling(true, key: key, window: win)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(320))
+                        ScrollCursorLock.shared.setScrolling(false, key: key, window: win)
                     }
                 }
                 .onChange(of: searchText) { _, newValue in handleSearchTextChange(newValue) }
@@ -198,13 +212,15 @@ struct LoggedInView: View {
                     windowState.toggleSidebar()
                 }
                 .offset(x: toggleX, y: toggleY)
-                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: toggleX)
+                .animation(Self.panelAnimation, value: windowState.isSidebarVisible)
+                .animation(Self.panelAnimation, value: navigationCoordinator.needsThreeColumnLayout)
                 .ignoresSafeArea(.container, edges: .top)
                 .zIndex(5)
             }
 
             if windowState.isFullScreenPlayer {
                 FullScreenPlayerView()
+                    .layoutFirewall()
                     .ignoresSafeArea(.all)
                     .zIndex(10)
                     .transition(.opacity)
@@ -235,7 +251,7 @@ struct LoggedInView: View {
         .background(
             WindowChromeConfigurator(),
         )
-        .animation(.spring(response: 0.38, dampingFraction: 0.88), value: windowState.isFullScreenPlayer)
+        .animation(.easeOut(duration: 0.22), value: windowState.isFullScreenPlayer)
         .background(windowState.isMiniPlayerMode ? Color(NSColor.windowBackgroundColor) : Color.clear)
         .background(MouseNavigationButtons(coordinator: navigationCoordinator))
         // Inside the environment below, so the modifier reads the services from it.
@@ -268,71 +284,81 @@ struct LoggedInView: View {
         }
     }
 
-    /// Side-by-side layout: the middle library column owns y = 0..bottom whenever shown, completely
-    /// isolated from the right-hand detail/inspector container and its `DetailTopBar`.
+    /// Side-by-side layout with a warmly mounted middle library column that slides cleanly
+    /// without destroying/rebuilding library lists on every section change.
     private var contentRegion: some View {
         let threeCol = navigationCoordinator.needsThreeColumnLayout
         let s = scaleState.scale
         let scaledLibraryWidth = min(Self.libraryMaxWidth * s, max(Self.libraryMinWidth * s, libraryWidth * s))
+        let libraryTotalWidth = scaledLibraryWidth + SidebarResizeDivider.totalWidth
         let trafficClearance: CGFloat = (!windowState.isSidebarVisible && !threeCol) ? 80 : 0
         let dockClearance = NowPlayingBarView.barClearance(scale: s)
+        let inspW = responsiveInspectorWidth
+        let inspectorTotalWidth = inspW + 1
 
         return HStack(spacing: 0) {
-            if threeCol {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        WindowDragArea()
-                            .frame(height: windowState.isSidebarVisible ? 10 * s : DetailTopBar.height(scale: s))
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    WindowDragArea()
+                        .frame(height: windowState.isSidebarVisible ? 10 * s : DetailTopBar.height(scale: s))
 
-                        LibraryColumnRouterView(
-                            section: threeCol
-                                ? (navigationCoordinator.selectedNavigationItem ?? frozenLibrarySection)
-                                : frozenLibrarySection,
-                        )
-                        .frame(maxHeight: .infinity)
-                        .clipped()
-                        .contentMargins(.bottom, dockClearance)
-                    }
-                    .frame(width: scaledLibraryWidth)
-                    .background(.background, ignoresSafeAreaEdges: .all)
-
-                    SidebarResizeDivider(
-                        width: $libraryWidth,
-                        minWidth: Self.libraryMinWidth,
-                        maxWidth: Self.libraryMaxWidth,
-                        onCommit: { newWidth in
-                            persistedLibraryWidth = Double(newWidth)
-                        },
+                    LibraryColumnRouterView(
+                        activeSection: threeCol ? navigationCoordinator.selectedNavigationItem : nil,
+                        mountedSections: mountedLibrarySections,
                     )
+                    .layoutFirewall()
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .contentMargins(.bottom, dockClearance)
                 }
-                .clipped()
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .leading)))
+                .frame(width: scaledLibraryWidth)
+                .background(.background, ignoresSafeAreaEdges: .all)
+
+                SidebarResizeDivider(
+                    width: $libraryWidth,
+                    minWidth: Self.libraryMinWidth,
+                    maxWidth: Self.libraryMaxWidth,
+                    onCommit: { newWidth in
+                        persistedLibraryWidth = Double(newWidth)
+                    },
+                )
             }
+            .frame(width: libraryTotalWidth)
+            .frame(width: threeCol ? libraryTotalWidth : 0, alignment: .trailing)
+            .opacity(threeCol ? 1 : 0)
+            .clipped()
+            .allowsHitTesting(threeCol)
+            .accessibilityHidden(!threeCol)
 
             HStack(spacing: 0) {
                 Group {
                     if threeCol {
                         LoggedInDetailRouterView()
+                            .layoutFirewall()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(.opacity)
                     } else {
                         contentRouter
+                            .layoutFirewall()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(.opacity)
                     }
                 }
                 .contentMargins(.bottom, dockClearance)
                 .layoutPriority(1)
 
-                if windowState.isInspectorPresented {
+                HStack(spacing: 0) {
                     Divider()
                     NowPlayingInspector()
-                        .frame(width: responsiveInspectorWidth)
+                        .layoutFirewall()
+                        .frame(width: inspW)
                         .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
+                .frame(width: inspectorTotalWidth)
+                .frame(width: windowState.isInspectorPresented ? inspectorTotalWidth : 0, alignment: .leading)
+                .opacity(windowState.isInspectorPresented ? 1 : 0)
+                .clipped()
+                .allowsHitTesting(windowState.isInspectorPresented)
+                .accessibilityHidden(!windowState.isInspectorPresented)
             }
-            .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isInspectorPresented)
             .safeAreaBar(edge: .top, spacing: 0) {
                 DetailTopBar(
                     searchText: $searchText,
@@ -355,24 +381,17 @@ struct LoggedInView: View {
                     inspectorWidthTier = tier
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                (proxy.size.width / 80).rounded() * 80
-            } action: { width in
-                if width > 0, width != contentPaneWidth {
-                    contentPaneWidth = width
-                }
-            }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: threeCol)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .bottom) {
-            let dockWidth = windowState.isInspectorPresented
-                ? max(420, contentPaneWidth - responsiveInspectorWidth - 1)
-                : contentPaneWidth
-            NowPlayingBarView(availableWidth: dockWidth)
-                .padding(.trailing, windowState.isInspectorPresented ? (responsiveInspectorWidth + 1) : 0)
-                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isInspectorPresented)
+            NowPlayingBarView()
+                .padding(.trailing, windowState.isInspectorPresented ? inspectorTotalWidth : 0)
+                .transaction { tx in
+                    if tx.animation != nil {
+                        tx.animation = nil
+                    }
+                }
         }
         .alert(
             "soloist.set_up_title",
@@ -461,19 +480,34 @@ struct LoggedInView: View {
 }
 
 private struct LibraryColumnRouterView: View {
-    let section: NavigationItem
+    let activeSection: NavigationItem?
+    let mountedSections: Set<NavigationItem>
 
     var body: some View {
-        switch section {
-        case .playlists:
-            PlaylistsListView()
-        case .artists:
-            ArtistsListView()
-        case .albums:
-            AlbumsListView()
-        default:
-            AlbumsListView()
+        ZStack {
+            if mountedSections.contains(.playlists) {
+                let isActive = activeSection == .playlists
+                PlaylistsListView(isActive: isActive)
+                    .opacity(isActive ? 1 : 0)
+                    .allowsHitTesting(isActive)
+                    .accessibilityHidden(!isActive)
+            }
+            if mountedSections.contains(.albums) {
+                let isActive = activeSection == .albums
+                AlbumsListView(isActive: isActive)
+                    .opacity(isActive ? 1 : 0)
+                    .allowsHitTesting(isActive)
+                    .accessibilityHidden(!isActive)
+            }
+            if mountedSections.contains(.artists) {
+                let isActive = activeSection == .artists
+                ArtistsListView(isActive: isActive)
+                    .opacity(isActive ? 1 : 0)
+                    .allowsHitTesting(isActive)
+                    .accessibilityHidden(!isActive)
+            }
         }
+        .animation(.easeOut(duration: 0.16), value: activeSection)
     }
 }
 
@@ -544,10 +578,12 @@ private struct SidebarResizeDivider: View {
                 if hovering {
                     if !hasPushedCursor {
                         NSCursor.resizeLeftRight.push()
+                        CursorSetCoalescer.invalidate()
                         hasPushedCursor = true
                     }
                 } else if dragStartWidth == nil, hasPushedCursor {
                     NSCursor.pop()
+                    CursorSetCoalescer.invalidate()
                     hasPushedCursor = false
                 }
             }
@@ -565,6 +601,7 @@ private struct SidebarResizeDivider: View {
                         dragStartWidth = nil
                         if !isHovering, hasPushedCursor {
                             NSCursor.pop()
+                            CursorSetCoalescer.invalidate()
                             hasPushedCursor = false
                         }
                         onCommit(width)

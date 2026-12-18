@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var allowedTermination = false
 
     func applicationDidFinishLaunching(_: Notification) {
+        CursorSetCoalescer.install()
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             endSearchEditing(onClickOf: event)
             return event

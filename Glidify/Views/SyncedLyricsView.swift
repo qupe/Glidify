@@ -27,7 +27,7 @@ struct SyncedLyricsView: View {
     private let renderLifecycle = AppRenderLifecycle.shared
 
     private var isRenderActive: Bool {
-        renderLifecycle.isWindowVisible && (!compact || !windowState.isFullScreenPlayer)
+        renderLifecycle.isWindowVisible && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
     }
 
     @State private var isManualScrolling = false
@@ -44,8 +44,8 @@ struct SyncedLyricsView: View {
     @State private var dualAnimDuration: Double = 0.44
     @State private var dualSettledEnabled: Bool = LyricsPreferences.shared.dualSubtitlesEnabled
     @State private var viewportHeight: CGFloat = 1
-    @State private var activeRowAnchorRatio: CGFloat = 0.36
     @State private var dualLockedAnchorY: CGFloat = 0.36
+    @State private var lastDualScrollHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
     @State private var deferredTranslateTask: Task<Void, Never>?
 
     private var trackId: String? {
@@ -61,16 +61,13 @@ struct SyncedLyricsView: View {
             case .idle, .loading:
                 loadingState
             case let .loaded(lyrics):
-                if !isRenderActive {
-                    Color.clear
-                } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: dualAnimStart == nil)) { context in
-                        let revealState = currentDualRevealState(at: context.date)
-                        lyricsScrollView(lyrics, revealState: revealState)
-                            .onChange(of: context.date) { _, newDate in
-                                finalizeDualAnimIfCompleted(at: newDate)
-                            }
-                    }
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRenderActive || dualAnimStart == nil)) { context in
+                    let revealState = currentDualRevealState(at: context.date)
+                    lyricsScrollView(lyrics, revealState: revealState)
+                        .onChange(of: context.date) { _, newDate in
+                            finalizeDualAnimIfCompleted(at: newDate)
+                        }
+                }
                     .onAppear {
                         let enabled = lyricsPrefs.dualSubtitlesEnabled
                         dualAnimStart = nil
@@ -94,7 +91,6 @@ struct SyncedLyricsView: View {
                     .onChange(of: trackId) { _, _ in
                         triggerDualSubtitlesIfNeeded(lyrics)
                     }
-                }
             case .unavailable:
                 emptyState(
                     symbol: "quote.bubble",
@@ -203,7 +199,7 @@ struct SyncedLyricsView: View {
         let now = Date()
         let current = currentDualRevealState(at: now)
         if dualAnimStart == nil {
-            dualLockedAnchorY = activeRowAnchorRatio
+            dualLockedAnchorY = 0.36
         }
         dualAnimOpening = enabled
         dualAnimStartHeight = current.heightFraction
@@ -295,7 +291,7 @@ struct SyncedLyricsView: View {
                             VitrineLyricLineRow(
                                 line: line,
                                 isActive: isLineActive,
-                                distance: activeIndex.map { abs(index - $0) } ?? 0,
+                                distance: activeIndex.map { min(abs(index - $0), 3) } ?? 0,
                                 isSynced: lyrics.isSynced,
                                 isManualScrolling: isManualScrolling,
                                 compact: compact,
@@ -325,21 +321,6 @@ struct SyncedLyricsView: View {
                                 },
                             )
                             .equatable()
-                            .background {
-                                if isLineActive {
-                                    Color.clear
-                                        .onGeometryChange(for: CGFloat.self) { geo in
-                                            guard viewportHeight > 2 else { return -1 }
-                                            let frame = geo.frame(in: .named("lyricsViewport"))
-                                            let denom = max(viewportHeight - frame.height, 1)
-                                            return min(max(frame.minY / denom, 0.08), 0.85)
-                                        } action: { ratio in
-                                            if ratio > 0, dualAnimStart == nil {
-                                                activeRowAnchorRatio = ratio
-                                            }
-                                        }
-                                }
-                            }
                             .id(line.id)
                         }
 
@@ -436,10 +417,14 @@ struct SyncedLyricsView: View {
                         proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                     }
                 }
-                .onChange(of: revealState.heightFraction) { _, _ in
+                .onChange(of: revealState.heightFraction) { _, newValue in
                     guard lyrics.isSynced, !isManualScrolling, let activeIndex,
                           activeIndex < lyrics.lines.count
                     else { return }
+                    if abs(newValue - lastDualScrollHeight) < 0.015, newValue > 0.001, newValue < 0.999 {
+                        return
+                    }
+                    lastDualScrollHeight = newValue
                     let lineId = lyrics.lines[activeIndex].id
                     lastScrolledLineId = lineId
                     var tx = Transaction()
@@ -601,7 +586,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     @Environment(WindowState.self) private var windowState
 
     private var isRenderActive: Bool {
-        AppRenderLifecycle.shared.isWindowVisible && (!compact || !windowState.isFullScreenPlayer)
+        AppRenderLifecycle.shared.isWindowVisible && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
     }
 
     @State private var isHovering = false
@@ -642,6 +627,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                                 )
                             }
                             .padding(.vertical, compact ? 4 : 8)
+                            .allowsHitTesting(false)
                         } else {
                             VitrineBreakDots(
                                 isActive: false,
@@ -652,17 +638,20 @@ private struct VitrineLyricLineRow: View, Equatable {
                             )
                             .padding(.vertical, compact ? 4 : 8)
                         }
-                    } else if !line.words.isEmpty && isSynced && isActive {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
+                    } else if !line.words.isEmpty && isSynced {
+                        // Always use the exact same WordWrapLayout for active and inactive lines so
+                        // words never re-wrap and line height never jumps when focus moves.
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive || !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                             KaraokeWordFlow(
                                 words: line.words,
-                                positionMs: Int(playbackViewModel.interpolatedPositionMs),
+                                positionMs: isActive ? Int(playbackViewModel.interpolatedPositionMs) : line.startTimeMs,
                                 fontSize: fontSize,
                                 isRtl: line.isRtl,
-                                isActive: true,
-                                inactiveOpacity: 1.0,
+                                isActive: isActive,
+                                inactiveOpacity: isActive ? 1.0 : inactiveOpacity,
                             )
                         }
+                        .allowsHitTesting(false)
                     } else {
                         Text(line.rawText)
                             .font(.system(size: isSynced ? fontSize : unsyncedFontSize, weight: .bold))
@@ -734,11 +723,10 @@ private struct VitrineLyricLineRow: View, Equatable {
                 .transition(.opacity)
             }
         }
-        .scaleEffect(isActive || !isSynced ? 1.0 : 0.955, anchor: line.isRtl ? .trailing : .leading)
         .onHover { hovering in
             isHovering = hovering
         }
-        .animation(.easeOut(duration: 0.28), value: isActive)
+        .animation(.easeOut(duration: 0.24), value: isActive)
         .animation(.easeOut(duration: 0.16), value: isHovering)
         .animation(.easeOut(duration: 0.22), value: isManualScrolling)
     }
@@ -1340,6 +1328,7 @@ private struct KaraokeWordFlow: View {
             lineSpacing: 2,
             isRtl: isRtl,
             joinedFlags: words.map(\.joined),
+            fontSize: fontSize,
         ) {
             ForEach(words) { word in
                 KaraokeWordView(
@@ -1407,47 +1396,36 @@ private struct KaraokeWordView: View {
             baseText
                 .foregroundStyle(.white.opacity(inactiveOpacity))
         } else {
-            ZStack(alignment: .leading) {
-                // Unsung dim layer
-                baseText
-                    .foregroundStyle(.white.opacity(Self.dimAlpha))
-
-                // Lit layer swept with a feathered horizontal gradient mask
-                if sweepProgress > 0 {
-                    litLayer(baseText)
-                }
-            }
-            .offset(y: -lift)
+            activeText(baseText)
+                .offset(y: -lift)
         }
     }
 
     @ViewBuilder
-    private func litLayer(_ text: Text) -> some View {
-        let styled = text
-            .foregroundStyle(.white)
-            .shadow(
-                color: glowIntensity > 0 ? .white.opacity(0.85 * glowIntensity) : .clear,
-                radius: glowIntensity > 0 ? Self.glowRadius * (0.5 + glowIntensity / 2) : 0,
-            )
-
-        if sweepProgress >= 1.0 {
-            styled
+    private func activeText(_ text: Text) -> some View {
+        if sweepProgress <= 0 {
+            text.foregroundStyle(.white.opacity(Self.dimAlpha))
+        } else if sweepProgress >= 1.0 {
+            text.foregroundStyle(.white.opacity(min(1.0, 0.94 + 0.06 * glowIntensity)))
         } else {
+            // Single-pass linear-gradient foreground avoids per-word `.mask` + `.shadow`
+            // offscreen `CGDrawingLayer` / `CGContextEndTransparencyLayer` CPU rasterization.
             let feather = 0.28
-            let edgeEnd = sweepProgress * (1.0 + feather)
-            let edgeStart = max(0, edgeEnd - feather)
-            styled.mask {
+            let edgeEnd = min(1.0, sweepProgress * (1.0 + feather))
+            let edgeStart = max(0.0, edgeEnd - feather)
+            let dimColor = Color.white.opacity(Self.dimAlpha)
+            text.foregroundStyle(
                 LinearGradient(
                     stops: [
-                        .init(color: .white, location: 0),
+                        .init(color: .white, location: 0.0),
                         .init(color: .white, location: edgeStart),
-                        .init(color: .clear, location: min(1, edgeEnd)),
-                        .init(color: .clear, location: 1),
+                        .init(color: dimColor, location: edgeEnd),
+                        .init(color: dimColor, location: 1.0),
                     ],
                     startPoint: isRtl ? .trailing : .leading,
                     endPoint: isRtl ? .leading : .trailing,
-                )
-            }
+                ),
+            )
         }
     }
 }
@@ -1455,21 +1433,42 @@ private struct KaraokeWordView: View {
 /// Custom SwiftUI Layout that wraps word views onto rows, respecting `joined` flags
 /// (no space before CJK syllables or split tokens) and RTL alignment.
 private struct WordWrapLayout: Layout {
+    struct Cache {
+        var sizes: [CGSize] = []
+        var maxWidth: CGFloat = -1
+        var cachedFontSize: CGFloat = -1
+        var frames: [CGRect] = []
+        var totalSize: CGSize = .zero
+    }
+
     let spaceWidth: CGFloat
     let lineSpacing: CGFloat
     let isRtl: Bool
     let joinedFlags: [Bool]
+    var fontSize: CGFloat = 0
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        let positions = computePositions(maxWidth: maxWidth, subviews: subviews)
-        return positions.totalSize
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) }, cachedFontSize: fontSize)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-        let positions = computePositions(maxWidth: bounds.width, subviews: subviews)
-        for (index, subview) in subviews.enumerated() where index < positions.frames.count {
-            let frame = positions.frames[index]
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        if cache.sizes.count != subviews.count || abs(cache.cachedFontSize - fontSize) > 0.1 {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+            cache.cachedFontSize = fontSize
+            cache.maxWidth = -1
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        ensureLayout(maxWidth: maxWidth, subviews: subviews, cache: &cache)
+        return cache.totalSize
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        ensureLayout(maxWidth: bounds.width, subviews: subviews, cache: &cache)
+        for (index, subview) in subviews.enumerated() where index < cache.frames.count {
+            let frame = cache.frames[index]
             let x = isRtl ? (bounds.maxX - frame.maxX) : (bounds.minX + frame.minX)
             subview.place(
                 at: CGPoint(x: x, y: bounds.minY + frame.minY),
@@ -1478,7 +1477,15 @@ private struct WordWrapLayout: Layout {
         }
     }
 
-    private func computePositions(maxWidth: CGFloat, subviews: Subviews) -> (frames: [CGRect], totalSize: CGSize) {
+    private func ensureLayout(maxWidth: CGFloat, subviews: Subviews, cache: inout Cache) {
+        if cache.sizes.count != subviews.count || abs(cache.cachedFontSize - fontSize) > 0.1 {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+            cache.cachedFontSize = fontSize
+            cache.maxWidth = -1
+        }
+        guard abs(cache.maxWidth - maxWidth) > 0.5 || cache.frames.count != subviews.count else {
+            return
+        }
         var frames: [CGRect] = []
         frames.reserveCapacity(subviews.count)
 
@@ -1487,8 +1494,8 @@ private struct WordWrapLayout: Layout {
         var rowHeight: CGFloat = 0
         var maxUsedWidth: CGFloat = 0
 
-        for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
+        for index in 0 ..< cache.sizes.count {
+            let size = cache.sizes[index]
             let isJoined = index < joinedFlags.count ? joinedFlags[index] : false
             let lead = (x > 0 && !isJoined) ? spaceWidth : 0
 
@@ -1507,8 +1514,9 @@ private struct WordWrapLayout: Layout {
             maxUsedWidth = max(maxUsedWidth, x)
         }
 
-        let totalHeight = subviews.isEmpty ? 0 : (y + rowHeight)
-        return (frames, CGSize(width: maxUsedWidth, height: totalHeight))
+        cache.maxWidth = maxWidth
+        cache.frames = frames
+        cache.totalSize = CGSize(width: maxUsedWidth, height: cache.sizes.isEmpty ? 0 : (y + rowHeight))
     }
 }
 
@@ -1553,26 +1561,39 @@ private struct VitrineBreakDots: View {
 // MARK: - Dual Subtitle Fade-In & Smart Skeleton
 
 private struct DualHeightScaleLayout: Layout {
+    struct Cache {
+        var width: CGFloat = -1
+        var natural: CGSize = .zero
+    }
+
     let fraction: CGFloat
 
-    func makeCache(subviews _: Subviews) -> CGSize? { nil }
+    func makeCache(subviews _: Subviews) -> Cache { Cache() }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGSize?) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let subview = subviews.first else { return .zero }
         if fraction <= 0.001 {
             return CGSize(width: proposal.width ?? 0, height: 0)
         }
-        let natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        cache = natural
+        let propWidth = proposal.width ?? -1
+        if cache.width < 0 || abs(cache.width - propWidth) > 0.5 {
+            cache.width = propWidth
+            cache.natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        }
+        let natural = cache.natural
         if fraction >= 0.999 {
             return natural
         }
         return CGSize(width: natural.width, height: (natural.height * fraction).rounded(.toNearestOrAwayFromZero))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout CGSize?) {
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let subview = subviews.first, fraction > 0.001 else { return }
-        let natural = cache ?? subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        if cache.width < 0 || abs(cache.width - bounds.width) > 0.5 {
+            cache.width = bounds.width
+            cache.natural = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        }
+        let natural = cache.natural
         subview.place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
             anchor: .topLeading,
