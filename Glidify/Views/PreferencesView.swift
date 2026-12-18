@@ -16,7 +16,7 @@ struct PreferencesView: View {
         TabView {
             Tab("preferences.general", systemImage: "gearshape") {
                 GeneralSettingsView()
-                    .settingsPage(height: 520)
+                    .settingsPage(height: 590)
             }
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
@@ -55,6 +55,7 @@ private struct GeneralSettingsView: View {
     @State private var accentState = AccentColorState.shared
     @State private var scaleState = UIScaleState.shared
     private let startpagePrefs = StartpagePreferences.shared
+    private let debugPrefs = DebugHUDPreferences.shared
 
     var body: some View {
         Form {
@@ -185,6 +186,19 @@ private struct GeneralSettingsView: View {
                 Toggle("preferences.startpage.recommended_stations", isOn: Bindable(startpagePrefs).showRecommendedStations)
             } header: {
                 Text("preferences.startpage.section")
+            }
+
+            Section {
+                Toggle("preferences.debug.perf_hud", isOn: Bindable(debugPrefs).isPerformanceHUDEnabled)
+                Picker("preferences.debug.perf_hud_side", selection: Bindable(debugPrefs).side) {
+                    ForEach(DebugHUDPreferences.Side.allCases) { side in
+                        Text(side.titleKey).tag(side)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!debugPrefs.isPerformanceHUDEnabled)
+            } header: {
+                Text("preferences.debug.section")
             }
         }
         .formStyle(.grouped)

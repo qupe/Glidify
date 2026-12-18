@@ -21,6 +21,24 @@ struct LoggedInView: View {
 
     /// Where this window is, which goes with it.
     @State private var navigationCoordinator: NavigationCoordinator
+    private let debugPrefs = DebugHUDPreferences.shared
+
+    private var currentDebugContextLabel: String {
+        if windowState.isFullScreenPlayer { return "FullScreen" }
+        if navigationCoordinator.displayedSearchQuery != nil { return "Search" }
+        switch navigationCoordinator.selectedNavigationItem {
+        case .startpage: return "Startpage"
+        case .favorites: return "Favorites"
+        case .playlists: return "Playlists"
+        case .albums: return "Albums"
+        case .artists: return "Artists"
+        case .queue: return "Queue"
+        case .speakers: return "Speakers"
+        case .profile: return "Profile"
+        case .searchResults: return "Search"
+        case .none: return "Home"
+        }
+    }
 
     init(session: LoggedInSession, onLogout: @escaping () -> Void) {
         self.session = session
@@ -193,6 +211,21 @@ struct LoggedInView: View {
                         .opacity
                             .combined(with: .scale(scale: 0.985)),
                     )
+            }
+        }
+        .overlay(alignment: debugPrefs.side == .trailing ? .topTrailing : .topLeading) {
+            if debugPrefs.isPerformanceHUDEnabled && !windowState.isMiniPlayerMode {
+                DebugPerformanceOverlay(
+                    activeContext: currentDebugContextLabel,
+                    inspectorOpen: windowState.isInspectorPresented,
+                    sidebarOpen: windowState.isSidebarVisible,
+                    isPlaying: playbackViewModel.isPlaying,
+                    uiScale: s,
+                    entitySummary: "T:\(session.store.tracks.count) A:\(session.store.albums.count) P:\(session.store.playlists.count)",
+                )
+                .padding(.top, windowState.isFullScreenPlayer ? 64 : 52)
+                .padding(.horizontal, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: debugPrefs.side == .trailing ? .topTrailing : .topLeading)))
             }
         }
         .frame(

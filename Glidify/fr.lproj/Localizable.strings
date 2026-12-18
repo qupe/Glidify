@@ -253,6 +253,11 @@
 "preferences.startpage.genre_mixes" = "Afficher Mixes personnels & daylist";
 "preferences.startpage.made_for_you" = "Afficher Conçu pour vous";
 "preferences.startpage.recommended_stations" = "Afficher Stations recommandées";
+"preferences.debug.section" = "Débogage";
+"preferences.debug.perf_hud" = "Afficher le HUD de performances";
+"preferences.debug.perf_hud_side" = "Position du HUD";
+"preferences.debug.side.left" = "Gauche";
+"preferences.debug.side.right" = "Droite";
 "home.tab.overview" = "Aperçu";
 "home.tab.discover" = "Mixes & Radio";
 "home.tab.all" = "Tout";
