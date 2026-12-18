@@ -236,6 +236,7 @@ struct TrackTable<Header: View>: View {
                             onPlay: { playRow(row) },
                             onNewPlaylist: { newPlaylistTrackId = row.track.id },
                         )
+                        .equatable()
                         .id(row.id)
 
                         if reorder != nil && isInListOrder {
@@ -418,7 +419,25 @@ extension TrackTable where Header == EmptyView {
 
 // MARK: - Interactive Row & Cells
 
-private struct TrackTableRowView: View {
+private struct TrackTableRowView: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row.id == rhs.row.id
+            && lhs.row.number == rhs.row.number
+            && lhs.row.track.id == rhs.row.track.id
+            && lhs.row.track.name == rhs.row.track.name
+            && lhs.row.track.playCount == rhs.row.track.playCount
+            && lhs.row.track.isPlayable == rhs.row.track.isPlayable
+            && lhs.row.isDimmed == rhs.row.isDimmed
+            && lhs.row.tag == rhs.row.tag
+            && lhs.columns == rhs.columns
+            && lhs.currentSection == rhs.currentSection
+            && lhs.selectionId == rhs.selectionId
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.isPlaybackActive == rhs.isPlaybackActive
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isScrolling == rhs.isScrolling
+    }
+
     let row: TrackTableRow
     let columns: Set<TrackTableColumn>
     let currentSection: NavigationItem

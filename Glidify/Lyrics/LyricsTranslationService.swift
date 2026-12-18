@@ -319,10 +319,18 @@ final class LyricsTranslationStore {
                     from: sourceHint,
                     to: "ru",
                 )
-                for (orig, ru) in translatedMap {
-                    self.failedLines.remove(orig)
-                    self.lineTranslations[orig] = ru
+                let span = PerfProbe.beginSpan("Lyrics.translateBatch", detail: "\(translatedMap.count) lines")
+                if !translatedMap.isEmpty {
+                    var nextFailed = self.failedLines
+                    var nextTranslations = self.lineTranslations
+                    for (orig, ru) in translatedMap {
+                        nextFailed.remove(orig)
+                        nextTranslations[orig] = ru
+                    }
+                    self.failedLines = nextFailed
+                    self.lineTranslations = nextTranslations
                 }
+                PerfProbe.endSpan(span)
             }
             self.markRemainingFailedIfUntranslated(orderedPending)
             self.scheduleDiskPersist()
@@ -338,25 +346,37 @@ final class LyricsTranslationStore {
             if pendingBuffer.count >= 6 {
                 let batch = pendingBuffer
                 pendingBuffer.removeAll(keepingCapacity: true)
+                var nextFailed = self.failedLines
+                var nextTranslations = self.lineTranslations
                 for (o, r) in batch {
-                    self.failedLines.remove(o)
-                    self.lineTranslations[o] = r
+                    nextFailed.remove(o)
+                    nextTranslations[o] = r
                 }
+                self.failedLines = nextFailed
+                self.lineTranslations = nextTranslations
             }
         }
         if !pendingBuffer.isEmpty {
+            var nextFailed = failedLines
+            var nextTranslations = lineTranslations
             for (o, r) in pendingBuffer {
-                failedLines.remove(o)
-                lineTranslations[o] = r
+                nextFailed.remove(o)
+                nextTranslations[o] = r
             }
+            failedLines = nextFailed
+            lineTranslations = nextTranslations
         }
         return ok
     }
 
     private func markRemainingFailedIfUntranslated(_ lines: [String]) {
-        for line in lines where lineTranslations[line] == nil {
-            failedLines.insert(line)
+        let missing = lines.filter { lineTranslations[$0] == nil }
+        guard !missing.isEmpty else { return }
+        var nextFailed = failedLines
+        for line in missing {
+            nextFailed.insert(line)
         }
+        failedLines = nextFailed
     }
 
     private nonisolated static func prioritize(

@@ -61,35 +61,39 @@ struct SyncedLyricsView: View {
             case .idle, .loading:
                 loadingState
             case let .loaded(lyrics):
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: dualAnimStart == nil)) { context in
-                    let revealState = currentDualRevealState(at: context.date)
-                    lyricsScrollView(lyrics, revealState: revealState)
-                        .onChange(of: context.date) { _, newDate in
-                            finalizeDualAnimIfCompleted(at: newDate)
-                        }
-                }
-                .onAppear {
-                    let enabled = lyricsPrefs.dualSubtitlesEnabled
-                    dualAnimStart = nil
-                    dualAnimOpening = enabled
-                    dualAnimStartHeight = enabled ? 1.0 : 0.0
-                    dualAnimStartOpacity = enabled ? 1.0 : 0.0
-                    dualSettledEnabled = enabled
-                    triggerDualSubtitlesIfNeeded(lyrics)
-                }
-                .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
-                    animateDualReveal(enabled: enabled)
-                    deferredTranslateTask?.cancel()
-                    if enabled {
-                        deferredTranslateTask = Task {
-                            try? await Task.sleep(for: .milliseconds(48))
-                            guard !Task.isCancelled else { return }
-                            triggerDualSubtitlesIfNeeded(lyrics)
+                if !isRenderActive {
+                    Color.clear
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: dualAnimStart == nil)) { context in
+                        let revealState = currentDualRevealState(at: context.date)
+                        lyricsScrollView(lyrics, revealState: revealState)
+                            .onChange(of: context.date) { _, newDate in
+                                finalizeDualAnimIfCompleted(at: newDate)
+                            }
+                    }
+                    .onAppear {
+                        let enabled = lyricsPrefs.dualSubtitlesEnabled
+                        dualAnimStart = nil
+                        dualAnimOpening = enabled
+                        dualAnimStartHeight = enabled ? 1.0 : 0.0
+                        dualAnimStartOpacity = enabled ? 1.0 : 0.0
+                        dualSettledEnabled = enabled
+                        triggerDualSubtitlesIfNeeded(lyrics)
+                    }
+                    .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
+                        animateDualReveal(enabled: enabled)
+                        deferredTranslateTask?.cancel()
+                        if enabled {
+                            deferredTranslateTask = Task {
+                                try? await Task.sleep(for: .milliseconds(48))
+                                guard !Task.isCancelled else { return }
+                                triggerDualSubtitlesIfNeeded(lyrics)
+                            }
                         }
                     }
-                }
-                .onChange(of: trackId) { _, _ in
-                    triggerDualSubtitlesIfNeeded(lyrics)
+                    .onChange(of: trackId) { _, _ in
+                        triggerDualSubtitlesIfNeeded(lyrics)
+                    }
                 }
             case .unavailable:
                 emptyState(
@@ -648,26 +652,15 @@ private struct VitrineLyricLineRow: View, Equatable {
                             )
                             .padding(.vertical, compact ? 4 : 8)
                         }
-                    } else if !line.words.isEmpty && isSynced {
-                        if isActive {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
-                                KaraokeWordFlow(
-                                    words: line.words,
-                                    positionMs: Int(playbackViewModel.interpolatedPositionMs),
-                                    fontSize: fontSize,
-                                    isRtl: line.isRtl,
-                                    isActive: true,
-                                    inactiveOpacity: 1.0,
-                                )
-                            }
-                        } else {
+                    } else if !line.words.isEmpty && isSynced && isActive {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                             KaraokeWordFlow(
                                 words: line.words,
-                                positionMs: line.startTimeMs,
+                                positionMs: Int(playbackViewModel.interpolatedPositionMs),
                                 fontSize: fontSize,
                                 isRtl: line.isRtl,
-                                isActive: false,
-                                inactiveOpacity: inactiveOpacity,
+                                isActive: true,
+                                inactiveOpacity: 1.0,
                             )
                         }
                     } else {

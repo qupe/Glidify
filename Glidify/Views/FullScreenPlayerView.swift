@@ -534,19 +534,18 @@ private struct SpicyMeshBackdrop: View {
         let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
 
         GeometryReader { geo in
-            // Render the soft aurora orbs into a tiny 240x150 offscreen surface and scale up.
-            // Looks identically silky while cutting Retina fillrate & screen-blend overdraw ~100x.
-            let meshW: CGFloat = 240
-            let meshH: CGFloat = 150
-            let meshMin = min(meshW, meshH)
+            let w = geo.size.width
+            let h = geo.size.height
+            let minDim = min(w, h)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
                 let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
                 let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
                 let t = sample.phase
                 let liveEnergy = sample.energy
 
                 ZStack {
+                    // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
                     Color(red: 0.03, green: 0.03, blue: 0.05)
 
                     LinearGradient(
@@ -558,48 +557,57 @@ private struct SpicyMeshBackdrop: View {
                     if let artImage {
                         StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
                             .equatable()
-                            .scaleEffect(1.48 + 0.02 * liveEnergy)
-                            .rotationEffect(.degrees(t * 12.0))
-                            .offset(x: cos(t * 0.55) * 36, y: sin(t * 0.45) * 26)
-                            .opacity(0.48)
+                            .frame(width: w, height: h)
+                            .scaleEffect(1.55 + 0.025 * liveEnergy)
+                            .rotationEffect(.degrees(t * 14.0))
+                            .offset(x: cos(t * 0.55) * 42, y: sin(t * 0.45) * 32)
+                            .opacity(0.42)
+
+                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
+                            .equatable()
+                            .frame(width: w, height: h)
+                            .scaleEffect(1.45)
+                            .rotationEffect(.degrees(-t * 10.0 + 125.0))
+                            .offset(x: sin(t * 0.42) * 38, y: cos(t * 0.50) * 30)
+                            .opacity(0.28)
+                            .blendMode(.screen)
                     }
 
+                    // Full-resolution seamless aurora orbs (no hard-clipped low-res box or banding)
                     ZStack {
                         auroraOrb(
                             color: l0,
-                            diameter: meshMin * 1.15,
+                            diameter: minDim * 1.02,
                             opacity: 0.64 + 0.14 * liveEnergy,
-                            x: meshW * (0.24 + 0.24 * sin(t * 0.78)),
-                            y: meshH * (0.34 + 0.28 * cos(t * 0.62)),
+                            x: w * (0.24 + 0.24 * sin(t * 0.78)),
+                            y: h * (0.34 + 0.28 * cos(t * 0.62)),
                         )
                         auroraOrb(
                             color: l1,
-                            diameter: meshMin * 1.22,
+                            diameter: minDim * 1.08,
                             opacity: 0.68 + 0.14 * liveEnergy,
-                            x: meshW * (0.76 + 0.22 * cos(t * 0.68)),
-                            y: meshH * (0.38 + 0.30 * sin(t * 0.74)),
+                            x: w * (0.76 + 0.22 * cos(t * 0.68)),
+                            y: h * (0.38 + 0.30 * sin(t * 0.74)),
                         )
                         auroraOrb(
                             color: l2,
-                            diameter: meshMin * 1.06,
+                            diameter: minDim * 0.94,
                             opacity: 0.60 + 0.12 * liveEnergy,
-                            x: meshW * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
-                            y: meshH * (0.72 + 0.22 * cos(t * 0.70)),
+                            x: w * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
+                            y: h * (0.72 + 0.22 * cos(t * 0.70)),
                         )
                         auroraOrb(
                             color: l3,
-                            diameter: meshMin * 1.02,
+                            diameter: minDim * 0.90,
                             opacity: 0.56 + 0.10 * liveEnergy,
-                            x: meshW * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
-                            y: meshH * (0.24 + 0.28 * cos(t * 0.58)),
+                            x: w * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
+                            y: h * (0.24 + 0.28 * cos(t * 0.58)),
                         )
                     }
-                    .frame(width: meshW, height: meshH)
-                    .clipped()
-                    .drawingGroup(opaque: false)
-                    .scaleEffect(x: geo.size.width / meshW, y: geo.size.height / meshH, anchor: .center)
+                    .frame(width: w, height: h)
                     .blendMode(.screen)
 
+                    // Light edge readability scrim keeping lyrics sharp without hiding waves
                     LinearGradient(
                         colors: [
                             Color.black.opacity(0.16),
@@ -610,6 +618,7 @@ private struct SpicyMeshBackdrop: View {
                         endPoint: .bottom,
                     )
                 }
+                .frame(width: w, height: h)
                 .clipped()
             }
         }
