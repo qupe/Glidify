@@ -100,6 +100,7 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("SidebarView")
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Self.mainNavItems) { item in

@@ -229,30 +229,37 @@ struct PlaylistSubmenuContent: View {
     let onAddToPlaylist: (String) -> Void
 
     @State private var hasTriggeredLoad = false
-
-    private var ownedPlaylists: [Playlist] {
-        store.userPlaylists.filter { $0.ownerId == store.userId }
-    }
+    @State private var cachedOwnedPlaylists: [Playlist] = []
+    @State private var hasLoadedSnapshot = false
 
     var body: some View {
-        // Nothing to list yet — whether a load is running or has not started — so show the
-        // placeholder and kick one off. Both cases used to be spelled out separately with
-        // byte-identical bodies.
-        if ownedPlaylists.isEmpty {
-            Text("loading.playlists")
-                .foregroundStyle(.secondary)
-                .onAppear {
-                    triggerLoadIfNeeded()
-                }
-        } else {
-            Divider()
+        // Compute owned playlists lazily when the submenu actually opens instead of
+        // scanning `store.userPlaylists` inside every visible table row's closed Menu.
+        Group {
+            if cachedOwnedPlaylists.isEmpty {
+                Text("loading.playlists")
+                    .foregroundStyle(.secondary)
+            } else {
+                Divider()
 
-            ForEach(ownedPlaylists) { playlist in
-                Button(playlist.name) {
-                    onAddToPlaylist(playlist.id)
+                ForEach(cachedOwnedPlaylists) { playlist in
+                    Button(playlist.name) {
+                        onAddToPlaylist(playlist.id)
+                    }
                 }
             }
         }
+        .onAppear {
+            refreshOwnedPlaylists()
+            if cachedOwnedPlaylists.isEmpty {
+                triggerLoadIfNeeded()
+            }
+        }
+    }
+
+    private func refreshOwnedPlaylists() {
+        cachedOwnedPlaylists = store.userPlaylists.filter { $0.ownerId == store.userId }
+        hasLoadedSnapshot = true
     }
 
     private func triggerLoadIfNeeded() {
@@ -263,6 +270,7 @@ struct PlaylistSubmenuContent: View {
             if store.userPlaylists.isEmpty, !store.playlistsPagination.isLoading {
                 try? await playlistService.loadUserPlaylists()
             }
+            refreshOwnedPlaylists()
         }
     }
 }

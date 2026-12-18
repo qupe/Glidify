@@ -40,6 +40,8 @@ private enum DecodedArtworkCache {
 /// Eagerly decodes and downsamples images off the main thread via ImageIO so Core Animation
 /// never stalls the main thread decompressing full 640px JPEGs during scrolling or tab switches.
 nonisolated func decodeThumbnailImage(from data: Data, maxPixelSize: Int) -> Image? {
+    let span = PerfProbe.beginSpan("ImageIO.decodeThumb", detail: "\(maxPixelSize)px")
+    defer { PerfProbe.endSpan(span, minMs: 4.0, isBackground: !Thread.isMainThread) }
     let options: [CFString: Any] = [
         kCGImageSourceShouldCache: false,
     ]

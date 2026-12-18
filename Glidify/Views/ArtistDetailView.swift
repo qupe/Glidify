@@ -33,6 +33,7 @@ struct ArtistDetailView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("ArtistDetailView")
         // A ZStack, not a Group: a Group hands its `.task` to each branch, so switching
         // between loading and the error started the load again, forever.
         ZStack {

@@ -160,12 +160,17 @@ final class AppStore {
     /// Upsert tracks. Every answer here says whether a track plays: pathfinder's `playability`,
     /// and spclient's restriction and alternatives (`SpclientTrack.isWithheld`).
     func upsertTracks(_ newTracks: [Track]) {
+        guard !newTracks.isEmpty else { return }
+        let span = PerfProbe.beginSpan("AppStore.upsertTracks", detail: "\(newTracks.count) tracks")
+        defer { PerfProbe.endSpan(span) }
+        var updated = tracks
         for var track in newTracks {
-            if track.playCount == nil, let existingPlayCount = tracks[track.id]?.playCount {
+            if track.playCount == nil, let existingPlayCount = updated[track.id]?.playCount {
                 track.playCount = existingPlayCount
             }
-            tracks[track.id] = track
+            updated[track.id] = track
         }
+        tracks = updated
     }
 
     /// Upsert a single album. What we already know is never downgraded: a stub
@@ -204,9 +209,27 @@ final class AppStore {
 
     /// Upsert multiple albums, preserving loaded tracks if present
     func upsertAlbums(_ newAlbums: [Album]) {
+        guard !newAlbums.isEmpty else { return }
+        let span = PerfProbe.beginSpan("AppStore.upsertAlbums", detail: "\(newAlbums.count) albums")
+        defer { PerfProbe.endSpan(span) }
+        var updated = albums
         for album in newAlbums {
-            upsertAlbum(album)
+            guard let existing = updated[album.id] else {
+                updated[album.id] = album
+                continue
+            }
+            guard album.detailsLoaded || !existing.detailsLoaded else { continue }
+            var merged = album
+            merged.albumType = album.albumType ?? existing.albumType
+            merged.releaseDate = album.releaseDate ?? existing.releaseDate
+            if existing.tracksLoaded, !merged.tracksLoaded {
+                merged.trackIds = existing.trackIds
+                merged.totalDurationMs = existing.totalDurationMs
+                merged.tracksLoaded = true
+            }
+            updated[album.id] = merged
         }
+        albums = updated
     }
 
     /// Upsert a single artist
@@ -216,9 +239,14 @@ final class AppStore {
 
     /// Upsert multiple artists
     func upsertArtists(_ newArtists: [Artist]) {
+        guard !newArtists.isEmpty else { return }
+        let span = PerfProbe.beginSpan("AppStore.upsertArtists", detail: "\(newArtists.count) artists")
+        defer { PerfProbe.endSpan(span) }
+        var updated = artists
         for artist in newArtists {
-            artists[artist.id] = artist
+            updated[artist.id] = artist
         }
+        artists = updated
     }
 
     /// Record an artist's fetched album list. The albums themselves go through
@@ -305,9 +333,32 @@ final class AppStore {
 
     /// Upsert multiple playlists, preserving loaded tracks if present
     func upsertPlaylists(_ newPlaylists: [Playlist]) {
-        for playlist in newPlaylists {
-            upsertPlaylist(playlist)
+        guard !newPlaylists.isEmpty else { return }
+        let span = PerfProbe.beginSpan("AppStore.upsertPlaylists", detail: "\(newPlaylists.count) playlists")
+        defer { PerfProbe.endSpan(span) }
+        var updated = playlists
+        var deleted = deletedEntitySelections
+        for var playlist in newPlaylists {
+            deleted.remove(.playlist(id: playlist.id))
+            if let existing = updated[playlist.id] {
+                if playlist.ownerId.isEmpty {
+                    playlist.ownerId = existing.ownerId
+                }
+                if !playlist.tracksLoaded {
+                    playlist.description = playlist.description ?? existing.description
+                }
+                if !playlist.tracksLoaded, existing.tracksLoaded || !existing.items.isEmpty {
+                    playlist.items = existing.items
+                    playlist.totalDurationMs = existing.totalDurationMs
+                    playlist.tracksLoaded = existing.tracksLoaded
+                }
+            }
+            updated[playlist.id] = playlist
         }
+        if deleted.count != deletedEntitySelections.count {
+            deletedEntitySelections = deleted
+        }
+        playlists = updated
     }
 
     // MARK: - Library Paging

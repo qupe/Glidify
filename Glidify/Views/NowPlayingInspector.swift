@@ -37,6 +37,7 @@ struct NowPlayingInspector: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("NowPlayingInspector")
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("inspector.title")

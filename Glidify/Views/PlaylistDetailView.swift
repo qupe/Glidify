@@ -66,6 +66,7 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("PlaylistDetailView")
         // A ZStack, not a Group: a Group hands its `.task` to each branch, so switching
         // between loading and the error started the load again, forever.
         ZStack {
@@ -236,8 +237,10 @@ struct PlaylistDetailView: View {
     /// The rows, each named by its item's uid: a playlist can hold one song twice, and moving
     /// or removing a row names the occurrence.
     private func tableRows(_ rows: [(item: PlaylistItem, track: Track)]) -> [TrackTableRow] {
-        rows.enumerated().map { index, row in
-            TrackTableRow(id: row.item.uid, number: index + 1, track: row.track, itemUid: row.item.uid)
+        PerfProbe.measure("PlaylistDetail.buildRows", detail: "\(rows.count) rows") {
+            rows.enumerated().map { index, row in
+                TrackTableRow(id: row.item.uid, number: index + 1, track: row.track, itemUid: row.item.uid)
+            }
         }
     }
 

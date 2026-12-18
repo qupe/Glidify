@@ -131,6 +131,8 @@ enum ArtworkColorExtractor {
     /// so full-screen / inspector animated backgrounds cost ~0.04 MB instead of 80+ MB of
     /// Retina `.blur().drawingGroup()` Metal textures.
     nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 10.0, saturation: Double = 1.65) -> Image? {
+        let span = PerfProbe.beginSpan("CoreImage.blurBackdrop", detail: "96px")
+        defer { PerfProbe.endSpan(span, minMs: 4.0, isBackground: !Thread.isMainThread) }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,

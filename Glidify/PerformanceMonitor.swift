@@ -11,7 +11,86 @@ import CoreFoundation
 import Darwin.Mach
 import Foundation
 import Observation
+import os
 import QuartzCore
+
+// MARK: - Element-level Profiler & Render Churn Counters
+
+nonisolated struct PerfSpanToken: Sendable {
+    let name: String
+    let detail: String?
+    let startTime: CFTimeInterval
+}
+
+nonisolated struct PerfSpanRecord: Sendable {
+    let name: String
+    let detail: String?
+    let durationMs: Double
+    let endTime: CFTimeInterval
+    let isBackground: Bool
+}
+
+nonisolated enum PerfProbe {
+    private static let recordingLock = OSAllocatedUnfairLock(initialState: false)
+    private static let bgSpansLock = OSAllocatedUnfairLock<[PerfSpanRecord]>(initialState: [])
+
+    static var isRecording: Bool {
+        recordingLock.withLock { $0 }
+    }
+
+    static func setRecording(_ enabled: Bool) {
+        recordingLock.withLock { $0 = enabled }
+        if !enabled {
+            bgSpansLock.withLock { $0.removeAll(keepingCapacity: true) }
+        }
+    }
+
+    static func beginSpan(_ name: String, detail: String? = nil) -> PerfSpanToken? {
+        guard isRecording else { return nil }
+        return PerfSpanToken(name: name, detail: detail, startTime: CACurrentMediaTime())
+    }
+
+    static func endSpan(_ token: PerfSpanToken?, minMs: Double = 2.5, isBackground: Bool = false) {
+        guard let token else { return }
+        let now = CACurrentMediaTime()
+        let ms = (now - token.startTime) * 1000.0
+        guard ms >= minMs else { return }
+        let rec = PerfSpanRecord(name: token.name, detail: token.detail, durationMs: ms, endTime: now, isBackground: isBackground)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                PerformanceMonitor.sharedActive?.recordSpan(rec)
+            }
+        } else {
+            bgSpansLock.withLock { list in
+                if list.count < 500 {
+                    list.append(rec)
+                }
+            }
+        }
+    }
+
+    static func drainBackgroundSpans() -> [PerfSpanRecord] {
+        bgSpansLock.withLock { list in
+            guard !list.isEmpty else { return [] }
+            let copy = list
+            list.removeAll(keepingCapacity: true)
+            return copy
+        }
+    }
+
+    @MainActor
+    static func measure<T>(_ name: String, detail: String? = nil, minMs: Double = 2.5, _ body: () -> T) -> T {
+        let token = beginSpan(name, detail: detail)
+        defer { endSpan(token, minMs: minMs, isBackground: false) }
+        return body()
+    }
+
+    @MainActor
+    static func recordRender(_ viewName: String) {
+        guard isRecording else { return }
+        PerformanceMonitor.sharedActive?.recordRender(viewName)
+    }
+}
 
 struct PerfSpikeEvent: Identifiable, Equatable {
     let id = UUID()
@@ -95,6 +174,7 @@ private struct TraceEntry {
     enum Category: String {
         case action = "ACTION"
         case scroll = "SCROLL"
+        case span = "SPAN  "
         case hitch = "HITCH "
         case freeze = "FREEZE"
         case stat = "STAT  "
@@ -111,11 +191,14 @@ private struct TraceEntry {
     let cpuTotal: Double?
     let cpuMain: Double?
     let ramMB: Double?
+    let detailHint: String?
 }
 
 @MainActor
 @Observable
 final class PerformanceMonitor: NSObject {
+    @ObservationIgnored static weak var sharedActive: PerformanceMonitor?
+
     private(set) var snapshot = PerfSnapshot.empty
     private(set) var lastSavedTraceURL: URL?
 
@@ -182,6 +265,10 @@ final class PerformanceMonitor: NSObject {
     @ObservationIgnored private var lastMemoryMB: Double = 0
     @ObservationIgnored private var lastThreads: Int = 0
     @ObservationIgnored private let maxTraceEntries = 6000
+    @ObservationIgnored private var totalRenderCounts: [String: Int] = [:]
+    @ObservationIgnored private var sinceSpikeRenderCounts: [String: Int] = [:]
+    @ObservationIgnored private var spanAggregates: [String: (count: Int, totalMs: Double, maxMs: Double)] = [:]
+    @ObservationIgnored private var recentSpans: [PerfSpanRecord] = []
 
     @ObservationIgnored private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -201,6 +288,7 @@ final class PerformanceMonitor: NSObject {
 
     func start(contextProvider: @escaping @MainActor () -> String) {
         self.contextProvider = contextProvider
+        Self.sharedActive = self
 
         if displayLink == nil {
             let link = (NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first)?
@@ -267,6 +355,9 @@ final class PerformanceMonitor: NSObject {
         if isRecording {
             stopRecording(revealInFinder: false)
         }
+        if Self.sharedActive === self {
+            Self.sharedActive = nil
+        }
         displayLink?.invalidate()
         displayLink = nil
         publishTimer?.invalidate()
@@ -332,6 +423,11 @@ final class PerformanceMonitor: NSObject {
         lastStatLogTime = now
         lastResizeLogTime = 0
         lastSavedTraceURL = nil
+        totalRenderCounts.removeAll(keepingCapacity: true)
+        sinceSpikeRenderCounts.removeAll(keepingCapacity: true)
+        spanAggregates.removeAll(keepingCapacity: true)
+        recentSpans.removeAll(keepingCapacity: true)
+        PerfProbe.setRecording(true)
 
         let screen = contextProvider?() ?? "App"
         appendTrace(
@@ -374,7 +470,9 @@ final class PerformanceMonitor: NSObject {
     func stopRecording(revealInFinder: Bool = true) {
         guard isRecording else { return }
         let now = CACurrentMediaTime()
+        flushBackgroundSpans(now: now)
         isRecording = false
+        PerfProbe.setRecording(false)
 
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
@@ -423,6 +521,74 @@ final class PerformanceMonitor: NSObject {
         pb.setString(url.path, forType: .string)
     }
 
+    func recordRender(_ viewName: String) {
+        guard isRecording else { return }
+        totalRenderCounts[viewName, default: 0] += 1
+        sinceSpikeRenderCounts[viewName, default: 0] += 1
+    }
+
+    func recordSpan(_ span: PerfSpanRecord) {
+        guard isRecording else { return }
+        var agg = spanAggregates[span.name] ?? (0, 0, 0)
+        agg.count += 1
+        agg.totalMs += span.durationMs
+        agg.maxMs = max(agg.maxMs, span.durationMs)
+        spanAggregates[span.name] = agg
+
+        recentSpans.append(span)
+        if recentSpans.count > 16 {
+            recentSpans.removeFirst(recentSpans.count - 16)
+        }
+
+        let threadTag = span.isBackground ? "bg" : "main"
+        let detailText = span.detail.map { " (\($0))" } ?? ""
+        appendTrace(
+            category: .span,
+            screen: contextProvider?() ?? "App",
+            message: String(format: "%@%@ [%@]", span.name, detailText, threadTag),
+            kind: threadTag.uppercased(),
+            durationMs: span.durationMs,
+            now: span.endTime,
+            includeCorrelation: false,
+        )
+    }
+
+    private func flushBackgroundSpans(now: CFTimeInterval) {
+        let drained = PerfProbe.drainBackgroundSpans()
+        guard !drained.isEmpty else { return }
+        for rec in drained {
+            recordSpan(rec)
+        }
+    }
+
+    private func buildSpikeDetailHint(now: CFTimeInterval) -> String? {
+        var parts: [String] = []
+
+        // Top view re-renders since the previous spike
+        if !sinceSpikeRenderCounts.isEmpty {
+            let topRenders = sinceSpikeRenderCounts
+                .sorted { $0.value > $1.value }
+                .prefix(4)
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            parts.append("renders:[\(topRenders)]")
+            sinceSpikeRenderCounts.removeAll(keepingCapacity: true)
+        }
+
+        // Code spans finished within the last 450ms
+        let freshSpans = recentSpans.filter { now - $0.endTime <= 0.45 }
+        if !freshSpans.isEmpty {
+            let topSpans = freshSpans
+                .sorted { $0.durationMs > $1.durationMs }
+                .prefix(3)
+                .map { String(format: "%@(%.0fms%@)", $0.name, $0.durationMs, $0.isBackground ? ",bg" : "") }
+                .joined(separator: ",")
+            parts.append("spans:[\(topSpans)]")
+        }
+
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     private func recordUserInputEvent(_ description: String, isScroll: Bool, now: CFTimeInterval) {
         guard isRecording else { return }
         lastActionLabel = description
@@ -443,6 +609,7 @@ final class PerformanceMonitor: NSObject {
         durationMs: Double? = nil,
         now: CFTimeInterval,
         includeCorrelation: Bool = false,
+        detailHint: String? = nil,
     ) {
         guard isRecording, traceEntries.count < maxTraceEntries else { return }
         let offset = max(0, now - recordingStartTime)
@@ -460,8 +627,83 @@ final class PerformanceMonitor: NSObject {
                 cpuTotal: includeCorrelation || category == .stat ? lastTotalCPU : nil,
                 cpuMain: includeCorrelation || category == .stat ? lastMainCPU : nil,
                 ramMB: includeCorrelation || category == .stat ? lastMemoryMB : nil,
+                detailHint: detailHint,
             ),
         )
+    }
+
+    private static func identifyElement(in win: NSWindow, atWindowPoint loc: NSPoint, isScroll: Bool) -> String? {
+        let screenPoint = win.convertPoint(toScreen: loc)
+        if let rawHit = win.accessibilityHitTest(screenPoint) as? AnyObject {
+            var current: AnyObject? = rawHit
+            var foundRole: String?
+            var foundLabel: String?
+            var foundId: String?
+
+            for _ in 0 ..< 6 {
+                guard let el = current else { break }
+                let acc = el as? NSAccessibilityProtocol
+                let role = acc?.accessibilityRole()?.rawValue ?? ""
+                let ident = (acc?.accessibilityIdentifier() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isTextInput = role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField"
+
+                if foundId == nil, !ident.isEmpty, (!isScroll || ident.hasPrefix("scroll.")) {
+                    foundId = ident
+                }
+                if foundLabel == nil, !isTextInput {
+                    let raw = (acc?.accessibilityLabel() ?? acc?.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty {
+                        foundLabel = String(raw.prefix(40))
+                    }
+                }
+                if foundRole == nil, !role.isEmpty, role != "AXGroup", role != "AXUnknown" {
+                    foundRole = role.replacingOccurrences(of: "AX", with: "")
+                }
+
+                if isScroll, ident.hasPrefix("scroll.") {
+                    return ident
+                }
+                if !isScroll, foundLabel != nil, foundRole != nil {
+                    break
+                }
+                current = acc?.accessibilityParent() as AnyObject?
+            }
+
+            if isScroll {
+                if let foundId { return foundId }
+                if let foundLabel { return "Scroll(\(foundLabel))" }
+            } else {
+                var bits: [String] = []
+                if let foundId, !foundId.hasPrefix("scroll.") { bits.append("#\(foundId)") }
+                if let foundRole { bits.append(foundRole) }
+                if let foundLabel { bits.append("\"\(foundLabel)\"") }
+                if !bits.isEmpty {
+                    return bits.joined(separator: " ")
+                }
+            }
+        }
+
+        // Fallback to AppKit NSView hierarchy
+        if let hit = win.contentView?.hitTest(loc) {
+            var view: NSView? = hit
+            for _ in 0 ..< 8 {
+                guard let v = view else { break }
+                let ident = v.identifier?.rawValue ?? ""
+                if !ident.isEmpty, !ident.hasPrefix("_NS") {
+                    if isScroll, ident.hasPrefix("scroll.") { return ident }
+                    if !isScroll { return "\(ident)" }
+                }
+                let rawLabel = (v.accessibilityLabel() ?? v.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawLabel.isEmpty, !(v is NSTextField), !(v is NSTextView) {
+                    return "\"\(String(rawLabel.prefix(40)))\""
+                }
+                if isScroll, v is NSScrollView {
+                    return "NSScrollView"
+                }
+                view = v.superview
+            }
+        }
+        return nil
     }
 
     private static func describeEvent(_ event: NSEvent) -> String? {
@@ -483,12 +725,8 @@ final class PerformanceMonitor: NSObject {
             } else if loc.x >= winW - 350 {
                 zone = "right"
             }
-            if let hit = win.contentView?.hitTest(loc) {
-                let rawLabel = (hit.accessibilityLabel() ?? hit.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rawLabel.isEmpty {
-                    let clean = String(rawLabel.prefix(40))
-                    return "Click \"\(clean)\" (\(zone) \(relX)%,\(relY)%)"
-                }
+            if let element = identifyElement(in: win, atWindowPoint: loc, isScroll: false) {
+                return "Click [\(element)] (\(zone) \(relX)%,\(relY)%)"
             }
             return "Click (\(zone) \(relX)%,\(relY)%)"
 
@@ -522,6 +760,15 @@ final class PerformanceMonitor: NSObject {
 
         case .scrollWheel:
             if event.phase == .began {
+                if let win = event.window {
+                    let loc = event.locationInWindow
+                    let winW = max(1, win.frame.width)
+                    let zone = loc.x <= 240 ? "left" : (loc.x >= winW - 350 ? "right" : "body")
+                    if let target = identifyElement(in: win, atWindowPoint: loc, isScroll: true) {
+                        return "Scroll began [\(target)] (\(zone))"
+                    }
+                    return "Scroll began (\(zone))"
+                }
                 return "Scroll gesture began"
             }
             if event.phase == .ended && event.momentumPhase == [] {
@@ -622,7 +869,29 @@ final class PerformanceMonitor: NSObject {
                 let cpu = s.cpuTotal.map { String(format: "CPU:%.0f%%", $0) } ?? ""
                 let main = s.cpuMain.map { String(format: "MAIN:%.0f%%", $0) } ?? ""
                 let ram = s.ramMB.map { String(format: "RAM:%.0fM", $0) } ?? ""
-                lines.append(String(format: "  [+%6.2fs] %@ %@ %5.1fms  [%@]  (%@ after %@)  %@ %@ %@", s.offsetSec, pad(s.category.rawValue, 6), pad(s.kind ?? "?", 3), dur, s.screen, since, s.actionCorrelation ?? "?", cpu, main, ram))
+                let hint = s.detailHint.map { "  \($0)" } ?? ""
+                lines.append(String(format: "  [+%6.2fs] %@ %@ %5.1fms  [%@]  (%@ after %@)  %@ %@ %@%@", s.offsetSec, pad(s.category.rawValue, 6), pad(s.kind ?? "?", 3), dur, s.screen, since, s.actionCorrelation ?? "?", cpu, main, ram, hint))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Top View Re-renders ---")
+        if totalRenderCounts.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for (viewName, count) in totalRenderCounts.sorted(by: { $0.value > $1.value }).prefix(20) {
+                lines.append(String(format: "  %@  count=%d", pad(viewName, 26), count))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Slowest Code Spans (>=2.5ms) ---")
+        if spanAggregates.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for (name, v) in spanAggregates.sorted(by: { $0.value.totalMs > $1.value.totalMs }).prefix(20) {
+                let avg = v.count > 0 ? v.totalMs / Double(v.count) : 0
+                lines.append(String(format: "  %@  count=%-4d avg=%5.1fms max=%6.1fms total=%7.1fms", pad(name, 30), v.count, avg, v.maxMs, v.totalMs))
             }
         }
         lines.append("")
@@ -632,13 +901,17 @@ final class PerformanceMonitor: NSObject {
             switch e.category {
             case .action, .scroll:
                 lines.append(String(format: "[+%6.2fs] %@ [%@] %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), e.message))
+            case .span:
+                let dur = e.durationMs ?? 0
+                lines.append(String(format: "[+%6.2fs] %@ [%@] %@ %5.1fms  %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), pad(e.kind ?? "?", 4), dur, e.message))
             case .hitch, .freeze:
                 let dur = e.durationMs ?? 0
                 let since = e.sinceActionMs.map { String(format: "+%.0fms", $0) } ?? ""
                 let cpu = e.cpuTotal.map { String(format: "CPU:%.0f%%", $0) } ?? ""
                 let main = e.cpuMain.map { String(format: "MAIN:%.0f%%", $0) } ?? ""
                 let ram = e.ramMB.map { String(format: "RAM:%.0fM", $0) } ?? ""
-                lines.append(String(format: "[+%6.2fs] %@ [%@] %@ %5.1fms  (%@ after %@)  %@ %@ %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), pad(e.kind ?? "?", 3), dur, since, e.actionCorrelation ?? "?", cpu, main, ram))
+                let hint = e.detailHint.map { "  \($0)" } ?? ""
+                lines.append(String(format: "[+%6.2fs] %@ [%@] %@ %5.1fms  (%@ after %@)  %@ %@ %@%@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), pad(e.kind ?? "?", 3), dur, since, e.actionCorrelation ?? "?", cpu, main, ram, hint))
             case .stat:
                 lines.append(String(format: "[+%6.2fs] %@ [%@] %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), e.message))
             }
@@ -778,8 +1051,10 @@ final class PerformanceMonitor: NSObject {
         let screen = contextProvider?() ?? "App"
 
         if isRecording {
+            flushBackgroundSpans(now: now)
             traceSpikeCount += 1
             if isFreeze { traceFreezeCount += 1 }
+            let hint = isFreeze ? buildSpikeDetailHint(now: now) : nil
             appendTrace(
                 category: isFreeze ? .freeze : .hitch,
                 screen: screen,
@@ -788,6 +1063,7 @@ final class PerformanceMonitor: NSObject {
                 durationMs: durationMs,
                 now: now,
                 includeCorrelation: true,
+                detailHint: hint,
             )
         }
 
@@ -881,6 +1157,7 @@ final class PerformanceMonitor: NSObject {
         }
 
         if isRecording, now - lastStatLogTime >= 1.0 {
+            flushBackgroundSpans(now: now)
             lastStatLogTime = now
             appendTrace(
                 category: .stat,

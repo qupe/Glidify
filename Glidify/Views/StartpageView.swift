@@ -102,6 +102,7 @@ struct StartpageView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("StartpageView")
         let currentScale = UIScaleState.shared.scale
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -255,6 +256,7 @@ struct StartpageView: View {
             }
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
+        .accessibilityIdentifier("scroll.startpage")
         // The library's albums and playlists, which otherwise load only when those sections open.
         .task {
             if !store.albumsPagination.isLoaded {
@@ -582,6 +584,8 @@ struct StartpageView: View {
     }
 
     private func refreshCachedShelves() {
+        let span = PerfProbe.beginSpan("Startpage.refreshShelves")
+        defer { PerfProbe.endSpan(span) }
         let nonRecent = store.homeSections.filter { !$0.isRecentlyPlayed }
 
         func matchingSection(keywords: [String], excluding: [String] = []) -> HomeSection? {

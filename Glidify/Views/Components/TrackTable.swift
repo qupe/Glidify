@@ -123,22 +123,37 @@ struct TrackTable<Header: View>: View {
 
     private var rowsIdHash: Int {
         var hasher = Hasher()
-        hasher.combine(rows.count)
-        for row in rows {
-            hasher.combine(row.track.id)
+        let count = rows.count
+        hasher.combine(count)
+        guard count > 0 else { return hasher.finalize() }
+        let step = max(1, count / 16)
+        var i = 0
+        while i < count {
+            hasher.combine(rows[i].track.id)
+            i += step
         }
+        hasher.combine(rows[count - 1].track.id)
         return hasher.finalize()
     }
 
     private var sortCacheKey: SortCacheKey {
         var hasher = Hasher()
-        hasher.combine(rows.count)
-        for row in rows {
-            hasher.combine(row.id)
-            hasher.combine(row.track.id)
-            hasher.combine(row.number)
-            hasher.combine(row.addedSortKey)
-            hasher.combine(row.track.playCount)
+        let count = rows.count
+        hasher.combine(count)
+        if count > 0 {
+            let step = max(1, count / 16)
+            var i = 0
+            while i < count {
+                let row = rows[i]
+                hasher.combine(row.id)
+                hasher.combine(row.number)
+                hasher.combine(row.track.playCount)
+                i += step
+            }
+            let last = rows[count - 1]
+            hasher.combine(last.id)
+            hasher.combine(last.number)
+            hasher.combine(last.track.playCount)
         }
         return SortCacheKey(
             column: sortColumn,
@@ -159,26 +174,29 @@ struct TrackTable<Header: View>: View {
         guard sortable, !(sortColumn == .number && sortAscending) else {
             return rows
         }
-        return rows.sorted { lhs, rhs in
-            let ordered: Bool = switch sortColumn {
-            case .number:
-                lhs.number < rhs.number
-            case .title:
-                lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            case .album:
-                lhs.album.localizedCaseInsensitiveCompare(rhs.album) == .orderedAscending
-            case .added:
-                lhs.addedSortKey < rhs.addedSortKey
-            case .plays:
-                (lhs.track.playCount ?? -1) < (rhs.track.playCount ?? -1)
-            case .duration:
-                lhs.durationMs < rhs.durationMs
+        return PerfProbe.measure("TrackTable.sort", detail: "\(rows.count) rows") {
+            rows.sorted { lhs, rhs in
+                let ordered: Bool = switch sortColumn {
+                case .number:
+                    lhs.number < rhs.number
+                case .title:
+                    lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                case .album:
+                    lhs.album.localizedCaseInsensitiveCompare(rhs.album) == .orderedAscending
+                case .added:
+                    lhs.addedSortKey < rhs.addedSortKey
+                case .plays:
+                    (lhs.track.playCount ?? -1) < (rhs.track.playCount ?? -1)
+                case .duration:
+                    lhs.durationMs < rhs.durationMs
+                }
+                return sortAscending ? ordered : !ordered
             }
-            return sortAscending ? ordered : !ordered
         }
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("TrackTable.\(currentSection)")
         ScrollViewReader { proxy in
             table
                 .onReceive(NotificationCenter.default.publisher(for: .scrollToCurrentTrack)) { _ in
@@ -242,6 +260,7 @@ struct TrackTable<Header: View>: View {
             .trackpadScrollOptimized()
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
+        .accessibilityIdentifier("scroll.trackTable.\(currentSection)")
         .onScrollPhaseChange { _, newPhase in
             let scrolling = (newPhase == .interacting || newPhase == .decelerating)
             if scrolling != isScrolling {
@@ -420,6 +439,7 @@ private struct TrackTableRowView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("TrackTableRow")
         let s = UIScaleState.shared.scale
         HStack(spacing: 12 * s) {
             if columns.contains(.number) {
@@ -597,6 +617,7 @@ private struct TitleCell: View {
     private static let artworkShape = AnyShape(.rect(cornerRadius: 4))
 
     var body: some View {
+        let _ = PerfProbe.recordRender("TrackTableRow")
         let s = UIScaleState.shared.scale
         HStack(spacing: 10 * s) {
             Artwork(images: track.images, size: (32 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption)

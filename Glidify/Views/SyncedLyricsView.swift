@@ -53,6 +53,7 @@ struct SyncedLyricsView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("SyncedLyricsView")
         let state = lyricsStore.state(for: trackId)
 
         Group {
@@ -349,7 +350,7 @@ struct SyncedLyricsView: View {
                         Spacer().frame(height: compact ? 36 : 150)
                     }
 
-                    if lyrics.lines.count <= 180 {
+                    if lyrics.lines.count <= 40 {
                         VStack(
                             alignment: lyrics.isRtlLanguage ? .trailing : .leading,
                             spacing: compact ? 13 : 22,
@@ -414,6 +415,7 @@ struct SyncedLyricsView: View {
                         endPoint: .bottom,
                     ),
                 )
+                .accessibilityIdentifier("scroll.lyrics")
                 .onScrollPhaseChange { _, newPhase in
                     if newPhase == .interacting || newPhase == .decelerating {
                         pauseAutoScrollTemporarily()
@@ -620,12 +622,13 @@ private struct VitrineLyricLineRow: View, Equatable {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("VitrineLyricLineRow")
         Button(action: onTap) {
             VStack(alignment: line.isRtl ? .trailing : .leading, spacing: 0) {
                 Group {
                     if line.isInstrumental {
                         if isActive {
-                            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                                 VitrineBreakDots(
                                     isActive: true,
                                     positionMs: Int(playbackViewModel.interpolatedPositionMs),
@@ -647,7 +650,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                         }
                     } else if !line.words.isEmpty && isSynced {
                         if isActive {
-                            TimelineView(.animation(minimumInterval: compact ? 1.0 / 30.0 : 1.0 / 60.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                                 KaraokeWordFlow(
                                     words: line.words,
                                     positionMs: Int(playbackViewModel.interpolatedPositionMs),

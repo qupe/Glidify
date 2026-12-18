@@ -55,6 +55,7 @@ struct FullScreenPlayerView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.recordRender("FullScreenPlayerView")
         GeometryReader { geometry in
             let s = UIScaleState.shared.scale
             let isWideEnoughForLyrics = geometry.size.width >= 760
@@ -520,6 +521,7 @@ private struct SpicyMeshBackdrop: View {
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
 
     var body: some View {
+        let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
         let c0 = palette.indices.contains(0) ? palette[0] : ArtworkColorExtractor.defaultPalette[0]
         let c1 = palette.indices.contains(1) ? palette[1] : ArtworkColorExtractor.defaultPalette[1]
         let c2 = palette.indices.contains(2) ? palette[2] : ArtworkColorExtractor.defaultPalette[2]
@@ -532,16 +534,19 @@ private struct SpicyMeshBackdrop: View {
         let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
 
         GeometryReader { geo in
-            let minDim = min(geo.size.width, geo.size.height)
+            // Render the soft aurora orbs into a tiny 240x150 offscreen surface and scale up.
+            // Looks identically silky while cutting Retina fillrate & screen-blend overdraw ~100x.
+            let meshW: CGFloat = 240
+            let meshH: CGFloat = 150
+            let meshMin = min(meshW, meshH)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { context in
                 let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
                 let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
                 let t = sample.phase
                 let liveEnergy = sample.energy
 
                 ZStack {
-                    // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
                     Color(red: 0.03, green: 0.03, blue: 0.05)
 
                     LinearGradient(
@@ -553,54 +558,48 @@ private struct SpicyMeshBackdrop: View {
                     if let artImage {
                         StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
                             .equatable()
-                            .scaleEffect(1.55 + 0.025 * liveEnergy)
-                            .rotationEffect(.degrees(t * 14.0))
-                            .offset(x: cos(t * 0.55) * 42, y: sin(t * 0.45) * 32)
-                            .opacity(0.42)
-
-                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
-                            .equatable()
-                            .scaleEffect(1.45)
-                            .rotationEffect(.degrees(-t * 10.0 + 125.0))
-                            .offset(x: sin(t * 0.42) * 38, y: cos(t * 0.50) * 30)
-                            .opacity(0.28)
-                            .blendMode(.screen)
+                            .scaleEffect(1.48 + 0.02 * liveEnergy)
+                            .rotationEffect(.degrees(t * 12.0))
+                            .offset(x: cos(t * 0.55) * 36, y: sin(t * 0.45) * 26)
+                            .opacity(0.48)
                     }
 
-                    // Live GPU RadialGradient aurora orbs positioned directly in SwiftUI (never frozen or CPU-bound)
                     ZStack {
                         auroraOrb(
                             color: l0,
-                            diameter: minDim * 1.02,
+                            diameter: meshMin * 1.15,
                             opacity: 0.64 + 0.14 * liveEnergy,
-                            x: geo.size.width * (0.24 + 0.24 * sin(t * 0.78)),
-                            y: geo.size.height * (0.34 + 0.28 * cos(t * 0.62)),
+                            x: meshW * (0.24 + 0.24 * sin(t * 0.78)),
+                            y: meshH * (0.34 + 0.28 * cos(t * 0.62)),
                         )
                         auroraOrb(
                             color: l1,
-                            diameter: minDim * 1.08,
+                            diameter: meshMin * 1.22,
                             opacity: 0.68 + 0.14 * liveEnergy,
-                            x: geo.size.width * (0.76 + 0.22 * cos(t * 0.68)),
-                            y: geo.size.height * (0.38 + 0.30 * sin(t * 0.74)),
+                            x: meshW * (0.76 + 0.22 * cos(t * 0.68)),
+                            y: meshH * (0.38 + 0.30 * sin(t * 0.74)),
                         )
                         auroraOrb(
                             color: l2,
-                            diameter: minDim * 0.94,
+                            diameter: meshMin * 1.06,
                             opacity: 0.60 + 0.12 * liveEnergy,
-                            x: geo.size.width * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
-                            y: geo.size.height * (0.72 + 0.22 * cos(t * 0.70)),
+                            x: meshW * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
+                            y: meshH * (0.72 + 0.22 * cos(t * 0.70)),
                         )
                         auroraOrb(
                             color: l3,
-                            diameter: minDim * 0.90,
+                            diameter: meshMin * 1.02,
                             opacity: 0.56 + 0.10 * liveEnergy,
-                            x: geo.size.width * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
-                            y: geo.size.height * (0.24 + 0.28 * cos(t * 0.58)),
+                            x: meshW * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
+                            y: meshH * (0.24 + 0.28 * cos(t * 0.58)),
                         )
                     }
+                    .frame(width: meshW, height: meshH)
+                    .clipped()
+                    .drawingGroup(opaque: false)
+                    .scaleEffect(x: geo.size.width / meshW, y: geo.size.height / meshH, anchor: .center)
                     .blendMode(.screen)
 
-                    // Light edge readability scrim keeping lyrics sharp without hiding waves
                     LinearGradient(
                         colors: [
                             Color.black.opacity(0.16),
@@ -653,7 +652,7 @@ private struct BeatReactiveArtwork: View {
 
     var body: some View {
         let shouldAnimate = isPlaying && beatPulseEnabled && renderLifecycle.isWindowVisible
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldAnimate)) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { _ in
             let sample = shouldAnimate ? resolveBeat() : (kick: 0.0, bass: 0.0, beatIndex: 0)
             let kick = sample.kick
             let bass = sample.bass
