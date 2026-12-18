@@ -211,6 +211,7 @@ struct DetailHeaderBackdrop: View {
                 endPoint: .bottom,
             ),
         )
+        .drawingGroup()
         .animation(.easeInOut(duration: 0.65), value: palette)
     }
 }

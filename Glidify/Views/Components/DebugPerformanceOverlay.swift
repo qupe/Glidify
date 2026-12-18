@@ -23,8 +23,12 @@ struct DebugPerformanceOverlay: View {
     }
 
     private var healthColor: Color {
-        if snap.peak5sFrameMs >= 50 { return Color(red: 0.96, green: 0.32, blue: 0.32) }
-        if snap.peak5sFrameMs >= 22 { return Color(red: 0.96, green: 0.72, blue: 0.22) }
+        if snap.peak5sFrameMs >= 50 || snap.runLoopPeak5sMs >= 45 {
+            return Color(red: 0.96, green: 0.32, blue: 0.32)
+        }
+        if snap.peak5sFrameMs >= 22 || snap.runLoopPeak5sMs >= 16 || snap.scrollPeakDeltaMs >= 26 {
+            return Color(red: 0.96, green: 0.72, blue: 0.22)
+        }
         return Color(red: 0.28, green: 0.84, blue: 0.48)
     }
 
@@ -102,6 +106,8 @@ struct DebugPerformanceOverlay: View {
             Divider().overlay(.white.opacity(0.08))
 
             fpsAndFrameRow
+
+            deepDiagnosticsRow
 
             frameGraph
 
@@ -210,6 +216,28 @@ struct DebugPerformanceOverlay: View {
                 Text(verbatim: String(format: "5s peak: %.1f ms", snap.peak5sFrameMs))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(healthColor)
+            }
+        }
+    }
+
+    private var deepDiagnosticsRow: some View {
+        HStack(spacing: 6) {
+            metricChip(label: "RL", value: String(format: "%.1fms", snap.runLoopPeak5sMs))
+            Spacer()
+            metricChip(label: "LAG", value: String(format: "%.1fms", snap.dispatchLagMs))
+            Spacer()
+            HStack(spacing: 3) {
+                if snap.isScrollActive {
+                    Circle()
+                        .fill(Color(red: 0.34, green: 0.78, blue: 0.94))
+                        .frame(width: 5, height: 5)
+                }
+                Text(verbatim: "SCR")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+                Text(verbatim: "\(snap.scrollJitterCount)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(snap.scrollJitterCount > 0 ? Color(red: 0.96, green: 0.72, blue: 0.22) : .white.opacity(0.88))
             }
         }
     }
@@ -357,9 +385,13 @@ struct DebugPerformanceOverlay: View {
             } else {
                 VStack(alignment: .leading, spacing: 2.5) {
                     ForEach(snap.recentSpikes.prefix(5)) { spike in
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Text(verbatim: spike.timeText)
                                 .foregroundStyle(.white.opacity(0.45))
+                            Text(verbatim: spike.kind)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(spike.isFreeze ? Color(red: 0.96, green: 0.32, blue: 0.32) : Color(red: 0.96, green: 0.72, blue: 0.22))
+                                .frame(width: 22, alignment: .leading)
                             Text(verbatim: String(format: "%3.0fms", spike.durationMs))
                                 .fontWeight(.semibold)
                                 .foregroundStyle(spike.isFreeze ? Color(red: 0.96, green: 0.32, blue: 0.32) : Color(red: 0.96, green: 0.72, blue: 0.22))

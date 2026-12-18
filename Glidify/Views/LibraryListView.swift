@@ -57,6 +57,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
 
     @State private var filter = ""
     @State private var columnWidth: CGFloat = 260
+    @State private var isScrolling = false
 
     private var isCompactThumbnails: Bool {
         columnWidth < 142 * UIScaleState.shared.scale
@@ -202,6 +203,12 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                         .trackpadScrollOptimized()
                     }
                     .scrollIndicators(isCompactThumbnails ? .never : .automatic)
+                    .onScrollPhaseChange { _, newPhase in
+                        let scrolling = (newPhase == .interacting || newPhase == .decelerating)
+                        if scrolling != isScrolling {
+                            isScrolling = scrolling
+                        }
+                    }
                     .background(CompactScrollbarConfigurator(isCompact: isCompactThumbnails))
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
@@ -229,6 +236,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
             style: style,
             isSelected: selectedId == entity.id,
             isCompactThumbnails: isCompactThumbnails,
+            isScrolling: isScrolling,
             onSelect: {
                 select(entity.id, true)
             },
@@ -259,6 +267,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View {
     let style: LibrarySectionStyle
     let isSelected: Bool
     let isCompactThumbnails: Bool
+    let isScrolling: Bool
     let onSelect: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -321,7 +330,16 @@ private struct LibraryRow<Entity: LibraryEntity>: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(entity.name)
         .onHover { hovering in
-            isHovering = hovering
+            if !isScrolling {
+                isHovering = hovering
+            } else if isHovering {
+                isHovering = false
+            }
+        }
+        .onChange(of: isScrolling) { _, scrolling in
+            if scrolling && isHovering {
+                isHovering = false
+            }
         }
         .animation(.spring(response: 0.24, dampingFraction: 0.74), value: isHovering)
         .animation(.easeOut(duration: 0.20), value: isSelected)
@@ -367,7 +385,16 @@ private struct LibraryRow<Entity: LibraryEntity>: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovering in
-            isHovering = hovering
+            if !isScrolling {
+                isHovering = hovering
+            } else if isHovering {
+                isHovering = false
+            }
+        }
+        .onChange(of: isScrolling) { _, scrolling in
+            if scrolling && isHovering {
+                isHovering = false
+            }
         }
         .animation(.easeOut(duration: 0.18), value: isHovering)
     }

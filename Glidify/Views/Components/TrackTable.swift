@@ -116,6 +116,7 @@ struct TrackTable<Header: View>: View {
     @State private var sortAscending = true
     @State private var selection: TrackTableRow.ID?
     @State private var cachedSortedRows: [TrackTableRow] = []
+    @State private var isScrolling = false
     /// The track the menu's "New Playlist…" was chosen for. Held here: a menu's content cannot
     /// present anything of its own.
     @State private var newPlaylistTrackId: String?
@@ -212,6 +213,7 @@ struct TrackTable<Header: View>: View {
                             isPlaying: isRowPlaying,
                             isPlaybackActive: isRowPlaying && playbackActive,
                             isSelected: selection == row.id,
+                            isScrolling: isScrolling,
                             onSelect: { selection = row.id },
                             onPlay: { playRow(row) },
                             onNewPlaylist: { newPlaylistTrackId = row.track.id },
@@ -240,6 +242,12 @@ struct TrackTable<Header: View>: View {
             .trackpadScrollOptimized()
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
+        .onScrollPhaseChange { _, newPhase in
+            let scrolling = (newPhase == .interacting || newPhase == .decelerating)
+            if scrolling != isScrolling {
+                isScrolling = scrolling
+            }
+        }
         // One check for every row's heart, rather than one per row as it scrolls in; again when
         // the rows change, which a queue does at the same count.
         .task(id: rowsIdHash) {
@@ -399,6 +407,7 @@ private struct TrackTableRowView: View {
     let isPlaying: Bool
     let isPlaybackActive: Bool
     let isSelected: Bool
+    let isScrolling: Bool
     let onSelect: () -> Void
     let onPlay: () -> Void
     let onNewPlaylist: () -> Void
@@ -503,7 +512,18 @@ private struct TrackTableRowView: View {
                 }
         }
         .contentShape(.rect(cornerRadius: 8))
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            if !isScrolling {
+                isHovering = hovering
+            } else if isHovering {
+                isHovering = false
+            }
+        }
+        .onChange(of: isScrolling) { _, scrolling in
+            if scrolling && isHovering {
+                isHovering = false
+            }
+        }
         .animation(.easeOut(duration: 0.14), value: isHovering)
         .contextMenu {
             RowMenu(
