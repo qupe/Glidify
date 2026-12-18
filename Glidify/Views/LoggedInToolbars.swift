@@ -598,7 +598,6 @@ private struct CollapsingToolbarSlot<Content: View>: View {
             .frame(width: width, height: height)
             .scaleEffect(isVisible ? 1.0 : 0.68)
             .opacity(isVisible ? 1.0 : 0.0)
-            .blur(radius: isVisible ? 0 : 2.0)
             .frame(width: isVisible ? width : 0, height: height)
             .clipped()
             .allowsHitTesting(isVisible)

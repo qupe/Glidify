@@ -19,6 +19,7 @@ struct FullScreenPlayerView: View {
     @AppStorage("fullScreenBeatPulse") private var beatPulseEnabled = true
 
     @State private var cachedArtImage: Image?
+    @State private var cachedBlurredArtImage: Image?
     @State private var cachedArtURL: String?
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var optimisticIsPlaying: Bool?
@@ -68,12 +69,13 @@ struct FullScreenPlayerView: View {
 
             let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
             let activeImage = resolvedImage ?? instant?.image
+            let activeBlurred = (cachedArtURL != nil ? cachedBlurredArtImage : nil) ?? instant?.blurred ?? activeImage
             let activePalette = cachedArtURL != nil ? palette : (instant?.palette ?? palette)
 
             ZStack {
                 SpicyMeshBackdrop(
                     palette: activePalette,
-                    artImage: activeImage,
+                    artImage: activeBlurred,
                     artKey: cachedArtURL ?? instant?.key,
                     isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
                 )
@@ -417,10 +419,11 @@ struct FullScreenPlayerView: View {
         return cachedArtURL == url ? cachedArtImage : nil
     }
 
-    private func applyVisual(image: Image, palette extracted: [Color], urlString: String) {
-        CurrentTrackVisualCache.store(image: image, palette: extracted, key: urlString)
+    private func applyVisual(image: Image, blurred: Image?, palette extracted: [Color], urlString: String) {
+        CurrentTrackVisualCache.store(image: image, blurred: blurred, palette: extracted, key: urlString)
         withAnimation(.easeInOut(duration: 0.7)) {
             cachedArtImage = image
+            cachedBlurredArtImage = blurred
             cachedArtURL = urlString
             palette = extracted
         }
@@ -430,6 +433,7 @@ struct FullScreenPlayerView: View {
         guard let url = track?.images.url(for: 640, scale: displayScale) else {
             withAnimation(.easeInOut(duration: 0.5)) {
                 cachedArtImage = nil
+                cachedBlurredArtImage = nil
                 cachedArtURL = nil
                 palette = ArtworkColorExtractor.defaultPalette
             }
@@ -439,44 +443,48 @@ struct FullScreenPlayerView: View {
         guard cachedArtURL != urlString else { return }
 
         if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale),
-           instant.key == urlString
+           instant.key == urlString,
+           instant.blurred != nil
         {
-            applyVisual(image: instant.image, palette: instant.palette, urlString: urlString)
+            applyVisual(image: instant.image, blurred: instant.blurred, palette: instant.palette, urlString: urlString)
             return
         }
 
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
         let mediumURL = track?.images.mediumURL
-        let cachedVisual: (image: Image, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
+        let cachedVisual: (image: Image, blurred: Image?, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
             if let cached = URLCache.shared.cachedResponse(for: request),
-               let nsImage = NSImage(data: cached.data)
+               let img = decodeThumbnailImage(from: cached.data, maxPixelSize: 640)
             {
-                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: cached.data), true)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 11, saturation: 1.75)
+                return (img, blurred, ArtworkColorExtractor.extractPalette(from: cached.data), true)
             }
             if let mediumURL, mediumURL != url,
                let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
-               let mediumImage = NSImage(data: mediumCached.data)
+               let mediumImg = decodeThumbnailImage(from: mediumCached.data, maxPixelSize: 640)
             {
-                return (Image(nsImage: mediumImage), ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 11, saturation: 1.75)
+                return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
             }
             return nil
         }.value
         if Task.isCancelled { return }
         if let cachedVisual {
-            applyVisual(image: cachedVisual.image, palette: cachedVisual.palette, urlString: urlString)
+            applyVisual(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, urlString: urlString)
             if cachedVisual.isFull { return }
         }
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-            let decoded: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
-                guard let nsImage = NSImage(data: data) else { return nil }
-                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: data))
+            let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+                guard let img = decodeThumbnailImage(from: data, maxPixelSize: 640) else { return nil }
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 11, saturation: 1.75)
+                return (img, blurred, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
             if let decoded {
-                applyVisual(image: decoded.image, palette: decoded.palette, urlString: urlString)
+                applyVisual(image: decoded.image, blurred: decoded.blurred, palette: decoded.palette, urlString: urlString)
             }
         } catch {
             debugLog("FullScreenPlayer", "Failed to load artwork: \(error)")
@@ -498,10 +506,8 @@ private struct StaticBlurredArtLayer: View, Equatable {
     var body: some View {
         artImage
             .resizable()
+            .interpolation(.medium)
             .aspectRatio(contentMode: .fill)
-            .saturation(1.75)
-            .blur(radius: blurRadius, opaque: true)
-            .drawingGroup()
     }
 }
 

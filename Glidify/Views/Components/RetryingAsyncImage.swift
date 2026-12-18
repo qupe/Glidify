@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import ImageIO
 import SwiftUI
 
 private final class CachedArtworkEntry: NSObject {
@@ -23,19 +24,45 @@ private enum DecodedArtworkCache {
         return c
     }()
 
-    static func cachedImage(for url: URL) -> Image? {
-        cache.object(forKey: url.absoluteString as NSString)?.image
+    static func cacheKey(url: URL, maxPixelSize: Int) -> NSString {
+        "\(url.absoluteString)#\(maxPixelSize)" as NSString
     }
 
-    static func store(_ image: Image, for url: URL) {
-        cache.setObject(CachedArtworkEntry(image), forKey: url.absoluteString as NSString)
+    static func cachedImage(for url: URL, maxPixelSize: Int) -> Image? {
+        cache.object(forKey: cacheKey(url: url, maxPixelSize: maxPixelSize))?.image
     }
+
+    static func store(_ image: Image, for url: URL, maxPixelSize: Int) {
+        cache.setObject(CachedArtworkEntry(image), forKey: cacheKey(url: url, maxPixelSize: maxPixelSize))
+    }
+}
+
+/// Eagerly decodes and downsamples images off the main thread via ImageIO so Core Animation
+/// never stalls the main thread decompressing full 640px JPEGs during scrolling or tab switches.
+nonisolated func decodeThumbnailImage(from data: Data, maxPixelSize: Int) -> Image? {
+    let options: [CFString: Any] = [
+        kCGImageSourceShouldCache: false,
+    ]
+    guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
+        return nil
+    }
+    let thumbOptions: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixelSize),
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+        return nil
+    }
+    return Image(decorative: cgImage, scale: 1.0)
 }
 
 /// Decodes and caches images off the main thread so fast trackpad scrolling in `LazyVStack`
 /// renders previously loaded tiles synchronously with zero `AsyncImage` hitching.
 struct RetryingAsyncImage<Content: View>: View {
     let url: URL
+    var targetPixelSize: Int = 360
     @ViewBuilder let content: (AsyncImagePhase) -> Content
 
     static var retryPauses: [Duration] {
@@ -46,18 +73,22 @@ struct RetryingAsyncImage<Content: View>: View {
         case loading, loaded, failed
     }
 
-    @State private var loadedURL: URL?
+    @State private var loadedKey: String?
     @State private var loadedImage: Image?
     @State private var failedError: Error?
     @State private var attempt = 0
     @State private var status = Status.loading
     @State private var retries = 0
 
+    private var currentKey: String {
+        "\(url.absoluteString)#\(targetPixelSize)"
+    }
+
     private var resolvedImage: Image? {
-        if loadedURL == url, let loadedImage {
+        if loadedKey == currentKey, let loadedImage {
             return loadedImage
         }
-        return DecodedArtworkCache.cachedImage(for: url)
+        return DecodedArtworkCache.cachedImage(for: url, maxPixelSize: targetPixelSize)
     }
 
     var body: some View {
@@ -71,8 +102,8 @@ struct RetryingAsyncImage<Content: View>: View {
                     .empty
                 }
                 content(phase)
-                    .task(id: "\(url.absoluteString)-\(attempt)") {
-                        await fetchAndDecode(for: url)
+                    .task(id: "\(currentKey)-\(attempt)") {
+                        await fetchAndDecode(for: url, maxPixelSize: targetPixelSize)
                     }
                     .retryingWhenNetworkReturns(if: status != .loaded) {
                         retries = 0
@@ -90,10 +121,10 @@ struct RetryingAsyncImage<Content: View>: View {
                     }
             }
         }
-        .onChange(of: url) { _, newURL in
+        .onChange(of: currentKey) { _, newKey in
             retries = 0
-            if loadedURL != newURL {
-                loadedURL = nil
+            if loadedKey != newKey {
+                loadedKey = nil
                 loadedImage = nil
             }
             failedError = nil
@@ -101,25 +132,24 @@ struct RetryingAsyncImage<Content: View>: View {
         }
     }
 
-    private func fetchAndDecode(for targetURL: URL) async {
-        if let cached = DecodedArtworkCache.cachedImage(for: targetURL) {
-            guard !Task.isCancelled, targetURL == url else { return }
-            loadedURL = targetURL
+    private func fetchAndDecode(for targetURL: URL, maxPixelSize: Int) async {
+        let key = "\(targetURL.absoluteString)#\(maxPixelSize)"
+        if let cached = DecodedArtworkCache.cachedImage(for: targetURL, maxPixelSize: maxPixelSize) {
+            guard !Task.isCancelled, key == currentKey else { return }
+            loadedKey = key
             loadedImage = cached
             status = .loaded
             return
         }
         let request = URLRequest(url: targetURL, cachePolicy: .returnCacheDataElseLoad)
         let urlCachedDecoded: Image? = await Task.detached(priority: .userInitiated) {
-            guard let cached = URLCache.shared.cachedResponse(for: request),
-                  let nsImage = NSImage(data: cached.data)
-            else { return nil }
-            return Image(nsImage: nsImage)
+            guard let cached = URLCache.shared.cachedResponse(for: request) else { return nil }
+            return decodeThumbnailImage(from: cached.data, maxPixelSize: maxPixelSize)
         }.value
-        if Task.isCancelled || targetURL != url { return }
+        if Task.isCancelled || key != currentKey { return }
         if let urlCachedDecoded {
-            DecodedArtworkCache.store(urlCachedDecoded, for: targetURL)
-            loadedURL = targetURL
+            DecodedArtworkCache.store(urlCachedDecoded, for: targetURL, maxPixelSize: maxPixelSize)
+            loadedKey = key
             loadedImage = urlCachedDecoded
             failedError = nil
             status = .loaded
@@ -127,16 +157,15 @@ struct RetryingAsyncImage<Content: View>: View {
         }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            if Task.isCancelled || targetURL != url { return }
+            if Task.isCancelled || key != currentKey { return }
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
             let decoded: Image? = await Task.detached(priority: .userInitiated) {
-                guard let nsImage = NSImage(data: data) else { return nil }
-                return Image(nsImage: nsImage)
+                decodeThumbnailImage(from: data, maxPixelSize: maxPixelSize)
             }.value
-            if Task.isCancelled || targetURL != url { return }
+            if Task.isCancelled || key != currentKey { return }
             if let decoded {
-                DecodedArtworkCache.store(decoded, for: targetURL)
-                loadedURL = targetURL
+                DecodedArtworkCache.store(decoded, for: targetURL, maxPixelSize: maxPixelSize)
+                loadedKey = key
                 loadedImage = decoded
                 failedError = nil
                 status = .loaded
@@ -146,7 +175,7 @@ struct RetryingAsyncImage<Content: View>: View {
                 status = .failed
             }
         } catch {
-            if Task.isCancelled || targetURL != url { return }
+            if Task.isCancelled || key != currentKey { return }
             failedError = error
             if (error as? URLError)?.code == .notConnectedToInternet {
                 status = .loading

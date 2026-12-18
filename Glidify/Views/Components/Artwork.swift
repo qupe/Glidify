@@ -29,7 +29,8 @@ struct Artwork: View {
 
     var body: some View {
         if let url = images.url(for: size, scale: displayScale) {
-            RetryingAsyncImage(url: url) { phase in
+            let targetPx = max(64, min(640, Int((size * displayScale).rounded(.up))))
+            RetryingAsyncImage(url: url, targetPixelSize: targetPx) { phase in
                 switch phase {
                 case .empty:
                     // Offline, the request waits for a connection that is gone, and nothing loads

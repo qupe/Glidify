@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import CoreImage
 import ImageIO
 import SwiftUI
 
@@ -125,6 +126,33 @@ enum ArtworkColorExtractor {
             return Color(hue: h, saturation: tunedSat, brightness: tunedBri)
         }
     }
+
+    /// Generates a tiny 96px pre-blurred saturated backdrop bitmap off the main thread
+    /// so full-screen / inspector animated backgrounds cost ~0.04 MB instead of 80+ MB of
+    /// Retina `.blur().drawingGroup()` Metal textures.
+    nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 10.0, saturation: Double = 1.65) -> Image? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 96,
+              ] as CFDictionary)
+        else {
+            return nil
+        }
+        let ciImage = CIImage(cgImage: thumb)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .cropped(to: CGRect(x: 0, y: 0, width: thumb.width, height: thumb.height))
+        guard let blurred = sharedCIContext.createCGImage(ciImage, from: ciImage.extent) else {
+            return nil
+        }
+        return Image(decorative: blurred, scale: 1.0)
+    }
+
+    private nonisolated static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
 
     private nonisolated static func rgbToHSB(r: Double, g: Double, b: Double) -> (hue: Double, sat: Double, bri: Double) {
         let maxC = max(r, max(g, b))
@@ -312,10 +340,10 @@ final class DetailHeaderPaletteMemory {
 @MainActor
 enum CurrentTrackVisualCache {
     private static let maxEntries = 24
-    private static var entries: [String: (image: Image, palette: [Color])] = [:]
+    private static var entries: [String: (image: Image, blurred: Image?, palette: [Color])] = [:]
     private static var insertionOrder: [String] = []
 
-    static func cachedVisual(for images: ImageSet?, scale: CGFloat) -> (image: Image, palette: [Color], key: String)? {
+    static func cachedVisual(for images: ImageSet?, scale: CGFloat) -> (image: Image, blurred: Image?, palette: [Color], key: String)? {
         guard let images else { return nil }
         let candidates = [
             images.url(for: 640, scale: scale),
@@ -326,13 +354,13 @@ enum CurrentTrackVisualCache {
         for url in candidates {
             let key = url.absoluteString
             if let hit = entries[key] {
-                return (hit.image, hit.palette, key)
+                return (hit.image, hit.blurred, hit.palette, key)
             }
         }
         return nil
     }
 
-    static func store(image: Image, palette: [Color], key: String) {
+    static func store(image: Image, blurred: Image? = nil, palette: [Color], key: String) {
         if entries[key] == nil {
             insertionOrder.append(key)
             if insertionOrder.count > maxEntries {
@@ -340,6 +368,6 @@ enum CurrentTrackVisualCache {
                 entries.removeValue(forKey: evicted)
             }
         }
-        entries[key] = (image, palette)
+        entries[key] = (image, blurred ?? entries[key]?.blurred, palette)
     }
 }

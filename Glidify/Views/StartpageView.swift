@@ -53,6 +53,7 @@ struct StartpageView: View {
     @State private var topContentFailed = false
     @State private var topTracksColumnCount: Int = 2
     @State private var quickPickColumnCount: Int = 3
+    @State private var cachedShelves = CachedShelves()
 
     /// How many albums the row shows; "Show All" opens the rest.
     private static let albumLimit = 18
@@ -166,30 +167,30 @@ struct StartpageView: View {
                 }
 
                 if showDiscoverSections {
-                    if startpagePrefs.showGenreMixes, !genreMixesItems.isEmpty {
-                        SectionHeader(Text(genreMixesTitle))
+                    if startpagePrefs.showGenreMixes, !cachedShelves.genreMixesItems.isEmpty {
+                        SectionHeader(Text(cachedShelves.genreMixesTitle))
                         CardRow {
-                            ForEach(genreMixesItems) { item in
+                            ForEach(cachedShelves.genreMixesItems) { item in
                                 card(for: item)
                             }
                         }
                         .transition(.opacity.combined(with: .offset(y: 6)))
                     }
 
-                    if startpagePrefs.showMadeForYou, !madeForYouItems.isEmpty {
-                        SectionHeader(Text(madeForYouTitle))
+                    if startpagePrefs.showMadeForYou, !cachedShelves.madeForYouItems.isEmpty {
+                        SectionHeader(Text(cachedShelves.madeForYouTitle))
                         CardRow {
-                            ForEach(madeForYouItems) { item in
+                            ForEach(cachedShelves.madeForYouItems) { item in
                                 card(for: item)
                             }
                         }
                         .transition(.opacity.combined(with: .offset(y: 6)))
                     }
 
-                    if startpagePrefs.showRecommendedStations, !recommendedStationsItems.isEmpty {
-                        SectionHeader(Text(recommendedStationsTitle))
+                    if startpagePrefs.showRecommendedStations, !cachedShelves.recommendedStationsItems.isEmpty {
+                        SectionHeader(Text(cachedShelves.recommendedStationsTitle))
                         CardRow {
-                            ForEach(recommendedStationsItems) { item in
+                            ForEach(cachedShelves.recommendedStationsItems) { item in
                                 card(for: item)
                             }
                         }
@@ -198,9 +199,9 @@ struct StartpageView: View {
 
                     if effectiveTab == .discover,
                        store.hasLoadedHome,
-                       (!startpagePrefs.showGenreMixes || genreMixesItems.isEmpty),
-                       (!startpagePrefs.showMadeForYou || madeForYouItems.isEmpty),
-                       (!startpagePrefs.showRecommendedStations || recommendedStationsItems.isEmpty)
+                       (!startpagePrefs.showGenreMixes || cachedShelves.genreMixesItems.isEmpty),
+                       (!startpagePrefs.showMadeForYou || cachedShelves.madeForYouItems.isEmpty),
+                       (!startpagePrefs.showRecommendedStations || cachedShelves.recommendedStationsItems.isEmpty)
                     {
                         ContentUnavailableView(
                             "home.discover.empty",
@@ -273,6 +274,14 @@ struct StartpageView: View {
         // Tracks and artists, both over the picker's range.
         .task(id: range) {
             await loadTopContent()
+        }
+        .onAppear {
+            if !cachedShelves.hasComputed {
+                refreshCachedShelves()
+            }
+        }
+        .onChange(of: shelvesCacheKey) { _, _ in
+            refreshCachedShelves()
         }
     }
 
@@ -540,88 +549,100 @@ struct StartpageView: View {
 
     // MARK: - Playlists & Personalized Shelves
 
-    private var nonRecentHomeSections: [HomeSection] {
-        store.homeSections.filter { !$0.isRecentlyPlayed }
+    private struct CachedShelves {
+        var genreMixesTitle = ""
+        var genreMixesItems: [HomeItem] = []
+        var madeForYouTitle = ""
+        var madeForYouItems: [HomeItem] = []
+        var recommendedStationsTitle = ""
+        var recommendedStationsItems: [HomeItem] = []
+        var hasComputed = false
     }
 
-    private func matchingHomeSection(keywords: [String], excluding: [String] = []) -> HomeSection? {
-        nonRecentHomeSections.first { section in
-            guard let title = section.title?.lowercased(), !title.isEmpty else { return false }
-            let hitsKeyword = keywords.contains { title.contains($0) }
-            let hitsExcluded = excluding.contains { title.contains($0) }
-            return hitsKeyword && !hitsExcluded
+    private struct ShelvesCacheKey: Equatable {
+        let homeSectionCount: Int
+        let homeItemCount: Int
+        let firstHomeTitle: String?
+        let lastHomeId: String?
+        let userPlaylistCount: Int
+        let playlistCount: Int
+        let hasDaylist: Bool
+    }
+
+    private var shelvesCacheKey: ShelvesCacheKey {
+        ShelvesCacheKey(
+            homeSectionCount: store.homeSections.count,
+            homeItemCount: store.homeSections.reduce(0) { $0 &+ $1.items.count },
+            firstHomeTitle: store.homeSections.first?.title,
+            lastHomeId: store.homeSections.last?.id,
+            userPlaylistCount: store.userPlaylistIds.count,
+            playlistCount: store.playlists.count,
+            hasDaylist: store.playlists[Self.daylistPlaylistId] != nil,
+        )
+    }
+
+    private func refreshCachedShelves() {
+        let nonRecent = store.homeSections.filter { !$0.isRecentlyPlayed }
+
+        func matchingSection(keywords: [String], excluding: [String] = []) -> HomeSection? {
+            nonRecent.first { section in
+                guard let title = section.title?.lowercased(), !title.isEmpty else { return false }
+                let hitsKeyword = keywords.contains { title.contains($0) }
+                let hitsExcluded = excluding.contains { title.contains($0) }
+                return hitsKeyword && !hitsExcluded
+            }
         }
-    }
 
-    private var matchedGenreMixesSection: HomeSection? {
-        matchingHomeSection(
+        let matchedGenreMixes = matchingSection(
             keywords: ["your top mixes", "top mixes", "personal mixes", "genre mixes", "your mixes", "deine mix", "миксы", "подборк", "жанр"],
             excluding: ["made for", "daily mix", "сделано для"],
         )
-    }
-
-    private var matchedMadeForYouSection: HomeSection? {
-        matchingHomeSection(
+        let matchedMadeForYou = matchingSection(
             keywords: ["made for", "сделано для", "специально для", "создано для", "für dich", "conçu pour", "daily mix"],
         )
-    }
-
-    private var matchedStationsSection: HomeSection? {
-        matchingHomeSection(
+        let matchedStations = matchingSection(
             keywords: ["recommended station", "recommended radio", "popular radio", "radio station", "stations", "станц", "радио"],
         )
-    }
 
-    private var genreMixesTitle: String {
-        matchedGenreMixesSection?.title ?? String(localized: "home.section.genre_mixes")
-    }
-
-    private var madeForYouTitle: String {
-        matchedMadeForYouSection?.title ?? String(localized: "home.section.made_for_you")
-    }
-
-    private var recommendedStationsTitle: String {
-        matchedStationsSection?.title ?? String(localized: "home.section.recommended_stations")
-    }
-
-    private var daylistItem: HomeItem? {
-        if store.playlists[Self.daylistPlaylistId] != nil {
-            return .playlist(Self.daylistPlaylistId)
+        var lazyCandidateIds: [String]?
+        func candidateIds() -> [String] {
+            if let existing = lazyCandidateIds { return existing }
+            var ids: [String] = []
+            for section in store.homeSections {
+                for item in section.items {
+                    if case let .playlist(id) = item {
+                        ids.append(id)
+                    }
+                }
+            }
+            ids.append(contentsOf: store.userPlaylistIds)
+            lazyCandidateIds = ids
+            return ids
         }
-        if let found = store.playlists.values.first(where: { $0.name.localizedCaseInsensitiveContains("daylist") }) {
-            return .playlist(found.id)
+
+        let daylistItem: HomeItem? = {
+            if store.playlists[Self.daylistPlaylistId] != nil {
+                return .playlist(Self.daylistPlaylistId)
+            }
+            if let found = store.playlists.values.first(where: { $0.name.localizedCaseInsensitiveContains("daylist") }) {
+                return .playlist(found.id)
+            }
+            return nil
+        }()
+
+        // Genre Mixes
+        var genreItems: [HomeItem] = []
+        var seenGenre = Set<HomeItem>()
+        if let daylistItem, seenGenre.insert(daylistItem).inserted {
+            genreItems.append(daylistItem)
         }
-        return nil
-    }
-
-    private var genreMixesItems: [HomeItem] {
-        var result: [HomeItem] = []
-        var seen = Set<HomeItem>()
-
-        func appendUnique(_ item: HomeItem) {
-            if seen.insert(item).inserted {
-                result.append(item)
+        if let matched = matchedGenreMixes {
+            for item in matched.items where seenGenre.insert(item).inserted {
+                genreItems.append(item)
             }
         }
-
-        if let daylistItem {
-            appendUnique(daylistItem)
-        }
-
-        if let matched = matchedGenreMixesSection {
-            for item in matched.items {
-                appendUnique(item)
-            }
-        }
-
-        // Supplement with genre/mood mixes across Home sections and known playlists if needed.
-        if result.count <= 1 {
-            let homePlaylistIds = store.homeSections.flatMap(\.items).compactMap { item -> String? in
-                if case let .playlist(id) = item { return id }
-                return nil
-            }
-            let candidateIds = homePlaylistIds + store.userPlaylistIds
-            for id in candidateIds {
+        if genreItems.count <= 1 {
+            for id in candidateIds() {
                 guard let pl = store.playlists[id],
                       pl.id != Self.daylistPlaylistId,
                       !pl.name.localizedCaseInsensitiveContains("daylist"),
@@ -630,64 +651,69 @@ struct StartpageView: View {
                 let lower = pl.name.lowercased()
                 let isSpotifyOwned = pl.ownerId == "spotify" || pl.ownerName.caseInsensitiveCompare("Spotify") == .orderedSame
                 if isSpotifyOwned, lower.contains("mix") || lower.contains("микс") {
-                    appendUnique(.playlist(id))
-                    if result.count >= 16 { break }
+                    let item = HomeItem.playlist(id)
+                    if seenGenre.insert(item).inserted {
+                        genreItems.append(item)
+                        if genreItems.count >= 16 { break }
+                    }
                 }
             }
         }
 
-        return Array(result.prefix(16))
-    }
-
-    private var madeForYouItems: [HomeItem] {
-        if let matched = matchedMadeForYouSection, !matched.items.isEmpty {
-            return Array(matched.items.prefix(16))
-        }
-        var result: [HomeItem] = []
-        var seen = Set<HomeItem>()
-        let markers = ["daily mix", "discover weekly", "release radar", "on repeat", "repeat rewind", "радар новинок", "открытия недели", "микс дня"]
-        let candidateIds = store.homeSections.flatMap(\.items).compactMap { item -> String? in
-            if case let .playlist(id) = item { return id }
-            return nil
-        } + store.userPlaylistIds
-        for id in candidateIds {
-            guard let pl = store.playlists[id] else { continue }
-            let lower = pl.name.lowercased()
-            let isSpotifyOwned = pl.ownerId == "spotify" || pl.ownerName.caseInsensitiveCompare("Spotify") == .orderedSame
-            if isSpotifyOwned, markers.contains(where: { lower.contains($0) }) {
-                let item = HomeItem.playlist(id)
-                if seen.insert(item).inserted {
-                    result.append(item)
-                    if result.count >= 16 { break }
+        // Made For You
+        let madeItems: [HomeItem]
+        if let matched = matchedMadeForYou, !matched.items.isEmpty {
+            madeItems = Array(matched.items.prefix(16))
+        } else {
+            var result: [HomeItem] = []
+            var seen = Set<HomeItem>()
+            let markers = ["daily mix", "discover weekly", "release radar", "on repeat", "repeat rewind", "радар новинок", "открытия недели", "микс дня"]
+            for id in candidateIds() {
+                guard let pl = store.playlists[id] else { continue }
+                let lower = pl.name.lowercased()
+                let isSpotifyOwned = pl.ownerId == "spotify" || pl.ownerName.caseInsensitiveCompare("Spotify") == .orderedSame
+                if isSpotifyOwned, markers.contains(where: { lower.contains($0) }) {
+                    let item = HomeItem.playlist(id)
+                    if seen.insert(item).inserted {
+                        result.append(item)
+                        if result.count >= 16 { break }
+                    }
                 }
             }
+            madeItems = result
         }
-        return result
-    }
 
-    private var recommendedStationsItems: [HomeItem] {
-        if let matched = matchedStationsSection, !matched.items.isEmpty {
-            return Array(matched.items.prefix(16))
-        }
-        var result: [HomeItem] = []
-        var seen = Set<HomeItem>()
-        let candidateIds = store.homeSections.flatMap(\.items).compactMap { item -> String? in
-            if case let .playlist(id) = item { return id }
-            return nil
-        } + store.userPlaylistIds
-        for id in candidateIds {
-            guard let pl = store.playlists[id] else { continue }
-            let lower = pl.name.lowercased()
-            let isSpotifyOwned = pl.ownerId == "spotify" || pl.ownerName.caseInsensitiveCompare("Spotify") == .orderedSame
-            if isSpotifyOwned, (lower.contains("radio") || lower.contains("радио") || lower.contains("station")) {
-                let item = HomeItem.playlist(id)
-                if seen.insert(item).inserted {
-                    result.append(item)
-                    if result.count >= 16 { break }
+        // Recommended Stations
+        let stationItems: [HomeItem]
+        if let matched = matchedStations, !matched.items.isEmpty {
+            stationItems = Array(matched.items.prefix(16))
+        } else {
+            var result: [HomeItem] = []
+            var seen = Set<HomeItem>()
+            for id in candidateIds() {
+                guard let pl = store.playlists[id] else { continue }
+                let lower = pl.name.lowercased()
+                let isSpotifyOwned = pl.ownerId == "spotify" || pl.ownerName.caseInsensitiveCompare("Spotify") == .orderedSame
+                if isSpotifyOwned, (lower.contains("radio") || lower.contains("радио") || lower.contains("station")) {
+                    let item = HomeItem.playlist(id)
+                    if seen.insert(item).inserted {
+                        result.append(item)
+                        if result.count >= 16 { break }
+                    }
                 }
             }
+            stationItems = result
         }
-        return result
+
+        cachedShelves = CachedShelves(
+            genreMixesTitle: matchedGenreMixes?.title ?? String(localized: "home.section.genre_mixes"),
+            genreMixesItems: Array(genreItems.prefix(16)),
+            madeForYouTitle: matchedMadeForYou?.title ?? String(localized: "home.section.made_for_you"),
+            madeForYouItems: madeItems,
+            recommendedStationsTitle: matchedStations?.title ?? String(localized: "home.section.recommended_stations"),
+            recommendedStationsItems: stationItems,
+            hasComputed: true,
+        )
     }
 
     private var albums: [Album] {

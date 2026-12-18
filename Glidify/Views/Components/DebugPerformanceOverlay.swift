@@ -13,7 +13,7 @@ struct DebugPerformanceOverlay: View {
     let sidebarOpen: Bool
     let isPlaying: Bool
     let uiScale: CGFloat
-    let entitySummary: String
+    let entitySummaryProvider: () -> String
     let trackLabel: String
 
     @State private var monitor = PerformanceMonitor()
@@ -44,11 +44,13 @@ struct DebugPerformanceOverlay: View {
         }
         .onAppear {
             monitor.start { activeContext }
+            monitor.updateContext(activeContext)
         }
         .onDisappear {
             monitor.stop()
         }
         .onChange(of: activeContext) { old, new in
+            monitor.updateContext(new)
             monitor.logAction("Navigate \(old) → \(new)", screen: new)
         }
         .onChange(of: sidebarOpen) { _, open in
@@ -543,7 +545,7 @@ struct DebugPerformanceOverlay: View {
             HStack {
                 Text(verbatim: "S:\(sidebarOpen ? "1" : "0") I:\(inspectorOpen ? "1" : "0")")
                 Spacer()
-                Text(verbatim: entitySummary)
+                Text(verbatim: entitySummaryProvider())
             }
             .foregroundStyle(.white.opacity(0.48))
         }

@@ -195,6 +195,10 @@ final class PerformanceMonitor: NSObject {
         return f
     }()
 
+    func updateContext(_ context: String) {
+        contextProvider = { context }
+    }
+
     func start(contextProvider: @escaping @MainActor () -> String) {
         self.contextProvider = contextProvider
 

@@ -221,7 +221,9 @@ struct LoggedInView: View {
                     sidebarOpen: windowState.isSidebarVisible,
                     isPlaying: playbackViewModel.isPlaying,
                     uiScale: s,
-                    entitySummary: "T:\(session.store.tracks.count) A:\(session.store.albums.count) P:\(session.store.playlists.count)",
+                    entitySummaryProvider: {
+                        "T:\(session.store.tracks.count) A:\(session.store.albums.count) P:\(session.store.playlists.count)"
+                    },
                     trackLabel: playbackViewModel.currentTrack.map { "\($0.artistName) - \($0.name)" } ?? "None",
                 )
                 .padding(.top, windowState.isFullScreenPlayer ? 64 : 52)
@@ -487,6 +489,7 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         let coordinator = context.coordinator
+        guard coordinator.configuredWindow == nil else { return }
         DispatchQueue.main.async {
             guard let window = nsView.window else { return }
             AppRenderLifecycle.shared.attach(to: window)

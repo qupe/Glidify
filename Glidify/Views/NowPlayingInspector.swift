@@ -272,39 +272,42 @@ private struct InspectorLyricsCard: View {
         }
         let key = url.absoluteString
         guard loadedURL != key else { return }
-        if let instant = CurrentTrackVisualCache.cachedVisual(for: track.images, scale: displayScale) {
+        if let instant = CurrentTrackVisualCache.cachedVisual(for: track.images, scale: displayScale),
+           let blurred = instant.blurred
+        {
             withAnimation(.easeInOut(duration: 0.6)) {
                 palette = instant.palette
-                artImage = instant.image
+                artImage = blurred
                 loadedURL = key
             }
             return
         }
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        let cachedVisual: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+        let cachedVisual: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
             guard let cached = URLCache.shared.cachedResponse(for: request),
-                  let nsImage = NSImage(data: cached.data)
+                  let thumb = decodeThumbnailImage(from: cached.data, maxPixelSize: 320)
             else { return nil }
-            let img = Image(nsImage: nsImage)
+            let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 10, saturation: 1.65)
             let pal = ArtworkColorExtractor.extractPalette(from: cached.data)
-            return (img, pal)
+            return (thumb, blurred, pal)
         }.value
         if Task.isCancelled { return }
         if let cachedVisual {
-            CurrentTrackVisualCache.store(image: cachedVisual.image, palette: cachedVisual.palette, key: key)
-            apply(image: cachedVisual.image, palette: cachedVisual.palette, key: key)
+            CurrentTrackVisualCache.store(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, key: key)
+            apply(image: cachedVisual.blurred ?? cachedVisual.image, palette: cachedVisual.palette, key: key)
             return
         }
         if let (data, response) = try? await URLSession.shared.data(for: request) {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-            let decoded: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
-                guard let nsImage = NSImage(data: data) else { return nil }
-                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: data))
+            let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+                guard let thumb = decodeThumbnailImage(from: data, maxPixelSize: 320) else { return nil }
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 10, saturation: 1.65)
+                return (thumb, blurred, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
             if let decoded {
-                CurrentTrackVisualCache.store(image: decoded.image, palette: decoded.palette, key: key)
-                apply(image: decoded.image, palette: decoded.palette, key: key)
+                CurrentTrackVisualCache.store(image: decoded.image, blurred: decoded.blurred, palette: decoded.palette, key: key)
+                apply(image: decoded.blurred ?? decoded.image, palette: decoded.palette, key: key)
             }
         }
     }
@@ -329,10 +332,8 @@ private struct StaticInspectorBlurredArt: View, Equatable {
     var body: some View {
         artImage
             .resizable()
+            .interpolation(.medium)
             .aspectRatio(contentMode: .fill)
-            .saturation(1.65)
-            .blur(radius: 44, opaque: true)
-            .drawingGroup()
     }
 }
 
