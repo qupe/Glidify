@@ -3,7 +3,7 @@
 //  Glidify
 //
 //  Real-time CADisplayLink, RunLoop busy-time, dispatch lag, scroll-jitter,
-//  and Mach process CPU/RAM telemetry.
+//  Mach process CPU/RAM telemetry, and correlated action-to-stutter session tracing.
 //
 
 import AppKit
@@ -39,6 +39,12 @@ struct PerfSnapshot: Equatable {
     var scrollPeakDeltaMs: Double   // worst gap between consecutive scroll bounds updates while scrolling
     var isScrollActive: Bool
 
+    // Trace recording status
+    var isRecording: Bool
+    var recordingSeconds: Double
+    var recordingEventCount: Int
+    var recordingSpikeCount: Int
+
     var frameHistoryMs: [Double]    // max(vsyncDt, runLoopBusy, dispatchLag) per 0.25s bucket
     var runLoopHistoryMs: [Double]  // peak main RunLoop turn ms per 0.25s bucket
     var cpuHistory: [Double]
@@ -66,6 +72,10 @@ struct PerfSnapshot: Equatable {
         scrollJitterCount: 0,
         scrollPeakDeltaMs: 0,
         isScrollActive: false,
+        isRecording: false,
+        recordingSeconds: 0,
+        recordingEventCount: 0,
+        recordingSpikeCount: 0,
         frameHistoryMs: [],
         runLoopHistoryMs: [],
         cpuHistory: [],
@@ -81,15 +91,41 @@ struct PerfSnapshot: Equatable {
     )
 }
 
+private struct TraceEntry {
+    enum Category: String {
+        case action = "ACTION"
+        case scroll = "SCROLL"
+        case hitch = "HITCH "
+        case freeze = "FREEZE"
+        case stat = "STAT  "
+    }
+
+    let offsetSec: Double
+    let category: Category
+    let screen: String
+    let message: String
+    let kind: String?
+    let durationMs: Double?
+    let actionCorrelation: String?
+    let sinceActionMs: Double?
+    let cpuTotal: Double?
+    let cpuMain: Double?
+    let ramMB: Double?
+}
+
 @MainActor
 @Observable
 final class PerformanceMonitor: NSObject {
     private(set) var snapshot = PerfSnapshot.empty
+    private(set) var lastSavedTraceURL: URL?
 
     @ObservationIgnored private var displayLink: CADisplayLink?
     @ObservationIgnored private var publishTimer: Timer?
     @ObservationIgnored private var runLoopObserver: CFRunLoopObserver?
     @ObservationIgnored private var scrollBoundsObserver: NSObjectProtocol?
+    @ObservationIgnored private var resizeObserver: NSObjectProtocol?
+    @ObservationIgnored private var eventMonitor: Any?
+
     @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
     @ObservationIgnored private var expectedFrameMs: Double = 16.67
     @ObservationIgnored private var refreshRateHz: Int = 60
@@ -107,7 +143,7 @@ final class PerformanceMonitor: NSObject {
     @ObservationIgnored private var recent5sRunLoopPeaks: [Double] = []
     @ObservationIgnored private var windowDispatchLagMs: Double = 0
 
-    // Scroll jitter tracking (catches uneven visual steps on NSClipView even at flat 60Hz VSync)
+    // Scroll jitter tracking
     @ObservationIgnored private var lastScrollEventTime: CFTimeInterval = 0
     @ObservationIgnored private var lastScrollOriginY: CGFloat = 0
     @ObservationIgnored private var lastScrollClipID: ObjectIdentifier?
@@ -130,9 +166,32 @@ final class PerformanceMonitor: NSObject {
     @ObservationIgnored private var recentSpikes: [PerfSpikeEvent] = []
     @ObservationIgnored private var lastSpikeLogTime: CFTimeInterval = 0
 
+    // Trace recording state
+    @ObservationIgnored private var isRecording = false
+    @ObservationIgnored private var recordingStartTime: CFTimeInterval = 0
+    @ObservationIgnored private var recordingStartDate: Date?
+    @ObservationIgnored private var traceEntries: [TraceEntry] = []
+    @ObservationIgnored private var traceSpikeCount = 0
+    @ObservationIgnored private var traceFreezeCount = 0
+    @ObservationIgnored private var lastActionLabel = "Session start"
+    @ObservationIgnored private var lastActionTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastStatLogTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastResizeLogTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastTotalCPU: Double = 0
+    @ObservationIgnored private var lastMainCPU: Double = 0
+    @ObservationIgnored private var lastMemoryMB: Double = 0
+    @ObservationIgnored private var lastThreads: Int = 0
+    @ObservationIgnored private let maxTraceEntries = 6000
+
     @ObservationIgnored private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    @ObservationIgnored private static let fileTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
         return f
     }()
 
@@ -201,6 +260,9 @@ final class PerformanceMonitor: NSObject {
     }
 
     func stop() {
+        if isRecording {
+            stopRecording(revealInFinder: false)
+        }
         displayLink?.invalidate()
         displayLink = nil
         publishTimer?.invalidate()
@@ -241,6 +303,365 @@ final class PerformanceMonitor: NSObject {
         publishSnapshot()
     }
 
+    // MARK: - Correlated Session Recording
+
+    func toggleRecording() {
+        if isRecording {
+            stopRecording(revealInFinder: true)
+        } else {
+            startRecording()
+        }
+    }
+
+    func startRecording() {
+        guard !isRecording else { return }
+        let now = CACurrentMediaTime()
+        isRecording = true
+        recordingStartTime = now
+        recordingStartDate = Date()
+        traceEntries.removeAll(keepingCapacity: true)
+        traceEntries.reserveCapacity(512)
+        traceSpikeCount = 0
+        traceFreezeCount = 0
+        lastActionLabel = "Start recording"
+        lastActionTime = now
+        lastStatLogTime = now
+        lastResizeLogTime = 0
+        lastSavedTraceURL = nil
+
+        let screen = contextProvider?() ?? "App"
+        appendTrace(
+            category: .action,
+            screen: screen,
+            message: "Recording started (\(refreshRateHz)Hz display)",
+            now: now,
+        )
+
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
+            guard let self else { return event }
+            let ts = CACurrentMediaTime()
+            let description = Self.describeEvent(event)
+            MainActor.assumeIsolated {
+                if let description {
+                    self.recordUserInputEvent(description, isScroll: event.type == .scrollWheel, now: ts)
+                }
+            }
+            return event
+        }
+
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] note in
+            guard let self, let win = note.object as? NSWindow else { return }
+            let now = CACurrentMediaTime()
+            let size = win.frame.size
+            MainActor.assumeIsolated {
+                guard self.isRecording, now - self.lastResizeLogTime >= 0.18 else { return }
+                self.lastResizeLogTime = now
+                self.logAction("Resize \(Int(size.width))x\(Int(size.height))")
+            }
+        }
+
+        publishSnapshot()
+    }
+
+    func stopRecording(revealInFinder: Bool = true) {
+        guard isRecording else { return }
+        let now = CACurrentMediaTime()
+        isRecording = false
+
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+        if let resizeObserver {
+            NotificationCenter.default.removeObserver(resizeObserver)
+            self.resizeObserver = nil
+        }
+
+        let report = buildTraceReport(endTime: now)
+        if let savedURL = saveTraceReport(report) {
+            lastSavedTraceURL = savedURL
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(savedURL.path, forType: .string)
+            if revealInFinder {
+                NSWorkspace.shared.activateFileViewerSelecting([savedURL])
+            }
+        }
+        publishSnapshot()
+    }
+
+    func logAction(_ description: String, screen: String? = nil) {
+        guard isRecording else { return }
+        let now = CACurrentMediaTime()
+        lastActionLabel = description
+        lastActionTime = now
+        appendTrace(
+            category: .action,
+            screen: screen ?? contextProvider?() ?? "App",
+            message: description,
+            now: now,
+        )
+    }
+
+    func revealLastTrace() {
+        guard let url = lastSavedTraceURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func copyLastTracePath() {
+        guard let url = lastSavedTraceURL else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url.path, forType: .string)
+    }
+
+    private func recordUserInputEvent(_ description: String, isScroll: Bool, now: CFTimeInterval) {
+        guard isRecording else { return }
+        lastActionLabel = description
+        lastActionTime = now
+        appendTrace(
+            category: isScroll ? .scroll : .action,
+            screen: contextProvider?() ?? "App",
+            message: description,
+            now: now,
+        )
+    }
+
+    private func appendTrace(
+        category: TraceEntry.Category,
+        screen: String,
+        message: String,
+        kind: String? = nil,
+        durationMs: Double? = nil,
+        now: CFTimeInterval,
+        includeCorrelation: Bool = false,
+    ) {
+        guard isRecording, traceEntries.count < maxTraceEntries else { return }
+        let offset = max(0, now - recordingStartTime)
+        let sinceMs = includeCorrelation ? max(0, (now - lastActionTime) * 1000.0) : nil
+        traceEntries.append(
+            TraceEntry(
+                offsetSec: offset,
+                category: category,
+                screen: screen,
+                message: message,
+                kind: kind,
+                durationMs: durationMs,
+                actionCorrelation: includeCorrelation ? lastActionLabel : nil,
+                sinceActionMs: sinceMs,
+                cpuTotal: includeCorrelation || category == .stat ? lastTotalCPU : nil,
+                cpuMain: includeCorrelation || category == .stat ? lastMainCPU : nil,
+                ramMB: includeCorrelation || category == .stat ? lastMemoryMB : nil,
+            ),
+        )
+    }
+
+    private static func describeEvent(_ event: NSEvent) -> String? {
+        switch event.type {
+        case .leftMouseDown:
+            guard let win = event.window else { return "Click" }
+            let loc = event.locationInWindow
+            let winW = max(1, win.frame.width)
+            let winH = max(1, win.frame.height)
+            let relX = Int((loc.x / winW) * 100)
+            let relY = Int(((winH - loc.y) / winH) * 100)
+            var zone = "body"
+            if loc.y >= winH - 52 {
+                zone = "topbar"
+            } else if loc.y <= 92 {
+                zone = "dock"
+            } else if loc.x <= 240 {
+                zone = "left"
+            } else if loc.x >= winW - 350 {
+                zone = "right"
+            }
+            if let hit = win.contentView?.hitTest(loc) {
+                let rawLabel = (hit.accessibilityLabel() ?? hit.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawLabel.isEmpty {
+                    let clean = String(rawLabel.prefix(40))
+                    return "Click \"\(clean)\" (\(zone) \(relX)%,\(relY)%)"
+                }
+            }
+            return "Click (\(zone) \(relX)%,\(relY)%)"
+
+        case .keyDown:
+            guard !event.isARepeat else { return nil }
+            // Never log characters typed into text fields or search inputs
+            if let responder = event.window?.firstResponder,
+               responder is NSTextView || responder is NSTextField
+            {
+                return "Key input (text field)"
+            }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            var parts: [String] = []
+            if mods.contains(.control) { parts.append("Ctrl") }
+            if mods.contains(.option) { parts.append("Opt") }
+            if mods.contains(.shift) { parts.append("Shift") }
+            if mods.contains(.command) { parts.append("Cmd") }
+            let keyName: String = switch event.keyCode {
+            case 49: "Space"
+            case 123: "Left"
+            case 124: "Right"
+            case 125: "Down"
+            case 126: "Up"
+            case 53: "Esc"
+            case 36: "Enter"
+            default:
+                event.charactersIgnoringModifiers?.uppercased() ?? "key\(event.keyCode)"
+            }
+            parts.append(keyName)
+            return "Key \(parts.joined(separator: "+"))"
+
+        case .scrollWheel:
+            if event.phase == .began {
+                return "Scroll gesture began"
+            }
+            if event.phase == .ended && event.momentumPhase == [] {
+                return "Scroll gesture ended"
+            }
+            if event.momentumPhase == .ended {
+                return "Scroll momentum ended"
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    private func buildTraceReport(endTime: CFTimeInterval) -> String {
+        let totalDuration = max(0, endTime - recordingStartTime)
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let cpus = ProcessInfo.processInfo.processorCount
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+
+        var lines: [String] = []
+        lines.append("=== Glidify Performance Trace ===")
+        if let start = recordingStartDate {
+            lines.append("Started:  \(ISO8601DateFormatter().string(from: start))")
+        }
+        lines.append(String(format: "Duration: %.1fs | Display: %dHz | macOS: %@ | CPUs: %d | Glidify v%@ (%@)", totalDuration, refreshRateHz, os, cpus, version, build))
+        lines.append("Events:   \(traceEntries.count) | Hitches: \(traceSpikeCount) | Freezes (>=45-50ms): \(traceFreezeCount) | ScrollJitter: \(scrollJitterCount)")
+        lines.append("")
+
+        let spikes = traceEntries.filter { $0.category == .hitch || $0.category == .freeze }
+
+        // Group spikes by screen
+        var byScreen: [String: (count: Int, freezes: Int, worst: Double, total: Double)] = [:]
+        var byAction: [String: (count: Int, freezes: Int, worst: Double, total: Double)] = [:]
+        var byKind: [String: (count: Int, worst: Double)] = [:]
+
+        for s in spikes {
+            let dur = s.durationMs ?? 0
+            let isF = s.category == .freeze ? 1 : 0
+            var sc = byScreen[s.screen] ?? (0, 0, 0, 0)
+            sc.count += 1; sc.freezes += isF; sc.worst = max(sc.worst, dur); sc.total += dur
+            byScreen[s.screen] = sc
+
+            let act = s.actionCorrelation ?? "unknown"
+            var ac = byAction[act] ?? (0, 0, 0, 0)
+            ac.count += 1; ac.freezes += isF; ac.worst = max(ac.worst, dur); ac.total += dur
+            byAction[act] = ac
+
+            let k = s.kind ?? "?"
+            var kc = byKind[k] ?? (0, 0)
+            kc.count += 1; kc.worst = max(kc.worst, dur)
+            byKind[k] = kc
+        }
+
+        func pad(_ text: String, _ width: Int) -> String {
+            text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
+        }
+
+        lines.append("--- Spikes by Type ---")
+        if byKind.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for (k, v) in byKind.sorted(by: { $0.value.count > $1.value.count }) {
+                lines.append(String(format: "  %@  count=%-4d  worst=%.1fms", pad(k, 4), v.count, v.worst))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Spikes by Screen ---")
+        if byScreen.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for (screen, v) in byScreen.sorted(by: { ($0.value.freezes, $0.value.worst) > ($1.value.freezes, $1.value.worst) }) {
+                lines.append(String(format: "  %@  hitches=%-4d freezes=%-3d worst=%5.1fms total=%.0fms", pad(screen, 12), v.count, v.freezes, v.worst, v.total))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Top Correlated Actions (by freezes & worst frame) ---")
+        if byAction.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for (action, v) in byAction.sorted(by: { ($0.value.freezes, $0.value.worst, $0.value.count) > ($1.value.freezes, $1.value.worst, $1.value.count) }).prefix(15) {
+                lines.append(String(format: "  hitches=%-3d freezes=%-2d worst=%5.1fms  |  %@", v.count, v.freezes, v.worst, action))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Worst 20 Spikes ---")
+        if spikes.isEmpty {
+            lines.append("  (none)")
+        } else {
+            for s in spikes.sorted(by: { ($0.durationMs ?? 0) > ($1.durationMs ?? 0) }).prefix(20) {
+                let dur = s.durationMs ?? 0
+                let since = s.sinceActionMs.map { String(format: "+%.0fms", $0) } ?? ""
+                let cpu = s.cpuTotal.map { String(format: "CPU:%.0f%%", $0) } ?? ""
+                let main = s.cpuMain.map { String(format: "MAIN:%.0f%%", $0) } ?? ""
+                let ram = s.ramMB.map { String(format: "RAM:%.0fM", $0) } ?? ""
+                lines.append(String(format: "  [+%6.2fs] %@ %@ %5.1fms  [%@]  (%@ after %@)  %@ %@ %@", s.offsetSec, pad(s.category.rawValue, 6), pad(s.kind ?? "?", 3), dur, s.screen, since, s.actionCorrelation ?? "?", cpu, main, ram))
+            }
+        }
+        lines.append("")
+
+        lines.append("--- Chronological Timeline ---")
+        for e in traceEntries {
+            switch e.category {
+            case .action, .scroll:
+                lines.append(String(format: "[+%6.2fs] %@ [%@] %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), e.message))
+            case .hitch, .freeze:
+                let dur = e.durationMs ?? 0
+                let since = e.sinceActionMs.map { String(format: "+%.0fms", $0) } ?? ""
+                let cpu = e.cpuTotal.map { String(format: "CPU:%.0f%%", $0) } ?? ""
+                let main = e.cpuMain.map { String(format: "MAIN:%.0f%%", $0) } ?? ""
+                let ram = e.ramMB.map { String(format: "RAM:%.0fM", $0) } ?? ""
+                lines.append(String(format: "[+%6.2fs] %@ [%@] %@ %5.1fms  (%@ after %@)  %@ %@ %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), pad(e.kind ?? "?", 3), dur, since, e.actionCorrelation ?? "?", cpu, main, ram))
+            case .stat:
+                lines.append(String(format: "[+%6.2fs] %@ [%@] %@", e.offsetSec, e.category.rawValue, pad(e.screen, 10), e.message))
+            }
+        }
+        if traceEntries.count >= maxTraceEntries {
+            lines.append("... (trace capped at \(maxTraceEntries) entries)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private func saveTraceReport(_ content: String) -> URL? {
+        let fm = FileManager.default
+        guard let libDir = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }
+        let logsDir = libDir.appendingPathComponent("Logs/Glidify", isDirectory: true)
+        do {
+            try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+            let stamp = Self.fileTimestampFormatter.string(from: Date())
+            let url = logsDir.appendingPathComponent("perf-trace-\(stamp).txt")
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Telemetry Callbacks
+
     private func handleRunLoop(activity: CFRunLoopActivity, now: CFTimeInterval) {
         if activity.contains(.afterWaiting) || activity.contains(.beforeTimers) || activity.contains(.beforeSources) {
             if runLoopTurnStart == 0 {
@@ -254,7 +675,6 @@ final class PerformanceMonitor: NSObject {
             guard busyMs > 0.2 && busyMs <= 5000.0 else { return }
             windowRunLoopPeakMs = max(windowRunLoopPeakMs, busyMs)
 
-            // Catch main-thread stalls even if VSync timestamp stayed even
             let hitchThreshold = max(expectedFrameMs * 1.10, 18.0)
             if busyMs >= hitchThreshold {
                 recordSpike(durationMs: busyMs, kind: "RL", isFreeze: busyMs >= 45.0, now: now)
@@ -276,7 +696,6 @@ final class PerformanceMonitor: NSObject {
         lastScrollOriginY = originY
         lastScrollEventTime = now
 
-        // Active gesture/momentum window (ignore pauses > 220ms between separate swipes)
         guard gapMs > 1.0 && gapMs < 220.0, dy > 0.5 else {
             scrollPrevStep = 0
             return
@@ -285,7 +704,6 @@ final class PerformanceMonitor: NSObject {
         windowScrollGapMs = max(windowScrollGapMs, gapMs)
         recentScrollGapMs = max(recentScrollGapMs, gapMs)
 
-        // Detect either a dropped scroll frame gap (> 26ms on 60Hz) or a sudden step jump (> 3.2x previous step)
         let isGapStutter = gapMs >= max(expectedFrameMs * 1.55, 26.0)
         let isJumpStutter = scrollPrevStep >= 6.0 && dy >= 28.0 && dy > scrollPrevStep * 3.2
         if isGapStutter || isJumpStutter {
@@ -318,13 +736,11 @@ final class PerformanceMonitor: NSObject {
         let dtMs = (ts - lastTimestamp) * 1000.0
         lastTimestamp = ts
 
-        // Dispatch lag catches when the main thread was late handling this VSync callback
         let dispatchLagMs = max(0, (now - ts) * 1000.0)
         if dispatchLagMs <= 5000.0 {
             windowDispatchLagMs = max(windowDispatchLagMs, dispatchLagMs)
         }
 
-        // Ignore sleep/background suspension jumps (> 5s) or duplicate timestamps
         guard dtMs > 0.1 && dtMs <= 5000.0 else { return }
 
         let targetDelta = (link.targetTimestamp - ts) * 1000.0
@@ -355,7 +771,23 @@ final class PerformanceMonitor: NSObject {
         }
         worstFrameMs = max(worstFrameMs, durationMs)
 
-        // Throttle log entries slightly (max ~6/sec) so one scroll burst doesn't wipe out previous context
+        let screen = contextProvider?() ?? "App"
+
+        if isRecording {
+            traceSpikeCount += 1
+            if isFreeze { traceFreezeCount += 1 }
+            appendTrace(
+                category: isFreeze ? .freeze : .hitch,
+                screen: screen,
+                message: "\(kind) \(String(format: "%.1fms", durationMs))",
+                kind: kind,
+                durationMs: durationMs,
+                now: now,
+                includeCorrelation: true,
+            )
+        }
+
+        // Throttle HUD visible log list (max ~6/sec) while keeping trace file unthrottled
         guard now - lastSpikeLogTime >= 0.16 else { return }
         lastSpikeLogTime = now
 
@@ -364,7 +796,7 @@ final class PerformanceMonitor: NSObject {
             durationMs: durationMs,
             kind: kind,
             isFreeze: isFreeze,
-            context: contextProvider?() ?? "App",
+            context: screen,
         )
         recentSpikes.insert(event, at: 0)
         if recentSpikes.count > 6 {
@@ -434,9 +866,24 @@ final class PerformanceMonitor: NSObject {
         }
 
         let proc = Self.sampleProcessMetrics()
+        lastTotalCPU = proc.totalCPU
+        lastMainCPU = proc.mainCPU
+        lastMemoryMB = proc.memoryMB
+        lastThreads = proc.threadCount
+
         cpuHistory.append(proc.totalCPU)
         if cpuHistory.count > 60 {
             cpuHistory.removeFirst(cpuHistory.count - 60)
+        }
+
+        if isRecording, now - lastStatLogTime >= 1.0 {
+            lastStatLogTime = now
+            appendTrace(
+                category: .stat,
+                screen: contextProvider?() ?? "App",
+                message: String(format: "FPS:%.0f 1%%:%.0f RL:%.1fms LAG:%.1fms CPU:%.0f%% MAIN:%.0f%% RAM:%.0fM THR:%d", fps, onePercentLow, bucketRLMs, bucketLagMs, proc.totalCPU, proc.mainCPU, proc.memoryMB, proc.threadCount),
+                now: now,
+            )
         }
 
         let cacheMemMB = Double(URLCache.shared.currentMemoryUsage) / (1024.0 * 1024.0)
@@ -458,6 +905,10 @@ final class PerformanceMonitor: NSObject {
             scrollJitterCount: scrollJitterCount,
             scrollPeakDeltaMs: max(bucketScrollGapMs, recentScrollGapMs),
             isScrollActive: isScrollActive,
+            isRecording: isRecording,
+            recordingSeconds: isRecording ? max(0, now - recordingStartTime) : 0,
+            recordingEventCount: traceEntries.count,
+            recordingSpikeCount: traceSpikeCount,
             frameHistoryMs: frameHistory,
             runLoopHistoryMs: runLoopHistory,
             cpuHistory: cpuHistory,

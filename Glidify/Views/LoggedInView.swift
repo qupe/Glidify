@@ -222,6 +222,7 @@ struct LoggedInView: View {
                     isPlaying: playbackViewModel.isPlaying,
                     uiScale: s,
                     entitySummary: "T:\(session.store.tracks.count) A:\(session.store.albums.count) P:\(session.store.playlists.count)",
+                    trackLabel: playbackViewModel.currentTrack.map { "\($0.artistName) - \($0.name)" } ?? "None",
                 )
                 .padding(.top, windowState.isFullScreenPlayer ? 64 : 52)
                 .padding(.horizontal, 12)

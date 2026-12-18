@@ -14,8 +14,10 @@ struct DebugPerformanceOverlay: View {
     let isPlaying: Bool
     let uiScale: CGFloat
     let entitySummary: String
+    let trackLabel: String
 
     @State private var monitor = PerformanceMonitor()
+    @State private var didCopyPath = false
     private let prefs = DebugHUDPreferences.shared
 
     private var snap: PerfSnapshot {
@@ -46,6 +48,24 @@ struct DebugPerformanceOverlay: View {
         .onDisappear {
             monitor.stop()
         }
+        .onChange(of: activeContext) { old, new in
+            monitor.logAction("Navigate \(old) → \(new)", screen: new)
+        }
+        .onChange(of: sidebarOpen) { _, open in
+            monitor.logAction("Sidebar \(open ? "open" : "close")")
+        }
+        .onChange(of: inspectorOpen) { _, open in
+            monitor.logAction("Inspector \(open ? "open" : "close")")
+        }
+        .onChange(of: isPlaying) { _, playing in
+            monitor.logAction("Playback \(playing ? "Play" : "Pause")")
+        }
+        .onChange(of: uiScale) { _, scale in
+            monitor.logAction("UI Scale \(Int((scale * 100).rounded()))%")
+        }
+        .onChange(of: trackLabel) { _, track in
+            monitor.logAction("Track: \(track)")
+        }
     }
 
     // MARK: - Collapsed Pill
@@ -69,6 +89,18 @@ struct DebugPerformanceOverlay: View {
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Color(red: 0.96, green: 0.32, blue: 0.32))
             }
+
+            Button {
+                monitor.toggleRecording()
+            } label: {
+                Circle()
+                    .fill(snap.isRecording ? Color(red: 0.98, green: 0.25, blue: 0.28) : Color.white.opacity(0.32))
+                    .frame(width: 8, height: 8)
+                    .frame(width: 16, height: 16)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .help(snap.isRecording ? "Stop & Save Log" : "Record Action Log")
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
@@ -102,6 +134,8 @@ struct DebugPerformanceOverlay: View {
     private var expandedCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             headerBar
+
+            recordControlsBar
 
             Divider().overlay(.white.opacity(0.08))
 
@@ -173,6 +207,85 @@ struct DebugPerformanceOverlay: View {
 
             hudIconButton("xmark", help: "Close HUD") {
                 prefs.isPerformanceHUDEnabled = false
+            }
+        }
+    }
+
+    private var recordControlsBar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                didCopyPath = false
+                monitor.toggleRecording()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(snap.isRecording ? Color(red: 1.0, green: 0.28, blue: 0.30) : Color(red: 0.96, green: 0.32, blue: 0.32))
+                        .frame(width: 7, height: 7)
+
+                    if snap.isRecording {
+                        let secs = Int(snap.recordingSeconds)
+                        Text(verbatim: String(format: "STOP  %02d:%02d", secs / 60, secs % 60))
+                            .fontWeight(.bold)
+                        Spacer()
+                        Text(verbatim: "\(snap.recordingEventCount) ev · \(snap.recordingSpikeCount) spk")
+                            .foregroundStyle(.white.opacity(0.75))
+                    } else {
+                        Text(verbatim: "Record Trace Log")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Text(verbatim: "actions + spikes")
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.95))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(snap.isRecording ? Color(red: 0.72, green: 0.14, blue: 0.16).opacity(0.45) : .white.opacity(0.07)),
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            snap.isRecording ? Color(red: 0.98, green: 0.32, blue: 0.32).opacity(0.75) : .white.opacity(0.10),
+                            lineWidth: 1,
+                        ),
+                )
+            }
+            .buttonStyle(.plain)
+
+            if !snap.isRecording, let savedURL = monitor.lastSavedTraceURL {
+                HStack(spacing: 5) {
+                    Text(verbatim: savedURL.lastPathComponent)
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.42, green: 0.88, blue: 0.56))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 2)
+
+                    Button(didCopyPath ? "Copied" : "Copy") {
+                        monitor.copyLastTracePath()
+                        didCopyPath = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+
+                    Button("Show") {
+                        monitor.revealLastTrace()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+                }
             }
         }
     }
