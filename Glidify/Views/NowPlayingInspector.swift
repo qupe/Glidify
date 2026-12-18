@@ -288,7 +288,7 @@ private struct InspectorLyricsCard: View {
             guard let cached = URLCache.shared.cachedResponse(for: request),
                   let thumb = decodeThumbnailImage(from: cached.data, maxPixelSize: 320)
             else { return nil }
-            let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 10, saturation: 1.65)
+            let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 44, saturation: 1.65)
             let pal = ArtworkColorExtractor.extractPalette(from: cached.data)
             return (thumb, blurred, pal)
         }.value
@@ -302,7 +302,7 @@ private struct InspectorLyricsCard: View {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
             let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let thumb = decodeThumbnailImage(from: data, maxPixelSize: 320) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 10, saturation: 1.65)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 44, saturation: 1.65)
                 return (thumb, blurred, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
@@ -333,7 +333,7 @@ private struct StaticInspectorBlurredArt: View, Equatable {
     var body: some View {
         artImage
             .resizable()
-            .interpolation(.medium)
+            .interpolation(.high)
             .aspectRatio(contentMode: .fill)
     }
 }

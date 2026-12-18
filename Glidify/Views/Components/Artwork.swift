@@ -46,8 +46,11 @@ struct Artwork: View {
                         .aspectRatio(contentMode: .fill)
                         .frame(width: size, height: size)
                         .clipShape(shape)
-                    if let shadowRadius {
-                        artwork.shadow(radius: shadowRadius)
+                    if let shadowRadius, shadowRadius > 0 {
+                        // Subtle crisp hairline instead of per-card dynamic offscreen blur shadow.
+                        artwork.overlay(
+                            shape.stroke(Color.primary.opacity(0.08), lineWidth: 0.5),
+                        )
                     } else {
                         artwork
                     }

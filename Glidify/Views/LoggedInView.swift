@@ -207,10 +207,7 @@ struct LoggedInView: View {
                 FullScreenPlayerView()
                     .ignoresSafeArea(.all)
                     .zIndex(10)
-                    .transition(
-                        .opacity
-                            .combined(with: .scale(scale: 0.985)),
-                    )
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: debugPrefs.side == .trailing ? .topTrailing : .topLeading) {

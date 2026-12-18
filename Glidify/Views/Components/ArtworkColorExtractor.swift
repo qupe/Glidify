@@ -127,28 +127,30 @@ enum ArtworkColorExtractor {
         }
     }
 
-    /// Generates a tiny 96px pre-blurred saturated backdrop bitmap off the main thread
-    /// so full-screen / inspector animated backgrounds cost ~0.04 MB instead of 80+ MB of
-    /// Retina `.blur().drawingGroup()` Metal textures.
-    nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 10.0, saturation: Double = 1.65) -> Image? {
-        let span = PerfProbe.beginSpan("CoreImage.blurBackdrop", detail: "96px")
+    /// Generates a smooth 320px pre-blurred sRGB backdrop bitmap off the main thread
+    /// matching `main`'s `.saturation(1.75).blur(radius: 68)` on 640px covers at ~0.4 MB
+    /// instead of 80+ MB of Retina `.blur().drawingGroup()` Metal textures.
+    nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 32.0, saturation: Double = 1.75) -> Image? {
+        let span = PerfProbe.beginSpan("CoreImage.blurBackdrop", detail: "320px")
         defer { PerfProbe.endSpan(span, minMs: 4.0, isBackground: !Thread.isMainThread) }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceShouldCacheImmediately: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 96,
+                  kCGImageSourceThumbnailMaxPixelSize: 320,
               ] as CFDictionary)
         else {
             return nil
         }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let scaledRadius = radius * (Double(max(thumb.width, thumb.height)) / 640.0)
         let ciImage = CIImage(cgImage: thumb)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
             .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(12.0, scaledRadius)])
             .cropped(to: CGRect(x: 0, y: 0, width: thumb.width, height: thumb.height))
-        guard let blurred = sharedCIContext.createCGImage(ciImage, from: ciImage.extent) else {
+        guard let blurred = sharedCIContext.createCGImage(ciImage, from: ciImage.extent, format: .RGBA8, colorSpace: srgb) else {
             return nil
         }
         return Image(decorative: blurred, scale: 1.0)

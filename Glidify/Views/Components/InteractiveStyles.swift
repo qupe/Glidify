@@ -24,14 +24,38 @@ struct InteractiveCardButtonStyle: ButtonStyle {
     @State private var isHovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let needsSat = !isHovering && artworkSaturation < 0.999
+        let needsBri = isHovering && !configuration.isPressed
         configuration.label
-            .saturation(isHovering ? 1.0 : artworkSaturation)
+            .modifier(OptionalSaturationModifier(saturation: needsSat ? artworkSaturation : nil))
             .scaleEffect(configuration.isPressed ? 0.97 : (isHovering ? 1.035 : 1.0))
-            .brightness(isHovering && !configuration.isPressed ? 0.03 : 0)
+            .modifier(OptionalBrightnessModifier(brightness: needsBri ? 0.03 : 0))
             .contentShape(.rect(cornerRadius: 10))
             .onHover { isHovering = $0 }
             .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isHovering)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+private struct OptionalSaturationModifier: ViewModifier {
+    let saturation: Double?
+    func body(content: Content) -> some View {
+        if let saturation {
+            content.saturation(saturation)
+        } else {
+            content
+        }
+    }
+}
+
+private struct OptionalBrightnessModifier: ViewModifier {
+    let brightness: Double
+    func body(content: Content) -> some View {
+        if brightness > 0 {
+            content.brightness(brightness)
+        } else {
+            content
+        }
     }
 }
 

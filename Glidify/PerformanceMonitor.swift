@@ -240,6 +240,7 @@ final class PerformanceMonitor: NSObject {
     @ObservationIgnored private var runLoopHistory: [Double] = []
     @ObservationIgnored private var cpuHistory: [Double] = []
     @ObservationIgnored private var windowPeakFrameMs: Double = 0
+    @ObservationIgnored private var idlePublishSkip = false
     @ObservationIgnored private var windowHasFrame = false
     @ObservationIgnored private var recent5sPeaks: [Double] = []
 
@@ -633,75 +634,27 @@ final class PerformanceMonitor: NSObject {
     }
 
     private static func identifyElement(in win: NSWindow, atWindowPoint loc: NSPoint, isScroll: Bool) -> String? {
-        let screenPoint = win.convertPoint(toScreen: loc)
-        if let rawHit = win.accessibilityHitTest(screenPoint) as? AnyObject {
-            var current: AnyObject? = rawHit
-            var foundRole: String?
-            var foundLabel: String?
-            var foundId: String?
-
-            for _ in 0 ..< 6 {
-                guard let el = current else { break }
-                let acc = el as? NSAccessibilityProtocol
-                let role = acc?.accessibilityRole()?.rawValue ?? ""
-                let ident = (acc?.accessibilityIdentifier() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let isTextInput = role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField"
-
-                if foundId == nil, !ident.isEmpty, (!isScroll || ident.hasPrefix("scroll.")) {
-                    foundId = ident
-                }
-                if foundLabel == nil, !isTextInput {
-                    let raw = (acc?.accessibilityLabel() ?? acc?.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !raw.isEmpty {
-                        foundLabel = String(raw.prefix(40))
-                    }
-                }
-                if foundRole == nil, !role.isEmpty, role != "AXGroup", role != "AXUnknown" {
-                    foundRole = role.replacingOccurrences(of: "AX", with: "")
-                }
-
-                if isScroll, ident.hasPrefix("scroll.") {
-                    return ident
-                }
-                if !isScroll, foundLabel != nil, foundRole != nil {
-                    break
-                }
-                current = acc?.accessibilityParent() as AnyObject?
+        // Never call win.accessibilityHitTest() synchronously inside NSEvent monitors:
+        // on macOS 26 SwiftUI it forces AccessibilityViewGraph to update the entire window tree,
+        // stalling clicks and scroll starts. Use lightweight AppKit NSView hitTest instead.
+        guard let hit = win.contentView?.hitTest(loc) else { return nil }
+        var view: NSView? = hit
+        for _ in 0 ..< 10 {
+            guard let v = view else { break }
+            let ident = v.identifier?.rawValue ?? ""
+            if !ident.isEmpty, !ident.hasPrefix("_NS") {
+                if isScroll, ident.hasPrefix("scroll.") { return ident }
+                if !isScroll { return ident }
             }
-
-            if isScroll {
-                if let foundId { return foundId }
-                if let foundLabel { return "Scroll(\(foundLabel))" }
-            } else {
-                var bits: [String] = []
-                if let foundId, !foundId.hasPrefix("scroll.") { bits.append("#\(foundId)") }
-                if let foundRole { bits.append(foundRole) }
-                if let foundLabel { bits.append("\"\(foundLabel)\"") }
-                if !bits.isEmpty {
-                    return bits.joined(separator: " ")
-                }
+            if !isScroll, let btn = v as? NSButton {
+                let title = btn.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { return "Button \"\(String(title.prefix(32)))\"" }
+                return "Button"
             }
-        }
-
-        // Fallback to AppKit NSView hierarchy
-        if let hit = win.contentView?.hitTest(loc) {
-            var view: NSView? = hit
-            for _ in 0 ..< 8 {
-                guard let v = view else { break }
-                let ident = v.identifier?.rawValue ?? ""
-                if !ident.isEmpty, !ident.hasPrefix("_NS") {
-                    if isScroll, ident.hasPrefix("scroll.") { return ident }
-                    if !isScroll { return "\(ident)" }
-                }
-                let rawLabel = (v.accessibilityLabel() ?? v.accessibilityTitle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rawLabel.isEmpty, !(v is NSTextField), !(v is NSTextView) {
-                    return "\"\(String(rawLabel.prefix(40)))\""
-                }
-                if isScroll, v is NSScrollView {
-                    return "NSScrollView"
-                }
-                view = v.superview
+            if isScroll, v is NSScrollView {
+                return "NSScrollView"
             }
+            view = v.superview
         }
         return nil
     }
@@ -1085,6 +1038,10 @@ final class PerformanceMonitor: NSObject {
     }
 
     private func publishSnapshot() {
+        if !isRecording {
+            idlePublishSkip.toggle()
+            if idlePublishSkip { return }
+        }
         let now = CACurrentMediaTime()
         let isScrollActive = (now - lastScrollEventTime) < 0.35
 

@@ -242,6 +242,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                 select(entity.id, true)
             },
         )
+        .equatable()
     }
 
     /// The section always shows a detail, so entering it lands on the first entry. The
@@ -262,7 +263,15 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     }
 }
 
-private struct LibraryRow<Entity: LibraryEntity>: View {
+private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entity == rhs.entity
+            && lhs.subtitle == rhs.subtitle
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isCompactThumbnails == rhs.isCompactThumbnails
+            && lhs.isScrolling == rhs.isScrolling
+    }
+
     let entity: Entity
     let subtitle: String?
     let style: LibrarySectionStyle
@@ -283,9 +292,9 @@ private struct LibraryRow<Entity: LibraryEntity>: View {
         UIScaleState.shared.scale
     }
 
-    /// +35% over the original 36pt size (~49pt), scaled by user UI scale.
+    /// Shared across expanded and compact modes so toggling sidebar width hits DecodedArtworkCache.
     private var artworkSize: CGFloat {
-        ((isCompactThumbnails ? 50 : 49) * scale).rounded()
+        (50 * scale).rounded()
     }
 
     var body: some View {

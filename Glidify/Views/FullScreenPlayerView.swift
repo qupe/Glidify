@@ -457,14 +457,14 @@ struct FullScreenPlayerView: View {
             if let cached = URLCache.shared.cachedResponse(for: request),
                let img = decodeThumbnailImage(from: cached.data, maxPixelSize: 640)
             {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 11, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 68, saturation: 1.75)
                 return (img, blurred, ArtworkColorExtractor.extractPalette(from: cached.data), true)
             }
             if let mediumURL, mediumURL != url,
                let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
                let mediumImg = decodeThumbnailImage(from: mediumCached.data, maxPixelSize: 640)
             {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 11, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 68, saturation: 1.75)
                 return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
             }
             return nil
@@ -480,7 +480,7 @@ struct FullScreenPlayerView: View {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
             let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let img = decodeThumbnailImage(from: data, maxPixelSize: 640) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 11, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 68, saturation: 1.75)
                 return (img, blurred, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
@@ -507,7 +507,7 @@ private struct StaticBlurredArtLayer: View, Equatable {
     var body: some View {
         artImage
             .resizable()
-            .interpolation(.medium)
+            .interpolation(.high)
             .aspectRatio(contentMode: .fill)
     }
 }
