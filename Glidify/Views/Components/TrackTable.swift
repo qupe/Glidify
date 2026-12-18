@@ -539,7 +539,7 @@ private struct TrackTableRowView: View, Equatable {
             .frame(width: 56 * s, alignment: .trailing)
         }
         .padding(.horizontal, 10 * s)
-        .padding(.vertical, 5 * s)
+        .frame(height: (48 * s).rounded())
         .background {
             RoundedRectangle(cornerRadius: 8)
                 .fill(rowBackground)

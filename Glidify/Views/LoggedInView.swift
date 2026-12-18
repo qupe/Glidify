@@ -240,6 +240,14 @@ struct LoggedInView: View {
         .background(MouseNavigationButtons(coordinator: navigationCoordinator))
         // Inside the environment below, so the modifier reads the services from it.
         .modifier(LoggedInLifecycleModifier())
+        .onAppear {
+            PerfBenchRunner.startIfRequested(
+                store: session.store,
+                coordinator: navigationCoordinator,
+                windowState: windowState,
+                playbackViewModel: playbackViewModel,
+            )
+        }
         .environment(session: session)
         .environment(navigationCoordinator)
         // Scene values, which the menu sees whenever the window is key, whatever has focus

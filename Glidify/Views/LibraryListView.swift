@@ -307,23 +307,21 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
 
     private var compactBody: some View {
         Button(action: onSelect) {
-            ZStack {
-                Artwork(
-                    images: entity.images,
-                    size: artworkSize,
-                    shape: style.artworkShape,
-                    symbol: style.placeholderGlyph,
-                    symbolFont: .system(size: 19),
-                    placeholderWhileLoading: true,
-                )
-                .overlay {
-                    style.artworkShape
-                        .stroke(isSelected ? accentColor : .clear, lineWidth: 2)
-                        .padding(1)
-                }
-                .scaleEffect(isHovering ? 1.06 : 1.0)
-                .allowsHitTesting(false)
+            Artwork(
+                images: entity.images,
+                size: artworkSize,
+                shape: style.artworkShape,
+                symbol: style.placeholderGlyph,
+                symbolFont: .system(size: 19),
+                placeholderWhileLoading: true,
+            )
+            .overlay {
+                style.artworkShape
+                    .stroke(isSelected ? accentColor : .clear, lineWidth: 2)
+                    .padding(1)
             }
+            .scaleEffect(isHovering ? 1.06 : 1.0)
+            .allowsHitTesting(false)
             .frame(maxWidth: .infinity)
             .frame(height: artworkSize + 14)
             .background(
@@ -335,7 +333,6 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
             .contentShape(.rect(cornerRadius: 10))
         }
         .buttonStyle(.plain)
-        .contentShape(.rect(cornerRadius: 10))
         .accessibilityLabel(entity.name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(entity.name)
@@ -381,7 +378,8 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
 
                 Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, minHeight: artworkSize + 12, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: artworkSize + 12)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(

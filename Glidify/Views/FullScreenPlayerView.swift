@@ -457,14 +457,14 @@ struct FullScreenPlayerView: View {
             if let cached = URLCache.shared.cachedResponse(for: request),
                let img = decodeThumbnailImage(from: cached.data, maxPixelSize: 640)
             {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 68, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 68, saturation: 1.92)
                 return (img, blurred, ArtworkColorExtractor.extractPalette(from: cached.data), true)
             }
             if let mediumURL, mediumURL != url,
                let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
                let mediumImg = decodeThumbnailImage(from: mediumCached.data, maxPixelSize: 640)
             {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 68, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 68, saturation: 1.92)
                 return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
             }
             return nil
@@ -480,7 +480,7 @@ struct FullScreenPlayerView: View {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
             let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let img = decodeThumbnailImage(from: data, maxPixelSize: 640) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 68, saturation: 1.75)
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 68, saturation: 1.92)
                 return (img, blurred, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
@@ -558,48 +558,49 @@ private struct SpicyMeshBackdrop: View {
                         StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
                             .equatable()
                             .frame(width: w, height: h)
-                            .scaleEffect(1.55 + 0.025 * liveEnergy)
+                            .scaleEffect(1.58 + 0.03 * liveEnergy)
                             .rotationEffect(.degrees(t * 14.0))
-                            .offset(x: cos(t * 0.55) * 42, y: sin(t * 0.45) * 32)
-                            .opacity(0.42)
+                            .offset(x: cos(t * 0.55) * 46, y: sin(t * 0.45) * 34)
+                            .opacity(0.64)
 
                         StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
                             .equatable()
                             .frame(width: w, height: h)
-                            .scaleEffect(1.45)
-                            .rotationEffect(.degrees(-t * 10.0 + 125.0))
-                            .offset(x: sin(t * 0.42) * 38, y: cos(t * 0.50) * 30)
-                            .opacity(0.28)
+                            .scaleEffect(1.48)
+                            .rotationEffect(.degrees(-t * 11.0 + 125.0))
+                            .offset(x: sin(t * 0.42) * 42, y: cos(t * 0.50) * 32)
+                            .opacity(0.40)
                             .blendMode(.screen)
                     }
 
-                    // Full-resolution seamless aurora orbs (no hard-clipped low-res box or banding)
+                    // Broad, overlapping soft color lobes blending with the artwork waves
+                    // (avoiding small distinct circles floating on top).
                     ZStack {
                         auroraOrb(
                             color: l0,
-                            diameter: minDim * 1.02,
-                            opacity: 0.64 + 0.14 * liveEnergy,
+                            diameter: minDim * 1.38,
+                            opacity: 0.40 + 0.12 * liveEnergy,
                             x: w * (0.24 + 0.24 * sin(t * 0.78)),
                             y: h * (0.34 + 0.28 * cos(t * 0.62)),
                         )
                         auroraOrb(
                             color: l1,
-                            diameter: minDim * 1.08,
-                            opacity: 0.68 + 0.14 * liveEnergy,
+                            diameter: minDim * 1.44,
+                            opacity: 0.44 + 0.12 * liveEnergy,
                             x: w * (0.76 + 0.22 * cos(t * 0.68)),
                             y: h * (0.38 + 0.30 * sin(t * 0.74)),
                         )
                         auroraOrb(
                             color: l2,
-                            diameter: minDim * 0.94,
-                            opacity: 0.60 + 0.12 * liveEnergy,
+                            diameter: minDim * 1.32,
+                            opacity: 0.36 + 0.10 * liveEnergy,
                             x: w * (0.50 + 0.36 * sin(t * 0.56 + 1.4)),
                             y: h * (0.72 + 0.22 * cos(t * 0.70)),
                         )
                         auroraOrb(
                             color: l3,
-                            diameter: minDim * 0.90,
-                            opacity: 0.56 + 0.10 * liveEnergy,
+                            diameter: minDim * 1.28,
+                            opacity: 0.32 + 0.10 * liveEnergy,
                             x: w * (0.74 + 0.20 * sin(t * 0.88 + 2.6)),
                             y: h * (0.24 + 0.28 * cos(t * 0.58)),
                         )

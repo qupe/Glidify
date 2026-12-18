@@ -5,6 +5,7 @@
 //  Shared hover-interactive styles for cards and clickable artist/album metadata links
 //
 
+import AppKit
 import SwiftUI
 
 private struct StartpageArtworkSaturationKey: EnvironmentKey {
@@ -59,11 +60,56 @@ struct ClickableMetadataText: View {
     }
 }
 
+/// Disables AppKit cursor-rect / tracking-area rasterization (`_AXFCursorSetAndReturnSeed`)
+/// during active scrolling so macOS doesn't re-render cursor masks on every scrolled frame.
+@MainActor
+final class ScrollCursorLock {
+    static let shared = ScrollCursorLock()
+
+    private var activeKeys = Set<ObjectIdentifier>()
+    private weak var lockedWindow: NSWindow?
+
+    func setScrolling(_ scrolling: Bool, key: ObjectIdentifier, window: NSWindow?) {
+        let wasActive = !activeKeys.isEmpty
+        if scrolling {
+            activeKeys.insert(key)
+            if !wasActive, let win = window {
+                lockedWindow = win
+                win.disableCursorRects()
+            }
+        } else {
+            activeKeys.remove(key)
+            if wasActive, activeKeys.isEmpty {
+                if let win = lockedWindow ?? window {
+                    win.enableCursorRects()
+                    win.resetCursorRects()
+                }
+                lockedWindow = nil
+            }
+        }
+    }
+}
+
 /// Tunes the enclosing `NSScrollView` for responsive macOS trackpad scrolling by disabling
-/// rubber-band bounce stalls at top/bottom bounds and locking predominant scroll axis.
+/// rubber-band bounce stalls at top/bottom bounds, locking predominant scroll axis, and
+/// pausing expensive AppKit cursor-rect churn while live-scrolling.
 private struct TrackpadScrollConfigurator: NSViewRepresentable {
     final class Coordinator {
         weak var configuredScrollView: NSScrollView?
+        var observers: [NSObjectProtocol] = []
+
+        deinit {
+            for obs in observers {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            if let sv = configuredScrollView {
+                let id = ObjectIdentifier(sv)
+                let win = sv.window
+                Task { @MainActor in
+                    ScrollCursorLock.shared.setScrolling(false, key: id, window: win)
+                }
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -85,6 +131,28 @@ private struct TrackpadScrollConfigurator: NSViewRepresentable {
                     coordinator.configuredScrollView = scrollView
                     scrollView.verticalScrollElasticity = .none
                     scrollView.usesPredominantAxisScrolling = true
+                    let id = ObjectIdentifier(scrollView)
+                    let startObs = NotificationCenter.default.addObserver(
+                        forName: NSScrollView.willStartLiveScrollNotification,
+                        object: scrollView,
+                        queue: .main,
+                    ) { [weak scrollView] _ in
+                        guard let scrollView else { return }
+                        MainActor.assumeIsolated {
+                            ScrollCursorLock.shared.setScrolling(true, key: id, window: scrollView.window)
+                        }
+                    }
+                    let endObs = NotificationCenter.default.addObserver(
+                        forName: NSScrollView.didEndLiveScrollNotification,
+                        object: scrollView,
+                        queue: .main,
+                    ) { [weak scrollView] _ in
+                        guard let scrollView else { return }
+                        MainActor.assumeIsolated {
+                            ScrollCursorLock.shared.setScrolling(false, key: id, window: scrollView.window)
+                        }
+                    }
+                    coordinator.observers = [startObs, endObs]
                     break
                 }
                 current = view.superview

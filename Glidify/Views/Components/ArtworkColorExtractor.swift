@@ -144,11 +144,13 @@ enum ArtworkColorExtractor {
             return nil
         }
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let scaledRadius = radius * (Double(max(thumb.width, thumb.height)) / 640.0)
+        // SwiftUI `.blur(radius: R)` ≈ Gaussian sigma R/2, so scale to ~0.21 * R at 320px
+        // to preserve rich swirling album-art color waves ("переливания") instead of flat soup.
+        let sigma = max(6.0, radius * 0.22 * (Double(max(thumb.width, thumb.height)) / 320.0))
         let ciImage = CIImage(cgImage: thumb)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
             .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(12.0, scaledRadius)])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma])
             .cropped(to: CGRect(x: 0, y: 0, width: thumb.width, height: thumb.height))
         guard let blurred = sharedCIContext.createCGImage(ciImage, from: ciImage.extent, format: .RGBA8, colorSpace: srgb) else {
             return nil

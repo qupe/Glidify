@@ -249,10 +249,8 @@ struct StartpageView: View {
             return ColumnCounts(tracks: newTracksCols, quickPicks: newQuickPickCols)
         } action: { counts in
             if counts.tracks != topTracksColumnCount || counts.quickPicks != quickPickColumnCount {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                    topTracksColumnCount = counts.tracks
-                    quickPickColumnCount = counts.quickPicks
-                }
+                topTracksColumnCount = counts.tracks
+                quickPickColumnCount = counts.quickPicks
             }
         }
         .scrollEdgeEffectStyle(.hard, for: .top)

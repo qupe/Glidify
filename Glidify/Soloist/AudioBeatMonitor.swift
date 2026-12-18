@@ -10,7 +10,7 @@ import CoreAudio
 import Foundation
 import os
 
-final class AudioBeatMonitor: @unchecked Sendable {
+nonisolated final class AudioBeatMonitor: @unchecked Sendable {
     static let shared = AudioBeatMonitor()
 
     private struct State {
@@ -26,12 +26,15 @@ final class AudioBeatMonitor: @unchecked Sendable {
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
+    private let tapQueue = DispatchQueue(label: "com.qupe.Glidify.AudioBeatTap", qos: .utility)
 
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
     private var tappedPID: pid_t = 0
-    private(set) var isTapActive = false
+    @MainActor private var desiredPID: pid_t = 0
+    @MainActor private var generation: UInt64 = 0
+    @MainActor private(set) var isTapActive = false
 
     private init() {}
 
@@ -41,10 +44,33 @@ final class AudioBeatMonitor: @unchecked Sendable {
             stop()
             return
         }
-        if isTapActive, tappedPID == pid {
+        if desiredPID == pid, isTapActive {
             return
         }
-        stop()
+        desiredPID = pid
+        generation &+= 1
+        let targetGen = generation
+        tapQueue.async { [weak self] in
+            guard let self else { return }
+            self.startSync(for: pid, expectedGeneration: targetGen)
+        }
+    }
+
+    @MainActor
+    func stop() {
+        desiredPID = 0
+        isTapActive = false
+        generation &+= 1
+        lock.withLock { state in
+            state = State()
+        }
+        tapQueue.async { [weak self] in
+            self?.stopSync()
+        }
+    }
+
+    private func startSync(for pid: pid_t, expectedGeneration: UInt64) {
+        stopSync()
 
         guard let processObjectID = Self.translatePID(pid) else { return }
 
@@ -110,12 +136,21 @@ final class AudioBeatMonitor: @unchecked Sendable {
         aggregateDeviceID = createdAgg
         ioProcID = procID
         tappedPID = pid
-        isTapActive = true
-        debugLog("BeatMonitor", "Started CoreAudio tap for pid \(pid)")
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.generation == expectedGeneration, self.desiredPID == pid {
+                self.isTapActive = true
+                debugLog("BeatMonitor", "Started CoreAudio tap for pid \(pid)")
+            } else {
+                self.tapQueue.async { [weak self] in
+                    self?.stopSync()
+                }
+            }
+        }
     }
 
-    @MainActor
-    func stop() {
+    private func stopSync() {
         if aggregateDeviceID != kAudioObjectUnknown {
             if let ioProcID {
                 AudioDeviceStop(aggregateDeviceID, ioProcID)
@@ -130,10 +165,6 @@ final class AudioBeatMonitor: @unchecked Sendable {
         aggregateDeviceID = kAudioObjectUnknown
         tapID = kAudioObjectUnknown
         tappedPID = 0
-        isTapActive = false
-        lock.withLock { state in
-            state = State()
-        }
     }
 
     /// Returns smoothed `(kick: 0...1, bass: 0...1, beatIndex: Int)` from the live audio stream,
