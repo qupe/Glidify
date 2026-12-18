@@ -671,8 +671,29 @@ private struct BeatReactiveArtwork: View {
             let tilt = kick * 0.24 * sin(idx * 1.9)
             let pulseScale = 1.0 + kick * 0.016 + bass * 0.005
 
-            ZStack {
-                // GPU-cheap radial halo (no dynamic per-frame Gaussian blur rebuilds)
+            Group {
+                if let image {
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: size, height: size)
+                        .clipShape(.rect(cornerRadius: 14))
+                } else {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(.white.opacity(0.08))
+                        .frame(width: size, height: size)
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .font(.system(size: size * 0.22, weight: .light))
+                                .foregroundStyle(.white.opacity(0.35))
+                        }
+                }
+            }
+            .brightness(kick * 0.04)
+            .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
+            .background {
+                // Keep the halo in .background so it never inflates layout height and never
+                // pushes the title, artist and progress bar downward beneath the cover art.
                 Circle()
                     .fill(
                         RadialGradient(
@@ -690,27 +711,6 @@ private struct BeatReactiveArtwork: View {
                     .opacity(0.42 + 0.40 * kick + 0.16 * bass)
                     .scaleEffect(0.96 + 0.08 * kick)
                     .allowsHitTesting(false)
-
-                Group {
-                    if let image {
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: size, height: size)
-                            .clipShape(.rect(cornerRadius: 14))
-                    } else {
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(.white.opacity(0.08))
-                            .frame(width: size, height: size)
-                            .overlay {
-                                Image(systemName: "music.note")
-                                    .font(.system(size: size * 0.22, weight: .light))
-                                    .foregroundStyle(.white.opacity(0.35))
-                            }
-                    }
-                }
-                .brightness(kick * 0.04)
-                .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
             }
             .scaleEffect(pulseScale)
             .offset(x: shakeX, y: shakeY)

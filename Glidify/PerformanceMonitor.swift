@@ -990,7 +990,15 @@ final class PerformanceMonitor: NSObject {
 
         let hitchThreshold = max(expectedFrameMs * 1.55, 22.0)
         if effectiveMs >= hitchThreshold {
-            recordSpike(durationMs: effectiveMs, kind: dispatchLagMs >= hitchThreshold ? "LAG" : "VSY", isFreeze: effectiveMs >= 50.0, now: now)
+            let isScrollActive = (now - lastScrollEventTime) < 0.35
+            let isIdleCoalescedTick = !isScrollActive
+                && windowRunLoopPeakMs < 14.0
+                && dispatchLagMs < 14.0
+                && effectiveMs >= 32.0
+                && effectiveMs <= 34.5
+            if !isIdleCoalescedTick {
+                recordSpike(durationMs: effectiveMs, kind: dispatchLagMs >= hitchThreshold ? "LAG" : "VSY", isFreeze: effectiveMs >= 50.0, now: now)
+            }
         }
     }
 
