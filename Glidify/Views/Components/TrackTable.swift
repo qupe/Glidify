@@ -105,16 +105,57 @@ struct TrackTable<Header: View>: View {
         case duration
     }
 
+    private struct SortCacheKey: Equatable {
+        let column: SortColumn
+        let ascending: Bool
+        let sortable: Bool
+        let rowsRevision: Int
+    }
+
     @State private var sortColumn: SortColumn = .number
     @State private var sortAscending = true
     @State private var selection: TrackTableRow.ID?
+    @State private var cachedSortedRows: [TrackTableRow] = []
     /// The track the menu's "New Playlist…" was chosen for. Held here: a menu's content cannot
     /// present anything of its own.
     @State private var newPlaylistTrackId: String?
 
-    private var sortedRows: [TrackTableRow] {
-        guard sortable else { return rows }
-        if sortColumn == .number && sortAscending {
+    private var rowsIdHash: Int {
+        var hasher = Hasher()
+        hasher.combine(rows.count)
+        for row in rows {
+            hasher.combine(row.track.id)
+        }
+        return hasher.finalize()
+    }
+
+    private var sortCacheKey: SortCacheKey {
+        var hasher = Hasher()
+        hasher.combine(rows.count)
+        for row in rows {
+            hasher.combine(row.id)
+            hasher.combine(row.track.id)
+            hasher.combine(row.number)
+            hasher.combine(row.addedSortKey)
+            hasher.combine(row.track.playCount)
+        }
+        return SortCacheKey(
+            column: sortColumn,
+            ascending: sortAscending,
+            sortable: sortable,
+            rowsRevision: hasher.finalize(),
+        )
+    }
+
+    private var displayedRows: [TrackTableRow] {
+        guard sortable, !(sortColumn == .number && sortAscending) else {
+            return rows
+        }
+        return cachedSortedRows
+    }
+
+    private func computeSortedRows() -> [TrackTableRow] {
+        guard sortable, !(sortColumn == .number && sortAscending) else {
             return rows
         }
         return rows.sorted { lhs, rhs in
@@ -157,14 +198,19 @@ struct TrackTable<Header: View>: View {
                 Divider()
                     .opacity(0.6)
 
+                let playingUri = playbackViewModel.currentTrackUri
+                let playbackActive = playbackViewModel.isPlaying
+
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(sortedRows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(displayedRows.enumerated()), id: \.element.id) { index, row in
+                        let isRowPlaying = row.isPlaying(currentRowId: currentRowId, playingUri: playingUri)
                         let rowView = TrackTableRowView(
                             row: row,
                             columns: columns,
                             currentSection: currentSection,
                             selectionId: selectionId,
-                            currentRowId: currentRowId,
+                            isPlaying: isRowPlaying,
+                            isPlaybackActive: isRowPlaying && playbackActive,
                             isSelected: selection == row.id,
                             onSelect: { selection = row.id },
                             onPlay: { playRow(row) },
@@ -196,8 +242,16 @@ struct TrackTable<Header: View>: View {
         .scrollEdgeEffectStyle(.hard, for: .top)
         // One check for every row's heart, rather than one per row as it scrolls in; again when
         // the rows change, which a queue does at the same count.
-        .task(id: rows.map(\.track.id)) {
+        .task(id: rowsIdHash) {
             await trackService.ensureFavoriteStatuses(trackIds: rows.map(\.track.id))
+        }
+        .onChange(of: sortCacheKey, initial: true) { _, _ in
+            let next = computeSortedRows()
+            if sortable, !(sortColumn == .number && sortAscending) {
+                cachedSortedRows = next
+            } else if !cachedSortedRows.isEmpty {
+                cachedSortedRows = []
+            }
         }
         .newPlaylistPrompt(
             isPresented: Binding(get: { newPlaylistTrackId != nil }, set: {
@@ -342,19 +396,15 @@ private struct TrackTableRowView: View {
     let columns: Set<TrackTableColumn>
     let currentSection: NavigationItem
     let selectionId: String?
-    let currentRowId: String?
+    let isPlaying: Bool
+    let isPlaybackActive: Bool
     let isSelected: Bool
     let onSelect: () -> Void
     let onPlay: () -> Void
     let onNewPlaylist: () -> Void
 
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
-
-    private var isPlaying: Bool {
-        row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri)
-    }
 
     private var accentColor: Color {
         AccentColorState.shared.option.resolvedColor(for: colorScheme)
@@ -366,7 +416,8 @@ private struct TrackTableRowView: View {
             if columns.contains(.number) {
                 NumberCell(
                     row: row,
-                    currentRowId: currentRowId,
+                    isPlaying: isPlaying,
+                    isPlaybackActive: isPlaybackActive,
                     isHoveringRow: isHovering,
                     onPlay: onPlay,
                 )
@@ -380,7 +431,7 @@ private struct TrackTableRowView: View {
                     .onTapGesture(count: 1, perform: onSelect)
 
                 HStack(spacing: 12 * s) {
-                    TitleCell(row: row, currentRowId: currentRowId, isHoveringRow: isHovering)
+                    TitleCell(row: row, isPlaying: isPlaying, isHoveringRow: isHovering)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     if columns.contains(.album) {
@@ -478,11 +529,10 @@ private struct TrackTableRowView: View {
 /// The row's number, play button on hover, or a waveform moving while its track plays.
 private struct NumberCell: View {
     let row: TrackTableRow
-    let currentRowId: String?
+    let isPlaying: Bool
+    let isPlaybackActive: Bool
     let isHoveringRow: Bool
     let onPlay: () -> Void
-
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
 
     var body: some View {
         Group {
@@ -496,10 +546,10 @@ private struct NumberCell: View {
                 }
                 .buttonStyle(.plain)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
-            } else if row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri) {
+            } else if isPlaying {
                 Image(systemName: "waveform")
                     .foregroundStyle(.tint)
-                    .symbolEffect(.variableColor.iterative, isActive: playbackViewModel.isPlaying)
+                    .symbolEffect(.variableColor.iterative, isActive: isPlaybackActive)
             } else {
                 Text(row.number, format: .number)
                     .foregroundStyle(.secondary)
@@ -515,18 +565,13 @@ private struct NumberCell: View {
 /// once played, or, with the reason as tooltip, where Spotify will not play it.
 private struct TitleCell: View {
     let row: TrackTableRow
-    let currentRowId: String?
+    let isPlaying: Bool
     let isHoveringRow: Bool
 
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
 
     private var track: Track {
         row.track
-    }
-
-    private var isPlaying: Bool {
-        row.isPlaying(currentRowId: currentRowId, playingUri: playbackViewModel.currentTrackUri)
     }
 
     private static let artworkShape = AnyShape(.rect(cornerRadius: 4))
@@ -535,8 +580,6 @@ private struct TitleCell: View {
         let s = UIScaleState.shared.scale
         HStack(spacing: 10 * s) {
             Artwork(images: track.images, size: (32 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption)
-                .scaleEffect(isHoveringRow ? 1.07 : 1.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHoveringRow)
                 .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: 1) {

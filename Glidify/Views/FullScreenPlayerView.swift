@@ -417,12 +417,10 @@ struct FullScreenPlayerView: View {
         return cachedArtURL == url ? cachedArtImage : nil
     }
 
-    private func applyArtwork(_ nsImage: NSImage, urlString: String) {
-        let extracted = ArtworkColorExtractor.extractPalette(from: nsImage)
-        let img = Image(nsImage: nsImage)
-        CurrentTrackVisualCache.store(image: img, palette: extracted, key: urlString)
+    private func applyVisual(image: Image, palette extracted: [Color], urlString: String) {
+        CurrentTrackVisualCache.store(image: image, palette: extracted, key: urlString)
         withAnimation(.easeInOut(duration: 0.7)) {
-            cachedArtImage = img
+            cachedArtImage = image
             cachedArtURL = urlString
             palette = extracted
         }
@@ -440,27 +438,45 @@ struct FullScreenPlayerView: View {
         let urlString = url.absoluteString
         guard cachedArtURL != urlString else { return }
 
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        if let cached = URLCache.shared.cachedResponse(for: request),
-           let nsImage = NSImage(data: cached.data)
+        if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale),
+           instant.key == urlString
         {
-            applyArtwork(nsImage, urlString: urlString)
+            applyVisual(image: instant.image, palette: instant.palette, urlString: urlString)
             return
         }
 
-        if let mediumURL = track?.images.mediumURL,
-           mediumURL != url,
-           let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
-           let mediumImage = NSImage(data: mediumCached.data)
-        {
-            applyArtwork(mediumImage, urlString: urlString)
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        let mediumURL = track?.images.mediumURL
+        let cachedVisual: (image: Image, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
+            if let cached = URLCache.shared.cachedResponse(for: request),
+               let nsImage = NSImage(data: cached.data)
+            {
+                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: cached.data), true)
+            }
+            if let mediumURL, mediumURL != url,
+               let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
+               let mediumImage = NSImage(data: mediumCached.data)
+            {
+                return (Image(nsImage: mediumImage), ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
+            }
+            return nil
+        }.value
+        if Task.isCancelled { return }
+        if let cachedVisual {
+            applyVisual(image: cachedVisual.image, palette: cachedVisual.palette, urlString: urlString)
+            if cachedVisual.isFull { return }
         }
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-            if let nsImage = NSImage(data: data) {
-                applyArtwork(nsImage, urlString: urlString)
+            let decoded: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+                guard let nsImage = NSImage(data: data) else { return nil }
+                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: data))
+            }.value
+            if Task.isCancelled { return }
+            if let decoded {
+                applyVisual(image: decoded.image, palette: decoded.palette, urlString: urlString)
             }
         } catch {
             debugLog("FullScreenPlayer", "Failed to load artwork: \(error)")
@@ -507,45 +523,45 @@ private struct SpicyMeshBackdrop: View {
         let l1 = ArtworkColorExtractor.luminousVariant(of: c1)
         let l2 = ArtworkColorExtractor.luminousVariant(of: c2)
         let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
+        let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
-            let rawEnergy = isPlaying ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
-            let sample = clock.sample(at: context.date, isPlaying: isPlaying, rawEnergy: rawEnergy)
-            let t = sample.phase
-            let liveEnergy = sample.energy
+        GeometryReader { geo in
+            let minDim = min(geo.size.width, geo.size.height)
 
-            ZStack {
-                // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
-                Color(red: 0.03, green: 0.03, blue: 0.05)
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
+                let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
+                let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
+                let t = sample.phase
+                let liveEnergy = sample.energy
 
-                LinearGradient(
-                    colors: [c0.opacity(0.45), c3.opacity(0.35), Color.black.opacity(0.65)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing,
-                )
+                ZStack {
+                    // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
+                    Color(red: 0.03, green: 0.03, blue: 0.05)
 
-                if let artImage {
-                    StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
-                        .equatable()
-                        .scaleEffect(1.55 + 0.025 * liveEnergy)
-                        .rotationEffect(.degrees(t * 14.0))
-                        .offset(x: cos(t * 0.55) * 42, y: sin(t * 0.45) * 32)
-                        .opacity(0.42)
-                        .animation(.easeInOut(duration: 0.7), value: artKey)
+                    LinearGradient(
+                        colors: [c0.opacity(0.45), c3.opacity(0.35), Color.black.opacity(0.65)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing,
+                    )
 
-                    StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
-                        .equatable()
-                        .scaleEffect(1.45)
-                        .rotationEffect(.degrees(-t * 10.0 + 125.0))
-                        .offset(x: sin(t * 0.42) * 38, y: cos(t * 0.50) * 30)
-                        .opacity(0.28)
-                        .blendMode(.screen)
-                        .animation(.easeInOut(duration: 0.7), value: artKey)
-                }
+                    if let artImage {
+                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 68)
+                            .equatable()
+                            .scaleEffect(1.55 + 0.025 * liveEnergy)
+                            .rotationEffect(.degrees(t * 14.0))
+                            .offset(x: cos(t * 0.55) * 42, y: sin(t * 0.45) * 32)
+                            .opacity(0.42)
 
-                // Live GPU RadialGradient aurora orbs positioned directly in SwiftUI (never frozen or CPU-bound)
-                GeometryReader { geo in
-                    let minDim = min(geo.size.width, geo.size.height)
+                        StaticBlurredArtLayer(artImage: artImage, artKey: artKey, blurRadius: 84)
+                            .equatable()
+                            .scaleEffect(1.45)
+                            .rotationEffect(.degrees(-t * 10.0 + 125.0))
+                            .offset(x: sin(t * 0.42) * 38, y: cos(t * 0.50) * 30)
+                            .opacity(0.28)
+                            .blendMode(.screen)
+                    }
+
+                    // Live GPU RadialGradient aurora orbs positioned directly in SwiftUI (never frozen or CPU-bound)
                     ZStack {
                         auroraOrb(
                             color: l0,
@@ -577,20 +593,20 @@ private struct SpicyMeshBackdrop: View {
                         )
                     }
                     .blendMode(.screen)
-                }
 
-                // Light edge readability scrim keeping lyrics sharp without hiding waves
-                LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.16),
-                        Color.black.opacity(0.22),
-                        Color.black.opacity(0.34),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom,
-                )
+                    // Light edge readability scrim keeping lyrics sharp without hiding waves
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.16),
+                            Color.black.opacity(0.22),
+                            Color.black.opacity(0.34),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom,
+                    )
+                }
+                .clipped()
             }
-            .clipped()
         }
     }
 
@@ -639,16 +655,27 @@ private struct BeatReactiveArtwork: View {
             let shakeX = kick * 0.85 * sin(idx * 2.7)
             let shakeY = kick * 0.65 * cos(idx * 3.1)
             let tilt = kick * 0.24 * sin(idx * 1.9)
-            let baseScale: Double = isPlaying ? 1.0 : 0.94
-            let pulseScale = baseScale + kick * 0.016 + bass * 0.005
+            let pulseScale = 1.0 + kick * 0.016 + bass * 0.005
 
             ZStack {
-                // Subtle beat-synced radial halo behind cover
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(glowColor.opacity(0.24 + 0.30 * kick + 0.12 * bass))
-                    .frame(width: size * 0.96, height: size * 0.96)
-                    .blur(radius: 34 + 14 * kick)
-                    .scaleEffect(0.98 + 0.04 * kick)
+                // GPU-cheap radial halo (no dynamic per-frame Gaussian blur rebuilds)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: glowColor.opacity(0.75), location: 0.0),
+                                .init(color: glowColor.opacity(0.28), location: 0.52),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: size * 0.72,
+                        ),
+                    )
+                    .frame(width: size * 1.44, height: size * 1.44)
+                    .opacity(0.42 + 0.40 * kick + 0.16 * bass)
+                    .scaleEffect(0.96 + 0.08 * kick)
+                    .allowsHitTesting(false)
 
                 Group {
                     if let image {
@@ -674,8 +701,9 @@ private struct BeatReactiveArtwork: View {
             .scaleEffect(pulseScale)
             .offset(x: shakeX, y: shakeY)
             .rotationEffect(.degrees(tilt))
-            .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
         }
+        .scaleEffect(isPlaying ? 1.0 : 0.94)
+        .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
     }
 
     private func resolveBeat() -> (kick: Double, bass: Double, beatIndex: Int) {

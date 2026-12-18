@@ -11,8 +11,7 @@ import SwiftUI
 
 private struct SkeletonShimmerModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var phase: CGFloat = -1.2
+    @State private var isDimmed = false
 
     private var shimmerEnabled: Bool {
         !reduceMotion && AppRenderLifecycle.shared.isWindowVisible
@@ -20,41 +19,18 @@ private struct SkeletonShimmerModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay {
-                if shimmerEnabled {
-                    GeometryReader { geo in
-                        let width = max(geo.size.width, 60)
-                        let highlight: Color = colorScheme == .dark ? .white : .primary
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: highlight.opacity(colorScheme == .dark ? 0.14 : 0.07), location: 0.45),
-                                .init(color: highlight.opacity(colorScheme == .dark ? 0.22 : 0.13), location: 0.50),
-                                .init(color: highlight.opacity(colorScheme == .dark ? 0.14 : 0.07), location: 0.55),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing,
-                        )
-                        .frame(width: width * 1.4)
-                        .offset(x: phase * width * 1.4)
-                        .blendMode(colorScheme == .dark ? .plusLighter : .normal)
-                    }
-                    .mask(content)
-                    .allowsHitTesting(false)
-                }
-            }
+            .opacity(isDimmed ? 0.42 : 1.0)
             .onChange(of: shimmerEnabled, initial: true) { _, enabled in
                 if enabled {
-                    phase = -1.2
-                    withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
-                        phase = 1.4
+                    isDimmed = false
+                    withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                        isDimmed = true
                     }
                 } else {
                     var tx = Transaction()
                     tx.disablesAnimations = true
                     withTransaction(tx) {
-                        phase = -1.2
+                        isDimmed = false
                     }
                 }
             }
@@ -86,14 +62,26 @@ struct ArtworkShimmerPlaceholder: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPulsing = false
 
+    private var pulseEnabled: Bool {
+        !reduceMotion && AppRenderLifecycle.shared.isWindowVisible
+    }
+
     var body: some View {
         Color.primary.opacity(isPulsing ? 0.14 : 0.075)
             .frame(width: size, height: size)
             .clipShape(shape)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                    isPulsing = true
+            .onChange(of: pulseEnabled, initial: true) { _, enabled in
+                if enabled {
+                    isPulsing = false
+                    withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                        isPulsing = true
+                    }
+                } else {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        isPulsing = false
+                    }
                 }
             }
     }

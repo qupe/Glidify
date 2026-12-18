@@ -249,6 +249,7 @@ private struct InspectorLyricsCard: View {
                 InspectorShimmerBackdrop(
                     palette: palette,
                     artImage: artImage,
+                    artKey: loadedURL,
                     isPlaying: activeMotion,
                 )
             }
@@ -271,34 +272,74 @@ private struct InspectorLyricsCard: View {
         }
         let key = url.absoluteString
         guard loadedURL != key else { return }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        if let cached = URLCache.shared.cachedResponse(for: request),
-           let nsImage = NSImage(data: cached.data)
-        {
-            apply(nsImage, key: key)
+        if let instant = CurrentTrackVisualCache.cachedVisual(for: track.images, scale: displayScale) {
+            withAnimation(.easeInOut(duration: 0.6)) {
+                palette = instant.palette
+                artImage = instant.image
+                loadedURL = key
+            }
             return
         }
-        if let (data, response) = try? await URLSession.shared.data(for: request),
-           let nsImage = NSImage(data: data)
-        {
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        let cachedVisual: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+            guard let cached = URLCache.shared.cachedResponse(for: request),
+                  let nsImage = NSImage(data: cached.data)
+            else { return nil }
+            let img = Image(nsImage: nsImage)
+            let pal = ArtworkColorExtractor.extractPalette(from: cached.data)
+            return (img, pal)
+        }.value
+        if Task.isCancelled { return }
+        if let cachedVisual {
+            CurrentTrackVisualCache.store(image: cachedVisual.image, palette: cachedVisual.palette, key: key)
+            apply(image: cachedVisual.image, palette: cachedVisual.palette, key: key)
+            return
+        }
+        if let (data, response) = try? await URLSession.shared.data(for: request) {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-            apply(nsImage, key: key)
+            let decoded: (image: Image, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+                guard let nsImage = NSImage(data: data) else { return nil }
+                return (Image(nsImage: nsImage), ArtworkColorExtractor.extractPalette(from: data))
+            }.value
+            if Task.isCancelled { return }
+            if let decoded {
+                CurrentTrackVisualCache.store(image: decoded.image, palette: decoded.palette, key: key)
+                apply(image: decoded.image, palette: decoded.palette, key: key)
+            }
         }
     }
 
-    private func apply(_ nsImage: NSImage, key: String) {
-        let extracted = ArtworkColorExtractor.extractPalette(from: nsImage)
+    private func apply(image: Image, palette extracted: [Color], key: String) {
         withAnimation(.easeInOut(duration: 0.6)) {
             palette = extracted
-            artImage = Image(nsImage: nsImage)
+            artImage = image
             loadedURL = key
         }
+    }
+}
+
+private struct StaticInspectorBlurredArt: View, Equatable {
+    let artImage: Image
+    let artKey: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.artKey == rhs.artKey
+    }
+
+    var body: some View {
+        artImage
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .saturation(1.65)
+            .blur(radius: 44, opaque: true)
+            .drawingGroup()
     }
 }
 
 private struct InspectorShimmerBackdrop: View {
     let palette: [Color]
     let artImage: Image?
+    let artKey: String?
     let isPlaying: Bool
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
@@ -314,35 +355,32 @@ private struct InspectorShimmerBackdrop: View {
         let l2 = ArtworkColorExtractor.luminousVariant(of: c2)
         let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
-            let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
+        GeometryReader { geo in
+            let minDim = min(geo.size.width, geo.size.height)
 
-            ZStack {
-                Color(red: 0.04, green: 0.04, blue: 0.06)
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isPlaying)) { context in
+                let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
 
-                LinearGradient(
-                    colors: [c0.opacity(0.42), c3.opacity(0.35), Color.black.opacity(0.55)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing,
-                )
+                ZStack {
+                    Color(red: 0.04, green: 0.04, blue: 0.06)
 
-                if let artImage {
-                    artImage
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .saturation(1.65)
-                        .blur(radius: 44, opaque: true)
-                        .drawingGroup()
-                        .scaleEffect(1.52)
-                        .rotationEffect(.degrees(t * 14.0))
-                        .offset(x: cos(t * 0.55) * 20, y: sin(t * 0.46) * 20)
-                        .opacity(0.38)
-                        .blendMode(.screen)
-                }
+                    LinearGradient(
+                        colors: [c0.opacity(0.42), c3.opacity(0.35), Color.black.opacity(0.55)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing,
+                    )
 
-                // Live GPU RadialGradient shimmer orbs over dark base
-                GeometryReader { geo in
-                    let minDim = min(geo.size.width, geo.size.height)
+                    if let artImage {
+                        StaticInspectorBlurredArt(artImage: artImage, artKey: artKey)
+                            .equatable()
+                            .scaleEffect(1.52)
+                            .rotationEffect(.degrees(t * 14.0))
+                            .offset(x: cos(t * 0.55) * 20, y: sin(t * 0.46) * 20)
+                            .opacity(0.38)
+                            .blendMode(.screen)
+                    }
+
+                    // Live GPU RadialGradient shimmer orbs over dark base
                     ZStack {
                         shimmerOrb(
                             color: l1,
@@ -374,15 +412,15 @@ private struct InspectorShimmerBackdrop: View {
                         )
                     }
                     .blendMode(.screen)
-                }
 
-                LinearGradient(
-                    colors: [Color.black.opacity(0.14), Color.black.opacity(0.32)],
-                    startPoint: .top,
-                    endPoint: .bottom,
-                )
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.14), Color.black.opacity(0.32)],
+                        startPoint: .top,
+                        endPoint: .bottom,
+                    )
+                }
+                .clipped()
             }
-            .clipped()
         }
     }
 

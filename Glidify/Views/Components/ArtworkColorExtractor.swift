@@ -6,10 +6,11 @@
 //
 
 import AppKit
+import ImageIO
 import SwiftUI
 
 enum ArtworkColorExtractor {
-    static let defaultPalette: [Color] = [
+    nonisolated static let defaultPalette: [Color] = [
         Color(red: 0.12, green: 0.12, blue: 0.14),
         Color(red: 0.16, green: 0.16, blue: 0.18),
         Color(red: 0.10, green: 0.10, blue: 0.12),
@@ -18,33 +19,40 @@ enum ArtworkColorExtractor {
 
     /// Extracts 4 visually distinct dominant colors from an NSImage for animated mesh backdrops.
     static func extractPalette(from image: NSImage) -> [Color] {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return defaultPalette
+        }
+        return extractPalette(from: cgImage)
+    }
+
+    /// Thread-safe palette extraction from raw encoded image data off the main thread.
+    nonisolated static func extractPalette(from data: Data) -> [Color] {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else {
+            return defaultPalette
+        }
+        return extractPalette(from: cgImage)
+    }
+
+    /// Thread-safe CGContext pixel sampling without AppKit bitmap locking or per-pixel NSColor allocations.
+    nonisolated static func extractPalette(from cgImage: CGImage) -> [Color] {
         let sampleSize = 24
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: sampleSize,
-            pixelsHigh: sampleSize,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0,
+        var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: sampleSize,
+            height: sampleSize,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleSize * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
         ) else {
             return defaultPalette
         }
-
-        NSGraphicsContext.saveGraphicsState()
-        let ctx = NSGraphicsContext(bitmapImageRep: rep)
-        ctx?.imageInterpolation = .medium
-        NSGraphicsContext.current = ctx
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: sampleSize, height: sampleSize),
-            from: .zero,
-            operation: .copy,
-            fraction: 1.0,
-        )
-        NSGraphicsContext.restoreGraphicsState()
+        ctx.interpolationQuality = .medium
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
 
         struct Bucket {
             var rSum: Double = 0
@@ -55,36 +63,29 @@ enum ArtworkColorExtractor {
 
         // Quantize hue+brightness into buckets so distinct regions survive instead of averaging to grey
         var buckets: [Int: Bucket] = [:]
-        for y in 0 ..< sampleSize {
-            for x in 0 ..< sampleSize {
-                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                let r = Double(c.redComponent)
-                let g = Double(c.greenComponent)
-                let b = Double(c.blueComponent)
-                let a = Double(c.alphaComponent)
-                guard a > 0.5 else { continue }
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let a = Double(pixels[idx + 3]) / 255.0
+            guard a > 0.5 else { continue }
+            let r = min(1.0, Double(pixels[idx]) / (255.0 * a))
+            let g = min(1.0, Double(pixels[idx + 1]) / (255.0 * a))
+            let b = min(1.0, Double(pixels[idx + 2]) / (255.0 * a))
 
-                var hue: CGFloat = 0
-                var sat: CGFloat = 0
-                var bri: CGFloat = 0
-                c.getHue(&hue, saturation: &sat, brightness: &bri, alpha: nil)
+            let (hue, sat, bri) = rgbToHSB(r: r, g: g, b: b)
 
-                // Prioritize vivid, saturated colors strongly over neutral gray/white regions
-                let lumaWeight = (bri > 0.08 && bri < 0.94) ? 1.0 : 0.25
-                let satD = Double(sat)
-                let weight = (0.15 + satD * satD * 4.2) * lumaWeight
+            // Prioritize vivid, saturated colors strongly over neutral gray/white regions
+            let lumaWeight = (bri > 0.08 && bri < 0.94) ? 1.0 : 0.25
+            let weight = (0.15 + sat * sat * 4.2) * lumaWeight
 
-                let hBin = Int(hue * 12) % 12
-                let bBin = Int(bri * 3)
-                let key = sat < 0.12 ? (100 + bBin) : (hBin * 4 + bBin)
+            let hBin = Int(hue * 12.0) % 12
+            let bBin = min(Int(bri * 3.0), 3)
+            let key = sat < 0.12 ? (100 + bBin) : (hBin * 4 + bBin)
 
-                var bucket = buckets[key] ?? Bucket()
-                bucket.rSum += r * weight
-                bucket.gSum += g * weight
-                bucket.bSum += b * weight
-                bucket.weightSum += weight
-                buckets[key] = bucket
-            }
+            var bucket = buckets[key] ?? Bucket()
+            bucket.rSum += r * weight
+            bucket.gSum += g * weight
+            bucket.bSum += b * weight
+            bucket.weightSum += weight
+            buckets[key] = bucket
         }
 
         let sorted = buckets.values
@@ -96,7 +97,6 @@ enum ArtworkColorExtractor {
             let r = bucket.rSum / bucket.weightSum
             let g = bucket.gSum / bucket.weightSum
             let b = bucket.bSum / bucket.weightSum
-            // Keep colors reasonably distinct in RGB space
             let tooClose = chosen.contains { existing in
                 let dr = existing.r - r
                 let dg = existing.g - g
@@ -119,14 +119,32 @@ enum ArtworkColorExtractor {
         }
 
         return chosen.map { rgb in
-            // Slightly deepen & enrich colors so white text/lyrics always pop cleanly
-            let nsColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
-            var h: CGFloat = 0, s: CGFloat = 0, br: CGFloat = 0
-            nsColor.getHue(&h, saturation: &s, brightness: &br, alpha: nil)
+            let (h, s, br) = rgbToHSB(r: rgb.r, g: rgb.g, b: rgb.b)
             let tunedSat = min(max(s * 1.18, s > 0.06 ? 0.28 : 0.0), 0.92)
             let tunedBri = min(max(br * 0.72, 0.14), 0.56)
-            return Color(hue: Double(h), saturation: Double(tunedSat), brightness: Double(tunedBri))
+            return Color(hue: h, saturation: tunedSat, brightness: tunedBri)
         }
+    }
+
+    private nonisolated static func rgbToHSB(r: Double, g: Double, b: Double) -> (hue: Double, sat: Double, bri: Double) {
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        let delta = maxC - minC
+        let bri = maxC
+        let sat = maxC > 0 ? (delta / maxC) : 0
+        var hue = 0.0
+        if delta > 0 {
+            if maxC == r {
+                hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6.0)
+            } else if maxC == g {
+                hue = ((b - r) / delta) + 2.0
+            } else {
+                hue = ((r - g) / delta) + 4.0
+            }
+            hue /= 6.0
+            if hue < 0 { hue += 1.0 }
+        }
+        return (hue, sat, bri)
     }
 
     /// Boosts a palette color into a vivid aurora lobe while preserving its hue so moving
@@ -140,20 +158,22 @@ enum ArtworkColorExtractor {
         return Color(hue: Double(h), saturation: Double(boostedSat), brightness: Double(boostedBri))
     }
 
-    /// Loads an image (preferring URLCache) and extracts its 4-color palette.
+    /// Loads an image (preferring URLCache) and extracts its 4-color palette off the main thread.
     static func loadPalette(from url: URL?) async -> [Color] {
         guard let url else { return defaultPalette }
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        if let cached = URLCache.shared.cachedResponse(for: request),
-           let nsImage = NSImage(data: cached.data)
-        {
-            return extractPalette(from: nsImage)
+        let cachedPalette: [Color]? = await Task.detached(priority: .utility) {
+            guard let cached = URLCache.shared.cachedResponse(for: request) else { return nil }
+            return extractPalette(from: cached.data)
+        }.value
+        if let cachedPalette {
+            return cachedPalette
         }
-        if let (data, response) = try? await URLSession.shared.data(for: request),
-           let nsImage = NSImage(data: data)
-        {
+        if let (data, response) = try? await URLSession.shared.data(for: request) {
             URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-            return extractPalette(from: nsImage)
+            return await Task.detached(priority: .utility) {
+                extractPalette(from: data)
+            }.value
         }
         return defaultPalette
     }
@@ -234,25 +254,33 @@ final class DetailHeaderPaletteMemory {
                 activePalette = cached
                 return cached
             }
-            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-            if let cached = URLCache.shared.cachedResponse(for: request),
-               let nsImage = NSImage(data: cached.data)
-            {
-                let extracted = ArtworkColorExtractor.extractPalette(from: nsImage)
-                cacheByURL[url.absoluteString] = extracted
-                activePalette = extracted
-                return extracted
+        }
+
+        let urlCachedResult: (key: String, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+            for url in uniqueURLs {
+                if Task.isCancelled { return nil }
+                let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+                if let cached = URLCache.shared.cachedResponse(for: request) {
+                    let extracted = ArtworkColorExtractor.extractPalette(from: cached.data)
+                    return (url.absoluteString, extracted)
+                }
             }
+            return nil
+        }.value
+        if let urlCachedResult {
+            cacheByURL[urlCachedResult.key] = urlCachedResult.palette
+            activePalette = urlCachedResult.palette
+            return urlCachedResult.palette
         }
 
         for url in uniqueURLs {
             if Task.isCancelled { return activePalette }
             let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               let nsImage = NSImage(data: data)
-            {
+            if let (data, response) = try? await URLSession.shared.data(for: request) {
                 URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
-                let extracted = ArtworkColorExtractor.extractPalette(from: nsImage)
+                let extracted = await Task.detached(priority: .userInitiated) {
+                    ArtworkColorExtractor.extractPalette(from: data)
+                }.value
                 cacheByURL[url.absoluteString] = extracted
                 activePalette = extracted
                 return extracted
@@ -279,13 +307,13 @@ final class DetailHeaderPaletteMemory {
     }
 }
 
-/// Synchronous URLCache/memory lookup so opening FullScreenPlayerView has the track's
-/// real cover & color palette on Frame 0 instead of flashing a placeholder backdrop.
+/// Pure in-memory cache so opening FullScreenPlayerView or switching Startpage backdrop reads
+/// previously resolved visuals synchronously without doing `URLCache` or image decoding in `body`.
 @MainActor
 enum CurrentTrackVisualCache {
-    private static var lastKey: String?
-    private static var lastImage: Image?
-    private static var lastPalette: [Color]?
+    private static let maxEntries = 24
+    private static var entries: [String: (image: Image, palette: [Color])] = [:]
+    private static var insertionOrder: [String] = []
 
     static func cachedVisual(for images: ImageSet?, scale: CGFloat) -> (image: Image, palette: [Color], key: String)? {
         guard let images else { return nil }
@@ -297,25 +325,21 @@ enum CurrentTrackVisualCache {
 
         for url in candidates {
             let key = url.absoluteString
-            if lastKey == key, let lastImage, let lastPalette {
-                return (lastImage, lastPalette, key)
-            }
-            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-            if let cached = URLCache.shared.cachedResponse(for: request),
-               let nsImage = NSImage(data: cached.data)
-            {
-                let img = Image(nsImage: nsImage)
-                let pal = ArtworkColorExtractor.extractPalette(from: nsImage)
-                store(image: img, palette: pal, key: key)
-                return (img, pal, key)
+            if let hit = entries[key] {
+                return (hit.image, hit.palette, key)
             }
         }
         return nil
     }
 
     static func store(image: Image, palette: [Color], key: String) {
-        lastKey = key
-        lastImage = image
-        lastPalette = palette
+        if entries[key] == nil {
+            insertionOrder.append(key)
+            if insertionOrder.count > maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+        }
+        entries[key] = (image, palette)
     }
 }

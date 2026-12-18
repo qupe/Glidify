@@ -23,20 +23,8 @@ private enum DecodedArtworkCache {
         return c
     }()
 
-    static func image(for url: URL) -> Image? {
-        let key = url.absoluteString as NSString
-        if let hit = cache.object(forKey: key) {
-            return hit.image
-        }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        if let cached = URLCache.shared.cachedResponse(for: request),
-           let nsImage = NSImage(data: cached.data)
-        {
-            let img = Image(nsImage: nsImage)
-            cache.setObject(CachedArtworkEntry(img), forKey: key)
-            return img
-        }
-        return nil
+    static func cachedImage(for url: URL) -> Image? {
+        cache.object(forKey: url.absoluteString as NSString)?.image
     }
 
     static func store(_ image: Image, for url: URL) {
@@ -69,7 +57,7 @@ struct RetryingAsyncImage<Content: View>: View {
         if loadedURL == url, let loadedImage {
             return loadedImage
         }
-        return DecodedArtworkCache.image(for: url)
+        return DecodedArtworkCache.cachedImage(for: url)
     }
 
     var body: some View {
@@ -114,7 +102,7 @@ struct RetryingAsyncImage<Content: View>: View {
     }
 
     private func fetchAndDecode(for targetURL: URL) async {
-        if let cached = DecodedArtworkCache.image(for: targetURL) {
+        if let cached = DecodedArtworkCache.cachedImage(for: targetURL) {
             guard !Task.isCancelled, targetURL == url else { return }
             loadedURL = targetURL
             loadedImage = cached
@@ -122,6 +110,21 @@ struct RetryingAsyncImage<Content: View>: View {
             return
         }
         let request = URLRequest(url: targetURL, cachePolicy: .returnCacheDataElseLoad)
+        let urlCachedDecoded: Image? = await Task.detached(priority: .userInitiated) {
+            guard let cached = URLCache.shared.cachedResponse(for: request),
+                  let nsImage = NSImage(data: cached.data)
+            else { return nil }
+            return Image(nsImage: nsImage)
+        }.value
+        if Task.isCancelled || targetURL != url { return }
+        if let urlCachedDecoded {
+            DecodedArtworkCache.store(urlCachedDecoded, for: targetURL)
+            loadedURL = targetURL
+            loadedImage = urlCachedDecoded
+            failedError = nil
+            status = .loaded
+            return
+        }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             if Task.isCancelled || targetURL != url { return }

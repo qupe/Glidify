@@ -143,7 +143,7 @@ struct LoggedInView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .zIndex(0)
                 }
-                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: windowState.isSidebarVisible)
+                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isSidebarVisible)
                 .onChange(of: navigationCoordinator.selectedNavigationItem, initial: true) { old, new in
                     if new == .playlists || new == .albums || new == .artists, let new {
                         frozenLibrarySection = new
@@ -177,12 +177,10 @@ struct LoggedInView: View {
                     systemImage: "sidebar.left",
                     scale: s,
                 ) {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                        windowState.toggleSidebar()
-                    }
+                    windowState.toggleSidebar()
                 }
                 .offset(x: toggleX, y: toggleY)
-                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: toggleX)
+                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: toggleX)
                 .ignoresSafeArea(.container, edges: .top)
                 .zIndex(5)
             }
@@ -324,7 +322,7 @@ struct LoggedInView: View {
                 }
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.88), value: threeCol)
+        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: threeCol)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .bottom) {

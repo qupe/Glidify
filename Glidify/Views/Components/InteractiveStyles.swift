@@ -76,11 +76,12 @@ private struct TrackpadScrollConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         let coordinator = context.coordinator
+        guard coordinator.configuredScrollView == nil else { return }
         DispatchQueue.main.async {
+            guard coordinator.configuredScrollView == nil else { return }
             var current: NSView? = nsView
             while let view = current {
                 if let scrollView = view as? NSScrollView {
-                    guard coordinator.configuredScrollView !== scrollView else { return }
                     coordinator.configuredScrollView = scrollView
                     scrollView.verticalScrollElasticity = .none
                     scrollView.usesPredominantAxisScrolling = true

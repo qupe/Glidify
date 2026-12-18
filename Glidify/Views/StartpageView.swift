@@ -67,6 +67,31 @@ struct StartpageView: View {
         startpagePrefs.focusTabsEnabled ? focusTab : .all
     }
 
+    private nonisolated struct ColumnCounts: Equatable, Sendable {
+        let tracks: Int
+        let quickPicks: Int
+    }
+
+    private struct LayoutAnimationKey: Equatable {
+        let effectiveTab: FocusTab
+        let compactRecent: Bool
+        let combinedTop: Bool
+        let showMixes: Bool
+        let showMadeForYou: Bool
+        let showStations: Bool
+    }
+
+    private var layoutAnimationKey: LayoutAnimationKey {
+        LayoutAnimationKey(
+            effectiveTab: effectiveTab,
+            compactRecent: startpagePrefs.compactRecentlyPlayed,
+            combinedTop: startpagePrefs.combinedTopSection,
+            showMixes: startpagePrefs.showGenreMixes,
+            showMadeForYou: startpagePrefs.showMadeForYou,
+            showStations: startpagePrefs.showRecommendedStations,
+        )
+    }
+
     private var showOverviewSections: Bool {
         effectiveTab == .overview || effectiveTab == .all
     }
@@ -211,27 +236,20 @@ struct StartpageView: View {
             }
             .environment(\.startpageArtworkSaturation, startpagePrefs.artworkSaturation)
             .padding(.bottom, 24)
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: topTracksColumnCount)
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: quickPickColumnCount)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: effectiveTab)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: startpagePrefs.compactRecentlyPlayed)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: startpagePrefs.combinedTopSection)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: startpagePrefs.showGenreMixes)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: startpagePrefs.showMadeForYou)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: startpagePrefs.showRecommendedStations)
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: layoutAnimationKey)
             .trackpadScrollOptimized()
         }
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { size in
+        .onGeometryChange(for: ColumnCounts.self) { proxy in
             let spacing = 16 * currentScale
-            let available = max(1, size.width - 56 * currentScale)
+            let available = max(1, proxy.size.width - 56 * currentScale)
             let newTracksCols = max(1, Int((available + spacing) / (260 * currentScale + spacing)))
             let newQuickPickCols = available >= 960 * currentScale ? 4 : (available >= 560 * currentScale ? 3 : 2)
-            if newTracksCols != topTracksColumnCount || newQuickPickCols != quickPickColumnCount {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                    topTracksColumnCount = newTracksCols
-                    quickPickColumnCount = newQuickPickCols
+            return ColumnCounts(tracks: newTracksCols, quickPicks: newQuickPickCols)
+        } action: { counts in
+            if counts.tracks != topTracksColumnCount || counts.quickPicks != quickPickColumnCount {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    topTracksColumnCount = counts.tracks
+                    quickPickColumnCount = counts.quickPicks
                 }
             }
         }

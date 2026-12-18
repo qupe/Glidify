@@ -284,6 +284,9 @@ struct SyncedLyricsView: View {
                                 && subtitle == nil
                                 && !line.isInstrumental
                                 && translationStore.shouldShowDualSkeleton(for: line.rawText)
+                            let effectiveReveal = (!line.isInstrumental && (subtitle?.isEmpty == false || showDualSkeleton))
+                                ? revealState
+                                : .hidden
                             VitrineLyricLineRow(
                                 line: line,
                                 isActive: isLineActive,
@@ -296,7 +299,7 @@ struct SyncedLyricsView: View {
                                 subtitleLineHeight: subtitleLineHeight,
                                 dualSubtitleText: subtitle,
                                 showsDualSkeleton: showDualSkeleton,
-                                dualRevealState: revealState,
+                                dualRevealState: effectiveReveal,
                                 onTap: {
                                     if lyrics.isSynced {
                                         if index == activeIndex, !line.isInstrumental {
@@ -316,14 +319,20 @@ struct SyncedLyricsView: View {
                                     toggleInsight(for: line.rawText)
                                 },
                             )
-                            .onGeometryChange(for: CGFloat.self) { geo in
-                                guard isLineActive, viewportHeight > 2 else { return -1 }
-                                let frame = geo.frame(in: .named("lyricsViewport"))
-                                let denom = max(viewportHeight - frame.height, 1)
-                                return min(max(frame.minY / denom, 0.08), 0.85)
-                            } action: { ratio in
-                                if ratio > 0, dualAnimStart == nil {
-                                    activeRowAnchorRatio = ratio
+                            .equatable()
+                            .background {
+                                if isLineActive {
+                                    Color.clear
+                                        .onGeometryChange(for: CGFloat.self) { geo in
+                                            guard viewportHeight > 2 else { return -1 }
+                                            let frame = geo.frame(in: .named("lyricsViewport"))
+                                            let denom = max(viewportHeight - frame.height, 1)
+                                            return min(max(frame.minY / denom, 0.08), 0.85)
+                                        } action: { ratio in
+                                            if ratio > 0, dualAnimStart == nil {
+                                                activeRowAnchorRatio = ratio
+                                            }
+                                        }
                                 }
                             }
                             .id(line.id)
@@ -509,11 +518,11 @@ struct SyncedLyricsView: View {
                 }
             }
         }
-        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)") {
+        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(playbackViewModel.isPlaying ? 0 : Int(playbackViewModel.interpolatedPositionMs))") {
             syncActiveIndex(for: lyrics)
-            guard lyrics.isSynced, isRenderActive else { return }
+            guard lyrics.isSynced, isRenderActive, playbackViewModel.isPlaying else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(playbackViewModel.isPlaying ? 50 : 220))
+                try? await Task.sleep(for: .milliseconds(66))
                 guard !Task.isCancelled else { break }
                 syncActiveIndex(for: lyrics)
             }
@@ -552,7 +561,21 @@ struct SyncedLyricsView: View {
 
 // MARK: - Vitrine Line Row
 
-private struct VitrineLyricLineRow: View {
+private struct VitrineLyricLineRow: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.line.id == rhs.line.id
+            && lhs.isActive == rhs.isActive
+            && lhs.distance == rhs.distance
+            && lhs.isSynced == rhs.isSynced
+            && lhs.isManualScrolling == rhs.isManualScrolling
+            && lhs.compact == rhs.compact
+            && lhs.fontScale == rhs.fontScale
+            && lhs.maxSubtitleWidth == rhs.maxSubtitleWidth
+            && lhs.subtitleLineHeight == rhs.subtitleLineHeight
+            && lhs.dualSubtitleText == rhs.dualSubtitleText
+            && lhs.showsDualSkeleton == rhs.showsDualSkeleton
+            && lhs.dualRevealState == rhs.dualRevealState
+    }
     let line: TimedLyricLine
     let isActive: Bool
     let distance: Int
@@ -1629,6 +1652,7 @@ private struct DualSubtitleFadeContainer: View {
                         isRtl: isRtl,
                         opacity: opacity,
                     )
+                    .equatable()
                     .transition(.opacity)
                 }
             }
@@ -1641,7 +1665,7 @@ private struct DualSubtitleFadeContainer: View {
     }
 }
 
-private struct DualSubtitleSkeleton: View {
+private struct DualSubtitleSkeleton: View, Equatable {
     let sourceText: String
     let maxWidth: CGFloat
     let fontSize: CGFloat

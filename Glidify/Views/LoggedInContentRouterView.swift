@@ -84,10 +84,10 @@ struct LoggedInContentRouterView: View {
                     }
                 }
                 .id(routeIdentity)
-                .transition(.opacity.combined(with: .scale(scale: 0.992)))
+                .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeInOut(duration: 0.28), value: routeIdentity)
+            .animation(.easeOut(duration: 0.18), value: routeIdentity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: playbackViewModel.currentTrack?.images) {
