@@ -60,8 +60,10 @@ struct LibraryListView<Entity: LibraryEntity>: View {
 
     @State private var filter = ""
     @State private var columnWidth: CGFloat = {
+        let s = UIScaleState.shared.scale
         let saved = UserDefaults.standard.double(forKey: "libraryColumnWidth")
-        return saved > 0 ? CGFloat(saved) * UIScaleState.shared.scale : 260
+        let base = (saved >= 84 && saved <= 480) ? CGFloat(saved) : 260
+        return min(420 * s, max(84 * s, base * s))
     }()
     @State private var isScrolling = false
 
@@ -93,6 +95,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                     isCompact: isCompactThumbnails,
                     circularArtwork: style.placeholderGlyph == "person.fill",
                 )
+                .transition(.opacity)
             } else if let failure = pagination.failure, !hasContent {
                 VStack(spacing: 16) {
                     Image(systemName: "exclamationmark.triangle")
@@ -220,6 +223,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                     items: rowItems,
                                     rowsRevision: computeRowsRevision(rowItems),
                                     selectedId: selectedId,
+                                    initialWidth: columnWidth,
                                     isCompact: isCompactThumbnails,
                                     isCircular: style.placeholderGlyph == "person.fill",
                                     placeholderGlyph: style.placeholderGlyph,
@@ -265,10 +269,13 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                     }
                     .background(CompactScrollbarConfigurator(isCompact: isCompactThumbnails))
                 }
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.16), value: hasContent)
+        .animation(.easeOut(duration: 0.16), value: pagination.isLoading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-            if abs(newWidth - columnWidth) > 1 {
+            if newWidth > 10, abs(newWidth - columnWidth) > 1 {
                 columnWidth = newWidth
             }
         }

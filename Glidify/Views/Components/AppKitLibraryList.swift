@@ -47,6 +47,7 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
     let items: [LibraryListRowItem]
     let rowsRevision: Int
     let selectedId: String?
+    let initialWidth: CGFloat
     let isCompact: Bool
     let isCircular: Bool
     let placeholderGlyph: String
@@ -78,10 +79,20 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         tableView.focusRingType = .none
         tableView.rowHeight = AppKitLibraryListMetrics.rowStride(isCompact: isCompact, scale: uiScale)
 
+        let initW = max(60, initialWidth)
+        let initH = AppKitLibraryListMetrics.totalHeight(count: items.count, isCompact: isCompact, scale: uiScale)
+
         let col = NSTableColumn(identifier: Coordinator.columnId)
         col.resizingMask = .autoresizingMask
         col.isEditable = false
+        col.width = initW
         tableView.addTableColumn(col)
+
+        // Size before reloadData so Frame 0 cells never lay out at width=0 (which snapped artContainer from -5 to +6).
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tableView.frame = NSRect(x: 0, y: 0, width: initW, height: max(1, initH))
+        CATransaction.commit()
 
         let coordinator = context.coordinator
         coordinator.tableView = tableView
@@ -119,6 +130,8 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
 
         if rowsChanged || modeChanged {
             let newHeight = AppKitLibraryListMetrics.rowStride(isCompact: isCompact, scale: uiScale)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             if abs(tableView.rowHeight - newHeight) > 0.5 {
                 tableView.rowHeight = newHeight
             }
@@ -126,6 +139,7 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
                 coordinator.clearHover()
             }
             tableView.reloadData()
+            CATransaction.commit()
             coordinator.scheduleNearBottomCheck()
         } else if themeChanged {
             coordinator.reconfigureVisibleRows()
@@ -621,11 +635,22 @@ final class LibraryListRowCellView: NSTableCellView {
             }
         }
 
-        needsLayout = true
+        if bounds.width > 10, bounds.height > 10 {
+            layout()
+            needsLayout = false
+        } else {
+            needsLayout = true
+        }
     }
 
     override func layout() {
         super.layout()
+        guard bounds.width > 10, bounds.height > 10 else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         let outerX: CGFloat = isCompact ? 6 : 8
         let gapY: CGFloat = AppKitLibraryListMetrics.rowSpacing(isCompact: isCompact)
         let pillW = max(40, bounds.width - outerX * 2)
@@ -637,18 +662,12 @@ final class LibraryListRowCellView: NSTableCellView {
             let savedTransform = pillView.layer?.transform ?? CATransform3DIdentity
             let hasTransform = !CATransform3DIsIdentity(savedTransform)
             if hasTransform {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
                 pillView.layer?.transform = CATransform3DIdentity
-                CATransaction.commit()
             }
             pillView.frame = targetPillFrame
             lastPillFrame = targetPillFrame
             if hasTransform {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
                 pillView.layer?.transform = savedTransform
-                CATransaction.commit()
             }
         }
 
@@ -657,10 +676,7 @@ final class LibraryListRowCellView: NSTableCellView {
             let savedArtTransform = artContainer.layer?.transform ?? CATransform3DIdentity
             let hasArtTransform = !CATransform3DIsIdentity(savedArtTransform)
             if hasArtTransform {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
                 artContainer.layer?.transform = CATransform3DIdentity
-                CATransaction.commit()
             }
             artContainer.frame = NSRect(
                 x: (pillW - artSide) * 0.5,
@@ -673,10 +689,7 @@ final class LibraryListRowCellView: NSTableCellView {
             artView.frame = artContainer.bounds.insetBy(dx: artInset, dy: artInset)
             selectionRingView.frame = artContainer.bounds
             if hasArtTransform {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
                 artContainer.layer?.transform = savedArtTransform
-                CATransaction.commit()
             }
         } else {
             let padX: CGFloat = 10
@@ -701,7 +714,9 @@ final class LibraryListRowCellView: NSTableCellView {
 
     private func setArtworkImage(_ image: NSImage, backingScale: CGFloat, animated: Bool) {
         guard let layer = artView.layer else { return }
-        if animated {
+        if !animated {
+            layer.removeAnimation(forKey: "artFade")
+        } else {
             let fade = CATransition()
             fade.type = .fade
             fade.duration = 0.16
