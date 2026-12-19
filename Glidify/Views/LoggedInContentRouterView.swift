@@ -17,9 +17,21 @@ struct LoggedInContentRouterView: View {
     let onLogout: () -> Void
     /// The toolbar field's text, which filters Favorites while it shows.
     var favoritesFilter = ""
+    var animateTransitions = true
+
+    private enum ContentSlot: Equatable {
+        case startpage
+        case favorites
+        case other(String)
+    }
 
     @State private var startpagePalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedStartpageArtworkKey: String?
+    @State private var hasMountedStartpage = false
+    @State private var hasMountedFavorites = false
+    @State private var displayedSlot: ContentSlot?
+    @State private var contentOpacity: Double = 1.0
+    @State private var transitionToken: UInt64 = 0
 
     private var resolvedStartpagePalette: [Color]? {
         guard let track = playbackViewModel.currentTrack else { return nil }
@@ -61,37 +73,103 @@ struct LoggedInContentRouterView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            DetailHeaderBackdrop(palette: activeBackdropPalette ?? ArtworkColorExtractor.defaultPalette)
+            DetailHeaderBackdrop(palette: activeBackdropPalette ?? ArtworkColorExtractor.defaultPalette, animatePaletteChange: animateTransitions)
                 .opacity(activeBackdropPalette == nil ? 0 : 1)
-                .animation(.easeInOut(duration: 0.30), value: activeBackdropPalette != nil)
+                .animation(animateTransitions ? .easeInOut(duration: 0.30) : nil, value: activeBackdropPalette != nil)
                 .frame(height: 315)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .ignoresSafeArea(.all, edges: .top)
                 .allowsHitTesting(false)
 
+            // Two-phase sequential fade without .scaleEffect so Startpage's Liquid Glass QuickPickTiles
+            // never re-rasterize under a live transform and text layers never overlap.
+            let activeRoute = routeIdentity
+            let isSearching = store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil
+            let isTargetStartpage = !isSearching && navigationCoordinator.selectedNavigationItem == .startpage
+            let isTargetFavorites = !isSearching && navigationCoordinator.selectedNavigationItem == .favorites
+            let targetSlot: ContentSlot = isTargetStartpage ? .startpage : (isTargetFavorites ? .favorites : .other(activeRoute))
+            let shownSlot = displayedSlot ?? targetSlot
+            let isStartpageShown = shownSlot == .startpage
+            let isFavoritesShown = shownSlot == .favorites
+            let showOther: Bool = {
+                if case .other = shownSlot { return true }
+                return false
+            }()
+
             ZStack {
-                Group {
-                    if store.searchIsLoading {
-                        SearchResultsSkeleton()
-                    } else if let query = navigationCoordinator.displayedSearchQuery,
-                              let searchResults = store.searchResults(for: query)
-                    {
-                        SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
-                    } else if let query = navigationCoordinator.displayedSearchQuery,
-                              let failure = store.searchFailure(for: query)
-                    {
-                        InlineLoadError(failure: failure) { await searchService.search(query: query) }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        contentView
+                if hasMountedStartpage {
+                    StartpageView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isStartpageShown ? 1 : 0)
+                        .allowsHitTesting(isStartpageShown)
+                        .accessibilityHidden(!isStartpageShown)
+                }
+
+                if hasMountedFavorites {
+                    FavoritesListView(filter: favoritesFilter)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isFavoritesShown ? 1 : 0)
+                        .allowsHitTesting(isFavoritesShown)
+                        .accessibilityHidden(!isFavoritesShown)
+                }
+
+                if showOther {
+                    Group {
+                        if store.searchIsLoading {
+                            SearchResultsSkeleton()
+                        } else if let query = navigationCoordinator.displayedSearchQuery,
+                                  let searchResults = store.searchResults(for: query)
+                        {
+                            SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
+                        } else if let query = navigationCoordinator.displayedSearchQuery,
+                                  let failure = store.searchFailure(for: query)
+                        {
+                            InlineLoadError(failure: failure) { await searchService.search(query: query) }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            otherContentView
+                        }
+                    }
+                    .id(activeRoute)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .opacity(contentOpacity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: targetSlot, initial: true) { _, next in
+                guard navigationCoordinator.selectedNavigationItem != .albums,
+                      navigationCoordinator.selectedNavigationItem != .artists,
+                      navigationCoordinator.selectedNavigationItem != .playlists
+                else { return }
+                if next == .startpage, !hasMountedStartpage { hasMountedStartpage = true }
+                if next == .favorites, !hasMountedFavorites { hasMountedFavorites = true }
+                transitionToken &+= 1
+                let token = transitionToken
+                guard animateTransitions, let current = displayedSlot, current != next else {
+                    var tx = Transaction()
+                    tx.animation = nil
+                    withTransaction(tx) {
+                        displayedSlot = next
+                        contentOpacity = 1.0
+                    }
+                    return
+                }
+                withAnimation(.easeOut(duration: 0.08)) {
+                    contentOpacity = 0.0
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard transitionToken == token else { return }
+                    var tx = Transaction()
+                    tx.animation = nil
+                    withTransaction(tx) {
+                        displayedSlot = next
+                    }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        contentOpacity = 1.0
                     }
                 }
-                .id(routeIdentity)
-                .transition(.opacity)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .animation(.easeInOut(duration: 0.22), value: routeIdentity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: playbackViewModel.currentTrack?.images) {
@@ -110,23 +188,8 @@ struct LoggedInContentRouterView: View {
     }
 
     @ViewBuilder
-    private var contentView: some View {
+    private var otherContentView: some View {
         switch navigationCoordinator.selectedNavigationItem {
-        case .startpage:
-            StartpageView()
-
-        case .favorites:
-            FavoritesListView(filter: favoritesFilter)
-
-        case .playlists:
-            PlaylistsListView()
-
-        case .albums:
-            AlbumsListView()
-
-        case .artists:
-            ArtistsListView()
-
         case .queue:
             QueueListView()
 
@@ -144,9 +207,8 @@ struct LoggedInContentRouterView: View {
             // The search page before a search; a query's results are drawn above.
             SearchHomeView()
 
-        case .none:
-            Text("empty.select_item")
-                .foregroundStyle(.secondary)
+        case .startpage, .favorites, .playlists, .albums, .artists, .none:
+            EmptyView()
         }
     }
 }

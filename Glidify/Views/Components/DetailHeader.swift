@@ -122,6 +122,7 @@ struct LibraryToggleButton: View {
 /// to transparent at the bottom edge so content below integrates seamlessly.
 struct DetailHeaderBackdrop: View {
     let palette: [Color]
+    var animatePaletteChange = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -187,7 +188,7 @@ struct DetailHeaderBackdrop: View {
                 endPoint: .bottom,
             ),
         )
-        .animation(.easeInOut(duration: 0.45), value: palette)
+        .animation(animatePaletteChange ? .easeInOut(duration: 0.45) : nil, value: palette)
     }
 }
 

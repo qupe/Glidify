@@ -63,6 +63,10 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         Coordinator(parent: self)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LibraryNSTableView, context _: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: nsView.bounds.size)
+    }
+
     func makeNSView(context: Context) -> LibraryNSTableView {
         let tableView = LibraryNSTableView()
         tableView.style = .plain
@@ -129,6 +133,7 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         let paginationChanged = old.canLoadMore != canLoadMore || old.isLoaded != isLoaded
 
         if rowsChanged || modeChanged {
+            let span = PerfProbe.beginSpan("AppKitLibraryList.reload", detail: "\(items.count) rows")
             let newHeight = AppKitLibraryListMetrics.rowStride(isCompact: isCompact, scale: uiScale)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -140,6 +145,7 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
             }
             tableView.reloadData()
             CATransaction.commit()
+            PerfProbe.endSpan(span, minMs: 2.0)
             coordinator.scheduleNearBottomCheck()
         } else if themeChanged {
             coordinator.reconfigureVisibleRows()
@@ -363,6 +369,9 @@ final class LibraryNSTableView: NSTableView {
     weak var coordinator: AppKitLibraryListRepresentable.Coordinator?
     var onScrollViewAttached: ((NSScrollView) -> Void)?
     private var trackingArea: NSTrackingArea?
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override var fittingSize: NSSize { bounds.size }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)

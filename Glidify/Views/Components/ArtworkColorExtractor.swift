@@ -254,6 +254,7 @@ final class DetailHeaderPaletteMemory {
 
     var activePalette: [Color] = ArtworkColorExtractor.defaultPalette
     private var cacheByURL: [String: [Color]] = [:]
+    private var sectionPalettes: [NavigationItem: [Color]] = [:]
 
     static var activePalette: [Color] {
         get { shared.activePalette }
@@ -264,28 +265,52 @@ final class DetailHeaderPaletteMemory {
         await shared.resolve(for: url)
     }
 
-    static func resolvePalette(for images: ImageSet?, scale: CGFloat = 2.0) async -> [Color] {
-        await shared.resolve(for: images, scale: scale)
+    static func resolvePalette(for images: ImageSet?, section: NavigationItem? = nil, scale: CGFloat = 2.0) async -> [Color] {
+        await shared.resolve(for: images, section: section, scale: scale)
     }
 
-    func resolve(for images: ImageSet?, scale: CGFloat = 2.0) async -> [Color] {
-        guard let images, !images.variants.isEmpty else {
-            return await resolve(for: nil)
-        }
-
-        // Check in-memory and URLCache across every size variant first so any previously
-        // loaded thumbnail/cover resolves synchronously without triggering a new download.
-        let orderedURLs = [
+    private static func orderedURLs(for images: ImageSet, scale: CGFloat) -> [URL] {
+        let ordered = [
             images.url(for: 132, scale: scale),
             images.mediumURL,
         ].compactMap(\.self) + images.variants.map(\.url)
 
         var seenKeys = Set<String>()
-        let uniqueURLs = orderedURLs.filter { seenKeys.insert($0.absoluteString).inserted }
+        return ordered.filter { seenKeys.insert($0.absoluteString).inserted }
+    }
+
+    /// Synchronous in-memory lookup tracked by @Observable so returning to a warm section
+    /// switches back to that entity's exact palette on frame 0.
+    func cachedPalette(for images: ImageSet?, scale: CGFloat = 2.0) -> [Color]? {
+        guard let images, !images.variants.isEmpty else { return nil }
+        for url in Self.orderedURLs(for: images, scale: scale) {
+            if let cached = cacheByURL[url.absoluteString] {
+                return cached
+            }
+        }
+        return nil
+    }
+
+    func sectionPalette(for section: NavigationItem?) -> [Color]? {
+        guard let section else { return nil }
+        return sectionPalettes[section]
+    }
+
+    func resolve(for images: ImageSet?, section: NavigationItem? = nil, scale: CGFloat = 2.0) async -> [Color] {
+        guard let images, !images.variants.isEmpty else {
+            return await resolve(for: nil, section: section)
+        }
+
+        // Check in-memory and URLCache across every size variant first so any previously
+        // loaded thumbnail/cover resolves synchronously without triggering a new download.
+        let uniqueURLs = Self.orderedURLs(for: images, scale: scale)
 
         for url in uniqueURLs {
             if let cached = cacheByURL[url.absoluteString] {
-                activePalette = cached
+                if !Task.isCancelled {
+                    if let section { sectionPalettes[section] = cached }
+                    activePalette = cached
+                }
                 return cached
             }
         }
@@ -303,7 +328,10 @@ final class DetailHeaderPaletteMemory {
         }.value
         if let urlCachedResult {
             cacheByURL[urlCachedResult.key] = urlCachedResult.palette
-            activePalette = urlCachedResult.palette
+            if !Task.isCancelled {
+                if let section { sectionPalettes[section] = urlCachedResult.palette }
+                activePalette = urlCachedResult.palette
+            }
             return urlCachedResult.palette
         }
 
@@ -316,27 +344,39 @@ final class DetailHeaderPaletteMemory {
                     ArtworkColorExtractor.extractPalette(from: data)
                 }.value
                 cacheByURL[url.absoluteString] = extracted
-                activePalette = extracted
+                if !Task.isCancelled {
+                    if let section { sectionPalettes[section] = extracted }
+                    activePalette = extracted
+                }
                 return extracted
             }
         }
 
-        return await resolve(for: nil)
+        return await resolve(for: nil, section: section)
     }
 
-    func resolve(for url: URL?) async -> [Color] {
+    func resolve(for url: URL?, section: NavigationItem? = nil) async -> [Color] {
         guard let url else {
-            activePalette = ArtworkColorExtractor.defaultPalette
+            if !Task.isCancelled {
+                if let section { sectionPalettes[section] = ArtworkColorExtractor.defaultPalette }
+                activePalette = ArtworkColorExtractor.defaultPalette
+            }
             return ArtworkColorExtractor.defaultPalette
         }
         let key = url.absoluteString
         if let cached = cacheByURL[key] {
-            activePalette = cached
+            if !Task.isCancelled {
+                if let section { sectionPalettes[section] = cached }
+                activePalette = cached
+            }
             return cached
         }
         let extracted = await ArtworkColorExtractor.loadPalette(from: url)
         cacheByURL[key] = extracted
-        activePalette = extracted
+        if !Task.isCancelled {
+            if let section { sectionPalettes[section] = extracted }
+            activePalette = extracted
+        }
         return extracted
     }
 }

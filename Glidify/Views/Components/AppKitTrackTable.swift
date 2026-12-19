@@ -190,6 +190,10 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         Coordinator(parent: self)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TrackNSTableView, context _: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: nsView.bounds.size)
+    }
+
     func makeNSView(context: Context) -> TrackNSTableView {
         let tableView = TrackNSTableView()
         tableView.style = .plain
@@ -224,8 +228,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             coordinator?.attachScrollObservers(to: sv)
         }
         tableView.registerForDraggedTypes([.string])
-        tableView.reloadData()
-
+        // Do not call reloadData() here: updateNSView runs immediately after makeNSView and triggers the single initial load.
         return tableView
     }
 
@@ -263,6 +266,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             || old.selectedAlbumId != selectedAlbumId
 
         if rowsChanged {
+            let span = PerfProbe.beginSpan("AppKitTrackTable.reload", detail: "\(rows.count) rows")
             if contextChanged {
                 coordinator.selectedRowId = nil
                 coordinator.clearHover()
@@ -273,6 +277,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             if contextChanged {
                 CATransaction.commit()
             }
+            PerfProbe.endSpan(span, minMs: 2.0)
         } else if themeChanged || favoritesChanged || navChanged {
             coordinator.reconfigureVisibleRows(reloadArtwork: false)
         } else if playbackChanged {
@@ -881,6 +886,9 @@ final class TrackNSTableView: NSTableView {
     var onScrollViewAttached: ((NSScrollView) -> Void)?
     private var trackingArea: NSTrackingArea?
 
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override var fittingSize: NSSize { bounds.size }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         if let col = tableColumns.first, newSize.width > 20, abs(col.width - newSize.width) > 0.5 {
@@ -950,6 +958,18 @@ final class TrackTableRowCellView: NSTableCellView {
         f.numberStyle = .decimal
         return f
     }()
+
+    private static let heartFilledImage = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: nil)
+    private static let heartOutlineImage = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)
+    private static var symbolConfigCache: [String: NSImage.SymbolConfiguration] = [:]
+
+    private static func cachedSymbolConfig(pointSize: CGFloat, weight: NSFont.Weight) -> NSImage.SymbolConfiguration {
+        let key = "\(Int((pointSize * 2).rounded()))-\(weight.rawValue)"
+        if let hit = symbolConfigCache[key] { return hit }
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        symbolConfigCache[key] = cfg
+        return cfg
+    }
 
     private let pillView = FlippedView()
     private let numberLabel = NSTextField(labelWithString: "")
@@ -1282,9 +1302,9 @@ final class TrackTableRowCellView: NSTableCellView {
         playButton.isEnabled = showPlay
 
         if showNumberCol {
-            playButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11 * s, weight: .semibold)
+            playButton.symbolConfiguration = Self.cachedSymbolConfig(pointSize: 11 * s, weight: .semibold)
             playButton.contentTintColor = accentColor
-            waveformView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12 * s, weight: .medium)
+            waveformView.symbolConfiguration = Self.cachedSymbolConfig(pointSize: 12 * s, weight: .medium)
             waveformView.contentTintColor = accentColor
             numberLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 13 * s, weight: .regular)
             numberLabel.textColor = secondaryColor
@@ -1419,15 +1439,17 @@ final class TrackTableRowCellView: NSTableCellView {
 
         // Exact match to main (bc549ee) RowActions: heart 1.18x spring(response: 0.22, dampingFraction: 0.7),
         // opacity 0.45 <-> 1.0 with .easeOut(0.14); ellipsis has no hover scale.
-        let heartSym = isFavorite ? "heart.fill" : "heart"
         let targetHeartScale: CGFloat = isHeartHot ? 1.18 : 1.0
-        heartButton.image = NSImage(systemSymbolName: heartSym, accessibilityDescription: nil)
-        heartButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12.5 * s, weight: .regular)
+        let desiredHeartImg = isFavorite ? Self.heartFilledImage : Self.heartOutlineImage
+        if heartButton.image !== desiredHeartImg {
+            heartButton.image = desiredHeartImg
+        }
+        heartButton.symbolConfiguration = Self.cachedSymbolConfig(pointSize: 12.5 * s, weight: .regular)
         heartButton.contentTintColor = isFavorite ? .systemRed : secondaryColor
         let targetHeartAlpha: CGFloat = (isHovered || isFavorite) ? 1.0 : 0.45
         let targetMoreAlpha: CGFloat = isHovered ? 1.0 : 0.45
 
-        moreButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13 * s, weight: .regular)
+        moreButton.symbolConfiguration = Self.cachedSymbolConfig(pointSize: 13 * s, weight: .regular)
         moreButton.contentTintColor = secondaryColor
 
         if hoverChanged || heartHoverChanged || favoriteChanged {

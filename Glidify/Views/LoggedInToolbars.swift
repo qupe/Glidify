@@ -9,6 +9,11 @@
 import AppKit
 import SwiftUI
 
+enum TopBarPaneScope {
+    case twoColumn
+    case threeColumn
+}
+
 struct DetailTopBar: View {
     static let baseHeight: CGFloat = 44
 
@@ -19,6 +24,11 @@ struct DetailTopBar: View {
     @Binding var searchText: String
     let leadingTrafficLightOffset: CGFloat
     let searchWidth: CGFloat
+    var showSearchPill = true
+    var showCompactSidebarNav = true
+    var paneScope: TopBarPaneScope?
+    var animateSectionChanges = true
+    var trailingSearchReservedWidth: CGFloat = 0
     let onSubmitSearch: () -> Void
 
     @Environment(AppStore.self) private var store
@@ -29,18 +39,24 @@ struct DetailTopBar: View {
     private let scaleState = UIScaleState.shared
 
     private var showsQueueScrollButton: Bool {
-        navigationCoordinator.selectedNavigationItem == .queue
+        guard paneScope != .threeColumn else { return false }
+        return navigationCoordinator.selectedNavigationItem == .queue
     }
 
     private var isAlbumsSection: Bool {
-        navigationCoordinator.selectedNavigationItem == .albums
+        guard paneScope != .twoColumn else { return false }
+        return navigationCoordinator.selectedNavigationItem == .albums
     }
 
     private var isFilteringFavorites: Bool {
-        navigationCoordinator.selectedNavigationItem == .favorites
+        guard paneScope != .threeColumn else { return false }
+        return navigationCoordinator.selectedNavigationItem == .favorites
     }
 
     private var titleInfo: (id: String, text: Text)? {
+        if paneScope == .twoColumn {
+            return nil
+        }
         if store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil {
             return nil
         }
@@ -78,23 +94,30 @@ struct DetailTopBar: View {
 
         HStack(spacing: 10 * s) {
             HStack(spacing: 8 * s) {
-                CollapsingToolbarSlot(isVisible: !windowState.isSidebarVisible, width: 34 * s, height: 34 * s) {
-                    Color.clear
-                        .frame(width: 34 * s, height: 34 * s)
-                }
+                if showCompactSidebarNav {
+                    CollapsingToolbarSlot(isVisible: !windowState.isSidebarVisible, width: 34 * s, height: 34 * s) {
+                        Color.clear
+                            .frame(width: 34 * s, height: 34 * s)
+                    }
 
-                if !windowState.isSidebarVisible {
-                    CompactSidebarTopBarNav(scale: s)
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .leading)
-                                    .combined(with: .scale(scale: 0.86, anchor: .leading))
-                                    .combined(with: .opacity),
-                                removal: .move(edge: .leading)
-                                    .combined(with: .scale(scale: 0.86, anchor: .leading))
-                                    .combined(with: .opacity),
-                            ),
-                        )
+                    if !windowState.isSidebarVisible {
+                        CompactSidebarTopBarNav(scale: s)
+                            .transition(
+                                .asymmetric(
+                                    insertion: .move(edge: .leading)
+                                        .combined(with: .scale(scale: 0.86, anchor: .leading))
+                                        .combined(with: .opacity),
+                                    removal: .move(edge: .leading)
+                                        .combined(with: .scale(scale: 0.86, anchor: .leading))
+                                        .combined(with: .opacity),
+                                ),
+                            )
+                    }
+                } else if !windowState.isSidebarVisible {
+                    // Reserve space for the floating toggle button + CompactSidebarTopBarNav hosts.
+                    Color.clear
+                        .frame(width: 34 * s + 8 * s + CompactSidebarTopBarNav.width(scale: s), height: 1)
+                        .allowsHitTesting(false)
                 }
 
                 CollapsingToolbarSlot(isVisible: showsQueueScrollButton, width: 34 * s, height: 34 * s) {
@@ -124,27 +147,33 @@ struct DetailTopBar: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: windowState.isSidebarVisible)
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsQueueScrollButton)
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isAlbumsSection)
-            .animation(.easeInOut(duration: 0.22), value: title?.id ?? "")
+            .animation(animateSectionChanges ? .spring(response: 0.36, dampingFraction: 0.86) : nil, value: showCompactSidebarNav ? windowState.isSidebarVisible : false)
+            .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: showsQueueScrollButton)
+            .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: isAlbumsSection)
+            .animation(animateSectionChanges ? .easeInOut(duration: 0.22) : nil, value: title?.id ?? "")
 
             Spacer(minLength: 10 * s)
 
-            DetailTopBarActionsPill(scale: s)
+            DetailTopBarActionsPill(scale: s, paneScope: paneScope, animateLayoutChanges: animateSectionChanges)
 
             // Stays mounted across inspector toggles so ⌘F focus and in-progress queries persist.
-            TopBarSearchPill(
-                text: $searchText,
-                prompt: isFilteringFavorites
-                    ? String(localized: "favorites.filter_prompt")
-                    : String(localized: "search.prompt"),
-                scale: s,
-                onSubmit: onSubmitSearch,
-            )
-            .frame(width: searchWidth)
-            .padding(.leading, windowState.isInspectorPresented ? 8 * s : 0)
-            .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isInspectorPresented)
+            if showSearchPill {
+                TopBarSearchPill(
+                    text: $searchText,
+                    prompt: isFilteringFavorites
+                        ? String(localized: "favorites.filter_prompt")
+                        : String(localized: "search.prompt"),
+                    scale: s,
+                    onSubmit: onSubmitSearch,
+                )
+                .frame(width: searchWidth)
+                .padding(.leading, windowState.isInspectorPresented ? 8 * s : 0)
+                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isInspectorPresented)
+            } else if trailingSearchReservedWidth > 0 {
+                Color.clear
+                    .frame(width: trailingSearchReservedWidth, height: 1)
+                    .allowsHitTesting(false)
+            }
         }
         .padding(.leading, leadingTrafficLightOffset + 14 * s)
         .padding(.trailing, 12 * s)
@@ -160,7 +189,11 @@ struct DetailTopBar: View {
 
 // MARK: - Compact Sidebar Items in Top Bar
 
-private struct CompactSidebarTopBarNav: View {
+struct CompactSidebarTopBarNav: View {
+    static func width(scale: CGFloat) -> CGFloat {
+        162 * scale
+    }
+
     let scale: CGFloat
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
@@ -321,6 +354,8 @@ private enum TopBarEntityContext {
 
 private struct DetailTopBarActionsPill: View {
     let scale: CGFloat
+    var paneScope: TopBarPaneScope?
+    var animateLayoutChanges = true
     @Environment(AppStore.self) private var store
     @Environment(PlaylistService.self) private var playlistService
     @Environment(ArtistService.self) private var artistService
@@ -335,13 +370,23 @@ private struct DetailTopBarActionsPill: View {
     // Retained across exit animations so ShareLink and Menu never lose identity mid-transition.
     @State private var cachedShareURL = URL(string: "https://open.spotify.com")!
     @State private var cachedContext: TopBarEntityContext?
+    @State private var cachedShowCreatePlaylist = false
+
+    private var isThreeColItem: Bool {
+        let item = navigationCoordinator.selectedNavigationItem
+        return item == .albums || item == .artists || item == .playlists
+    }
 
     private var showCreatePlaylist: Bool {
-        navigationCoordinator.selectedNavigationItem == .playlists
+        if paneScope == .twoColumn { return false }
+        if paneScope == .threeColumn && !isThreeColItem { return cachedShowCreatePlaylist }
+        return navigationCoordinator.selectedNavigationItem == .playlists
     }
 
     private var resolvedContext: TopBarEntityContext? {
-        switch navigationCoordinator.selectedNavigationItem {
+        if paneScope == .twoColumn { return nil }
+        if paneScope == .threeColumn && !isThreeColItem { return cachedContext }
+        return switch navigationCoordinator.selectedNavigationItem {
         case .albums:
             navigationCoordinator.selectedAlbumId
                 .flatMap { store.albums[$0] }
@@ -470,16 +515,24 @@ private struct DetailTopBarActionsPill: View {
         .padding(.horizontal, 6 * scale)
         .frame(height: 34 * scale)
         .glassEffect(.regular, in: .capsule)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: layoutState)
+        .animation(animateLayoutChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: layoutState)
         .onAppear {
             if let url = resolvedShareURL { cachedShareURL = url }
             if let ctx = resolvedContext { cachedContext = ctx }
+            if paneScope != .twoColumn && isThreeColItem {
+                cachedShowCreatePlaylist = navigationCoordinator.selectedNavigationItem == .playlists
+            }
         }
         .onChange(of: resolvedShareURL) { _, newURL in
             if let newURL { cachedShareURL = newURL }
         }
         .onChange(of: activeURI) { _, _ in
             if let ctx = resolvedContext { cachedContext = ctx }
+        }
+        .onChange(of: navigationCoordinator.selectedNavigationItem) { _, item in
+            if paneScope != .twoColumn && (item == .albums || item == .artists || item == .playlists) {
+                cachedShowCreatePlaylist = item == .playlists
+            }
         }
         .newPlaylistPrompt(isPresented: $showNewPlaylist, trackId: nil, onAdded: {}) { created in
             navigationCoordinator.selectPlaylist(created.id)
@@ -702,7 +755,7 @@ private struct NavigationHistoryToolbarControl: View {
 /// Smooth Liquid Glass search capsule backed by `GlidifyToolbarSearchTextField` so ⌘F
 /// (`focusToolbarSearchField`) and click-outside resignation (`endSearchEditing`) work natively
 /// without AppKit `NSSearchFieldCell` icon/placeholder overlap or focus-snap glitches.
-private struct TopBarSearchPill: View {
+struct TopBarSearchPill: View {
     @Binding var text: String
     let prompt: String
     let scale: CGFloat

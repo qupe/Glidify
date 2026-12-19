@@ -61,7 +61,7 @@ struct ArtistDetailView: View {
             let images = artist?.images
             let key = images?.variants.first?.url.absoluteString ?? ""
             guard !key.isEmpty, loadedPaletteKey != key else { return }
-            let extracted = await DetailHeaderPaletteMemory.resolvePalette(for: images, scale: displayScale)
+            let extracted = await DetailHeaderPaletteMemory.resolvePalette(for: images, section: .artists, scale: displayScale)
             guard !Task.isCancelled else { return }
             headerPalette = extracted
             loadedPaletteKey = key
