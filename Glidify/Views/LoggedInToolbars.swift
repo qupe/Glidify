@@ -29,6 +29,8 @@ struct DetailTopBar: View {
     var paneScope: TopBarPaneScope?
     var animateSectionChanges = true
     var trailingSearchReservedWidth: CGFloat = 0
+    var sidebarVisibleOverride: Bool?
+    var inspectorPresentedOverride: Bool?
     let onSubmitSearch: () -> Void
 
     @Environment(AppStore.self) private var store
@@ -37,6 +39,14 @@ struct DetailTopBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private let scaleState = UIScaleState.shared
+
+    private var effectiveSidebarVisible: Bool {
+        sidebarVisibleOverride ?? windowState.isSidebarVisible
+    }
+
+    private var effectiveInspectorPresented: Bool {
+        inspectorPresentedOverride ?? windowState.isInspectorPresented
+    }
 
     private var showsQueueScrollButton: Bool {
         guard paneScope != .threeColumn else { return false }
@@ -91,16 +101,17 @@ struct DetailTopBar: View {
         let s = scaleState.scale
         let barHeight = Self.height(scale: s)
         let title = titleInfo
+        let isSidebarVisible = effectiveSidebarVisible
 
         HStack(spacing: 10 * s) {
             HStack(spacing: 8 * s) {
                 if showCompactSidebarNav {
-                    CollapsingToolbarSlot(isVisible: !windowState.isSidebarVisible, width: 34 * s, height: 34 * s) {
+                    CollapsingToolbarSlot(isVisible: !isSidebarVisible, width: 34 * s, height: 34 * s) {
                         Color.clear
                             .frame(width: 34 * s, height: 34 * s)
                     }
 
-                    if !windowState.isSidebarVisible {
+                    if !isSidebarVisible {
                         CompactSidebarTopBarNav(scale: s)
                             .transition(
                                 .asymmetric(
@@ -113,7 +124,7 @@ struct DetailTopBar: View {
                                 ),
                             )
                     }
-                } else if !windowState.isSidebarVisible {
+                } else if !isSidebarVisible {
                     // Reserve space for the floating toggle button + CompactSidebarTopBarNav hosts.
                     Color.clear
                         .frame(width: 34 * s + 8 * s + CompactSidebarTopBarNav.width(scale: s), height: 1)
@@ -147,7 +158,7 @@ struct DetailTopBar: View {
                         .transition(.opacity)
                 }
             }
-            .animation(animateSectionChanges ? .spring(response: 0.36, dampingFraction: 0.86) : nil, value: showCompactSidebarNav ? windowState.isSidebarVisible : false)
+            .animation(animateSectionChanges ? .spring(response: 0.36, dampingFraction: 0.86) : nil, value: showCompactSidebarNav ? isSidebarVisible : false)
             .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: showsQueueScrollButton)
             .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: isAlbumsSection)
             .animation(animateSectionChanges ? .easeInOut(duration: 0.22) : nil, value: title?.id ?? "")
@@ -158,6 +169,7 @@ struct DetailTopBar: View {
 
             // Stays mounted across inspector toggles so ⌘F focus and in-progress queries persist.
             if showSearchPill {
+                let isInspectorOpen = effectiveInspectorPresented
                 TopBarSearchPill(
                     text: $searchText,
                     prompt: isFilteringFavorites
@@ -167,11 +179,11 @@ struct DetailTopBar: View {
                     onSubmit: onSubmitSearch,
                 )
                 .frame(width: searchWidth)
-                .padding(.leading, windowState.isInspectorPresented ? 8 * s : 0)
-                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: windowState.isInspectorPresented)
-            } else if trailingSearchReservedWidth > 0 {
+                .padding(.leading, isInspectorOpen ? 8 * s : 0)
+                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: isInspectorOpen)
+            } else {
                 Color.clear
-                    .frame(width: trailingSearchReservedWidth, height: 1)
+                    .frame(width: max(0, trailingSearchReservedWidth), height: 1)
                     .allowsHitTesting(false)
             }
         }

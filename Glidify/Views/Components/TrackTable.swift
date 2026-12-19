@@ -263,7 +263,7 @@ struct TrackTable<Header: View>: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in
-            if width > 0, abs(width - viewportWidth) >= 24 {
+            if width > 0, abs(width - viewportWidth) >= 48 {
                 viewportWidth = width
             }
         }

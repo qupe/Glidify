@@ -27,7 +27,7 @@ struct SyncedLyricsView: View {
     private let renderLifecycle = AppRenderLifecycle.shared
 
     private var isRenderActive: Bool {
-        renderLifecycle.isWindowVisible && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
+        renderLifecycle.isWindowVisible && !renderLifecycle.isPanelReflowing && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
     }
 
     @State private var isManualScrolling = false
@@ -586,7 +586,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     @Environment(WindowState.self) private var windowState
 
     private var isRenderActive: Bool {
-        AppRenderLifecycle.shared.isWindowVisible && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
+        AppRenderLifecycle.shared.isWindowVisible && !AppRenderLifecycle.shared.isPanelReflowing && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
     }
 
     @State private var isHovering = false

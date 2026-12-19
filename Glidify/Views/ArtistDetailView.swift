@@ -14,7 +14,10 @@ struct ArtistDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(ArtistService.self) private var artistService
     @Environment(TrackService.self) private var trackService
+    @Environment(PlaylistService.self) private var playlistService
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.libraryLeadingInset) private var libraryLeadingInset
 
     @State private var isLoadingAlbums = false
@@ -23,6 +26,7 @@ struct ArtistDetailView: View {
     @State private var pickedGroup: DiscographyGroup?
     @State private var showAllPopular = false
     @State private var showUnfollowConfirmation = false
+    @State private var newPlaylistTrackId: String?
     @State private var headerPalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedPaletteKey: String?
 
@@ -39,22 +43,27 @@ struct ArtistDetailView: View {
         ZStack {
             if let artist {
                 artistContent(artist)
+                    .transition(.opacity)
             } else if let failure {
                 ScrollView {
                     InlineLoadError(failure: failure) { await loadArtist() }
                         .padding(.leading, libraryLeadingInset)
                 }
                 .scrollEdgeEffectStyle(.hard, for: .top)
+                .transition(.opacity)
             } else {
                 ScrollView {
                     DetailPageSkeleton(circularArtwork: true, showTrackRows: false, headerBottomExtraPadding: 10)
                         .padding(.leading, libraryLeadingInset)
                 }
                 .scrollEdgeEffectStyle(.hard, for: .top)
+                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: artist != nil)
+        .animation(.easeOut(duration: 0.16), value: artist != nil)
         .task(id: artistId) {
+            showAllPopular = false
+            pickedGroup = nil
             await loadArtist()
         }
         .task(id: artist?.images) {
@@ -77,6 +86,14 @@ struct ArtistDetailView: View {
         .onToolbarAction(.showArtistUnfollowConfirmation, addressedTo: artistId) {
             showUnfollowConfirmation = true
         }
+        .newPlaylistPrompt(
+            isPresented: Binding(
+                get: { newPlaylistTrackId != nil },
+                set: { if !$0 { newPlaylistTrackId = nil } },
+            ),
+            trackId: newPlaylistTrackId,
+            onAdded: {},
+        )
     }
 
     private func artistContent(_ artist: Artist) -> some View {
@@ -147,7 +164,6 @@ struct ArtistDetailView: View {
                 }
             }
             .padding(.leading, libraryLeadingInset)
-            .animation(.spring(response: 0.36, dampingFraction: 0.88), value: isLoadingAlbums)
             .trackpadScrollOptimized()
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
@@ -155,8 +171,30 @@ struct ArtistDetailView: View {
 
     @ViewBuilder
     private func popularSection(_ topTracks: [Track]) -> some View {
+        let s = UIScaleState.shared.scale
         let visibleCount = showAllPopular ? topTracks.count : min(5, topTracks.count)
-        let shown = Array(topTracks.prefix(visibleCount))
+        let rows = topTracks.enumerated().map { index, track in
+            TrackTableRow(id: track.id, number: index + 1, track: track)
+        }
+        let rowsRevision: Int = {
+            var hasher = Hasher()
+            hasher.combine(artistId)
+            hasher.combine(rows.count)
+            hasher.combine(store.artistAlbumIds[artistId]?.count ?? 0)
+            for row in rows {
+                let resolvedAlbum = !row.album.isEmpty
+                    ? row.album
+                    : (row.track.albumId.flatMap { store.albums[$0]?.name } ?? "")
+                hasher.combine(row.id)
+                hasher.combine(row.track.playCount)
+                hasher.combine(row.track.isPlayable)
+                hasher.combine(resolvedAlbum)
+            }
+            return hasher.finalize()
+        }()
+        let rowStride: CGFloat = (48 * s).rounded() + 2
+        let fullTableHeight: CGFloat = CGFloat(rows.count) * rowStride
+        let visibleTableHeight: CGFloat = CGFloat(visibleCount) * rowStride
 
         SectionHeader(title: Text("artist.popular")) {
             if topTracks.count > 5 {
@@ -166,28 +204,59 @@ struct ArtistDetailView: View {
                     baseColor: .secondary,
                     hoverColor: .primary,
                 ) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
                         showAllPopular.toggle()
                     }
                 }
             }
         }
 
-        LazyVStack(spacing: 2) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, track in
-                ArtistPopularTrackRow(
-                    number: index + 1,
-                    track: track,
-                    onPlay: {
-                        Task { await playbackViewModel.play(uri: track.uri) }
+        // Keep all rows mounted at full height inside a top-aligned clipped frame so Show More /
+        // Show Less glides open/closed smoothly without overflowing over the artist header.
+        Color.clear
+            .frame(height: max(0, visibleTableHeight))
+            .overlay(alignment: .top) {
+                AppKitTrackTableRepresentable(
+                    rows: rows,
+                    rowsRevision: rowsRevision,
+                    columns: [.number, .plays],
+                    currentSection: .artists,
+                    selectionId: artistId,
+                    sortable: false,
+                    sortColumn: .number,
+                    sortAscending: true,
+                    isInListOrder: true,
+                    currentRowId: nil,
+                    playingUri: playbackViewModel.currentTrackUri,
+                    isPlaybackActive: playbackViewModel.isPlaying,
+                    favoriteTrackIds: store.favoriteTrackIds,
+                    uiScale: s,
+                    accentOption: AccentColorState.shared.option,
+                    colorScheme: colorScheme,
+                    selectedArtistId: navigationCoordinator.selectedArtistId,
+                    selectedAlbumId: navigationCoordinator.selectedAlbumId,
+                    scrollTriggerId: nil,
+                    canReorder: false,
+                    subtitleShowsAlbum: true,
+                    maxVisibleRows: visibleCount,
+                    store: store,
+                    trackService: trackService,
+                    playlistService: playlistService,
+                    playbackViewModel: playbackViewModel,
+                    navigationCoordinator: navigationCoordinator,
+                    onPlayRow: { row in
+                        Task { await playbackViewModel.play(uri: row.track.uri) }
                     },
+                    onReorder: nil,
+                    onNewPlaylist: { trackId in newPlaylistTrackId = trackId },
                 )
+                .frame(height: max(0, fullTableHeight))
             }
-        }
-        .padding(.horizontal, 16)
-        .task(id: shown.map(\.id)) {
-            await trackService.ensureFavoriteStatuses(trackIds: shown.map(\.id))
-        }
+            .clipped()
+            .padding(.vertical, 4)
+            .task(id: topTracks.map(\.id)) {
+                await trackService.ensureFavoriteStatuses(trackIds: topTracks.map(\.id))
+            }
     }
 
     /// The chosen group's releases, or a line saying there are none.
@@ -263,179 +332,6 @@ struct ArtistDetailView: View {
                 failure = LoadFailure(message: String(localized: "error.unfollow_artist \(error.localizedDescription)"))
             }
         }
-    }
-}
-
-private struct ArtistPopularTrackRow: View {
-    let number: Int
-    let track: Track
-    let onPlay: () -> Void
-
-    @Environment(AppStore.self) private var store
-    @Environment(TrackService.self) private var trackService
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
-    @Environment(NavigationCoordinator.self) private var navigationCoordinator
-    @Environment(\.colorScheme) private var colorScheme
-
-    @State private var isHovering = false
-    @State private var isHoveringHeart = false
-    @State private var showNewPlaylistDialog = false
-
-    private var isPlaying: Bool {
-        track.uri == playbackViewModel.currentTrackUri
-    }
-
-    private var accentColor: Color {
-        AccentColorState.shared.option.resolvedColor(for: colorScheme)
-    }
-
-    private static let artworkShape = AnyShape(.rect(cornerRadius: 5))
-
-    var body: some View {
-        let s = UIScaleState.shared.scale
-        let isFavorite = store.isFavorite(track.id)
-
-        HStack(spacing: 12 * s) {
-            Group {
-                if isHovering && track.isPlayable {
-                    Button(action: onPlay) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11 * s, weight: .semibold))
-                            .foregroundStyle(.tint)
-                            .frame(width: 24 * s, height: 24 * s)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                } else if isPlaying {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(.tint)
-                        .symbolEffect(.variableColor.iterative, isActive: playbackViewModel.isPlaying)
-                } else {
-                    Text(number, format: .number)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-            .frame(width: 26 * s, alignment: .trailing)
-
-            ZStack {
-                Color.clear
-                    .contentShape(.rect)
-                    .onTapGesture(count: 2) {
-                        if track.isPlayable {
-                            onPlay()
-                        } else if let msg = track.unplayableMessage {
-                            playbackViewModel.errorMessage = msg
-                        }
-                    }
-
-                HStack(spacing: 12 * s) {
-                    Artwork(images: track.images, size: (38 * s).rounded(), shape: Self.artworkShape, symbol: "music.note", symbolFont: .caption)
-                        .scaleEffect(isHovering ? 1.06 : 1.0)
-                        .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHovering)
-                        .allowsHitTesting(false)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.name)
-                            .fontWeight(isPlaying ? .medium : .regular)
-                            .foregroundStyle(isPlaying ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                            .lineLimit(1)
-                            .allowsHitTesting(false)
-
-                        if let albumId = track.albumId, let albumName = track.albumName {
-                            ClickableMetadataText(text: albumName, font: .subheadline) {
-                                navigationCoordinator.navigateToAlbumSection(albumId: albumId)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if let playCount = track.playCount {
-                        Text(playCount, format: .number)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .frame(width: 124 * s, alignment: .trailing)
-                            .allowsHitTesting(false)
-
-                        Spacer(minLength: 16 * s)
-                            .frame(maxWidth: .infinity)
-                    }
-
-                    Text(track.durationFormatted)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 48 * s, alignment: .trailing)
-                        .allowsHitTesting(false)
-                }
-            }
-
-            HStack(spacing: 8 * s) {
-                Button {
-                    Task {
-                        do {
-                            try await trackService.toggleFavorite(trackId: track.id)
-                        } catch {
-                            playbackViewModel.errorMessage = String(localized: "error.update_favorite \(error.localizedDescription)")
-                        }
-                    }
-                } label: {
-                    Image(systemName: isFavorite ? "heart.fill" : "heart")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isFavorite ? Color.red : Color.secondary)
-                        .frame(width: 24, height: 24)
-                        .scaleEffect(isHoveringHeart ? 1.18 : 1.0)
-                        .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHoveringHeart)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .onHover { isHoveringHeart = $0 }
-                .opacity(isFavorite || isHovering ? 1 : 0.45)
-
-                Menu {
-                    TrackContextMenu(
-                        track: track,
-                        currentSection: .artists,
-                        selectionId: track.artistId,
-                        itemUid: nil,
-                        showNewPlaylistDialog: $showNewPlaylistDialog,
-                    )
-                } label: {
-                    Label("action.more", systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(.rect)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .opacity(isHovering ? 1 : 0.45)
-            }
-            .frame(width: 56, alignment: .trailing)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isPlaying ? accentColor.opacity(isHovering ? 0.14 : 0.08) : (isHovering ? Color.primary.opacity(0.065) : .clear)),
-        )
-        .scaleEffect(isHovering ? 1.011 : 1.0)
-        .offset(x: isHovering ? 3 : 0)
-        .contentShape(.rect(cornerRadius: 8))
-        .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHovering)
-        .contextMenu {
-            TrackContextMenu(
-                track: track,
-                currentSection: .artists,
-                selectionId: track.artistId,
-                itemUid: nil,
-                showNewPlaylistDialog: $showNewPlaylistDialog,
-            )
-        }
-        .newPlaylistPrompt(isPresented: $showNewPlaylistDialog, trackId: track.id, onAdded: {})
     }
 }
 

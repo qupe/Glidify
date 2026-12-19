@@ -82,6 +82,7 @@ struct LoggedInDetailRouterView: View {
                     let isOutgoing = !isActive && outgoingSection == .albums
                     AlbumDetailView(albumId: albumId)
                         .id("album:\(albumId)")
+                        .frozenWhenInactive(isActive || isOutgoing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
                         .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
@@ -100,6 +101,7 @@ struct LoggedInDetailRouterView: View {
                     let isOutgoing = !isActive && outgoingSection == .artists
                     ArtistDetailView(artistId: artistId)
                         .id("artist:\(artistId)")
+                        .frozenWhenInactive(isActive || isOutgoing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
                         .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
@@ -118,6 +120,7 @@ struct LoggedInDetailRouterView: View {
                     let isOutgoing = !isActive && outgoingSection == .playlists
                     PlaylistDetailView(playlistId: playlistId)
                         .id("playlist:\(playlistId)")
+                        .frozenWhenInactive(isActive || isOutgoing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
                         .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))

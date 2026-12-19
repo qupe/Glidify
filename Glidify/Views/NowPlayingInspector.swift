@@ -228,7 +228,7 @@ private struct InspectorLyricsCard: View {
     @State private var loadedURL: String?
 
     var body: some View {
-        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.isInspectorPresented && !windowState.isFullScreenPlayer
+        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.isInspectorPresented && !windowState.isFullScreenPlayer && !AppRenderLifecycle.shared.isPanelReflowing
         SyncedLyricsView(track: track, compact: true)
             .padding(.vertical, 6)
             .background {

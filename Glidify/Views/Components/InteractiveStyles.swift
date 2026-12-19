@@ -265,6 +265,38 @@ struct LayoutFirewall: Layout {
     }
 }
 
+/// Keeps warm hidden tabs mounted while preventing live window/panel resizes from re-laying out
+/// their subtrees (`TrackTable`, `QuickPickTile` Liquid Glass, `CardRow`) until they become visible.
+struct FrozenWhenInactiveLayout: Layout {
+    let isActive: Bool
+
+    struct Cache {
+        var lastActiveSize: CGSize?
+    }
+
+    func makeCache(subviews _: Subviews) -> Cache {
+        Cache()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout Cache) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let targetSize: CGSize
+        if isActive || cache.lastActiveSize == nil {
+            targetSize = bounds.size
+            cache.lastActiveSize = bounds.size
+        } else {
+            targetSize = cache.lastActiveSize ?? bounds.size
+        }
+        let childProposal = ProposedViewSize(targetSize)
+        for subview in subviews {
+            subview.place(at: bounds.origin, anchor: .topLeading, proposal: childProposal)
+        }
+    }
+}
+
 extension View {
     func trackpadScrollOptimized() -> some View {
         background(TrackpadScrollConfigurator())
@@ -272,6 +304,10 @@ extension View {
 
     func layoutFirewall() -> some View {
         LayoutFirewall { self }
+    }
+
+    func frozenWhenInactive(_ active: Bool) -> some View {
+        FrozenWhenInactiveLayout(isActive: active) { self }
     }
 
     /// Smooth single-tree GPU opacity reveal on page/route switches without keeping

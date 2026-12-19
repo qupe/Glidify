@@ -177,6 +177,8 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
     let selectedAlbumId: String?
     let scrollTriggerId: UUID?
     let canReorder: Bool
+    var subtitleShowsAlbum = false
+    var maxVisibleRows: Int?
     let store: AppStore
     let trackService: TrackService
     let playlistService: PlaylistService
@@ -209,6 +211,8 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         tableView.usesAutomaticRowHeights = false
         tableView.focusRingType = .none
         tableView.draggingDestinationFeedbackStyle = .gap
+        tableView.wantsLayer = true
+        tableView.layer?.masksToBounds = true
 
         let col = NSTableColumn(identifier: Coordinator.columnId)
         col.resizingMask = .autoresizingMask
@@ -252,6 +256,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             || old.sortColumn != sortColumn
             || old.sortAscending != sortAscending
             || old.sortable != sortable
+            || old.subtitleShowsAlbum != subtitleShowsAlbum
             || old.uiScale != uiScale
 
         let themeChanged = old.accentOption != accentOption
@@ -459,6 +464,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 
         private func dataRow(at tableRow: Int) -> TrackTableRow? {
             guard tableRow >= 0, tableRow < parent.rows.count else { return nil }
+            if let maxRows = parent.maxVisibleRows, tableRow >= maxRows { return nil }
             return parent.rows[tableRow]
         }
 
@@ -467,8 +473,18 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             let isSelected = (selectedRowId == row.id)
             let isHovered = (!isLiveScrolling && hoveredRow == tableRow)
             let isFavorite = parent.favoriteTrackIds.contains(row.track.id)
-            let canLinkArtist = row.track.artistId != nil && parent.selectedArtistId != row.track.artistId
-            let canLinkAlbum = row.track.albumId != nil && !row.album.isEmpty && parent.selectedAlbumId != row.track.albumId
+            let resolvedAlbumName: String = if !row.album.isEmpty {
+                row.album
+            } else if let albumId = row.track.albumId, let album = parent.store.albums[albumId] {
+                album.name
+            } else {
+                ""
+            }
+            let subtitleText = parent.subtitleShowsAlbum ? resolvedAlbumName : row.track.artistName
+            let canLinkSubtitle = parent.subtitleShowsAlbum
+                ? (row.track.albumId != nil && !resolvedAlbumName.isEmpty && parent.selectedAlbumId != row.track.albumId)
+                : (row.track.artistId != nil && parent.selectedArtistId != row.track.artistId)
+            let canLinkAlbum = row.track.albumId != nil && !resolvedAlbumName.isEmpty && parent.selectedAlbumId != row.track.albumId
 
             cell.configure(
                 row: row,
@@ -483,14 +499,21 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                 isFavorite: isFavorite,
                 isDark: isDark,
                 accentColor: accentNSColor,
-                canLinkArtist: canLinkArtist,
+                subtitleText: subtitleText,
+                canLinkArtist: canLinkSubtitle,
                 canLinkAlbum: canLinkAlbum,
                 onPlay: { [weak self] in self?.parent.onPlayRow(row) },
                 onToggleFavorite: { [weak self] in self?.toggleFavorite(trackId: row.track.id) },
                 onOpenMenu: { [weak self] anchor in self?.presentMenu(for: row, relativeTo: anchor) },
                 onOpenArtist: { [weak self] in
-                    guard let artistId = row.track.artistId else { return }
-                    self?.parent.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+                    guard let self else { return }
+                    if self.parent.subtitleShowsAlbum {
+                        guard let albumId = row.track.albumId else { return }
+                        self.parent.navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+                    } else {
+                        guard let artistId = row.track.artistId else { return }
+                        self.parent.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+                    }
                 },
                 onOpenAlbum: { [weak self] in
                     guard let albumId = row.track.albumId else { return }
@@ -1003,6 +1026,16 @@ final class TrackTableRowCellView: NSTableCellView {
     private var lastFavoriteState = false
     private var lastHeartHovered = false
     private var lastPillFrame: NSRect = .zero
+    private var cachedDurationH: CGFloat = 15
+    private var cachedPlaysH: CGFloat = 15
+    private var cachedAddedH: CGFloat = 15
+    private var cachedAlbumSize: NSSize = .zero
+    private var cachedNumH: CGFloat = 15
+    private var cachedTagSize: NSSize = .zero
+    private var cachedTitleH: CGFloat = 16
+    private var cachedArtistH: CGFloat = 14
+    private var cachedArtistFitW: CGFloat = 0
+    private var cachedHasSubtitle = false
     private var currentArtworkKey: String?
     private var artworkTask: Task<Void, Never>?
     private var waveformAnimating = false
@@ -1189,6 +1222,7 @@ final class TrackTableRowCellView: NSTableCellView {
         isFavorite: Bool,
         isDark: Bool,
         accentColor: NSColor,
+        subtitleText: String,
         canLinkArtist: Bool,
         canLinkAlbum: Bool,
         onPlay: @escaping () -> Void,
@@ -1389,7 +1423,7 @@ final class TrackTableRowCellView: NSTableCellView {
         let underlineArtist = isHovered && canLinkArtist && hoverZone == .artistLink
         applyLinkText(
             label: artistLabel,
-            text: row.track.artistName,
+            text: subtitleText,
             font: artistFont,
             color: underlineArtist ? .labelColor : secondaryColor,
             underlined: underlineArtist,
@@ -1503,6 +1537,18 @@ final class TrackTableRowCellView: NSTableCellView {
             }
         }
 
+        // Cache label measurements once per configure so live window/panel resizes run zero CoreText fittingSize calls.
+        cachedDurationH = durationLabel.fittingSize.height
+        if showPlays { cachedPlaysH = playsLabel.fittingSize.height }
+        if showAdded { cachedAddedH = addedLabel.fittingSize.height }
+        if showAlbum { cachedAlbumSize = albumLabel.fittingSize }
+        if showNumberCol { cachedNumH = numberLabel.fittingSize.height }
+        if hasTag { cachedTagSize = tagLabel.fittingSize }
+        cachedTitleH = max(14, ceil(titleLabel.font?.boundingRectForFont.height ?? 16))
+        cachedHasSubtitle = !subtitleText.isEmpty
+        cachedArtistH = cachedHasSubtitle ? max(13, ceil(artistLabel.font?.boundingRectForFont.height ?? 14)) : 0
+        cachedArtistFitW = cachedHasSubtitle ? artistLabel.fittingSize.width : 0
+
         needsLayout = true
     }
 
@@ -1555,24 +1601,24 @@ final class TrackTableRowCellView: NSTableCellView {
 
         var rightX = pillW - padX - actionsW - gap
 
-        let durH = durationLabel.fittingSize.height
+        let durH = cachedDurationH
         durationLabel.frame = NSRect(x: rightX - durationW, y: (pillH - durH) / 2, width: durationW, height: durH)
         rightX -= durationW + gap
 
         if columns.contains(.plays) {
-            let h = playsLabel.fittingSize.height
+            let h = cachedPlaysH
             playsLabel.frame = NSRect(x: rightX - playsW, y: (pillH - h) / 2, width: playsW, height: h)
             rightX -= playsW + gap
         }
 
         if columns.contains(.added) {
-            let h = addedLabel.fittingSize.height
+            let h = cachedAddedH
             addedLabel.frame = NSRect(x: rightX - addedW, y: (pillH - h) / 2, width: addedW, height: h)
             rightX -= addedW + gap
         }
 
         if columns.contains(.album) {
-            let fit = albumLabel.fittingSize
+            let fit = cachedAlbumSize
             let h = fit.height
             let frame = NSRect(x: rightX - albumW, y: (pillH - h) / 2, width: albumW, height: h)
             albumLabel.frame = frame
@@ -1586,7 +1632,7 @@ final class TrackTableRowCellView: NSTableCellView {
         // Leading columns
         var leftX = padX
         if columns.contains(.number) {
-            let numH = numberLabel.fittingSize.height
+            let numH = cachedNumH
             numberLabel.frame = NSRect(x: leftX, y: (pillH - numH) / 2, width: numW, height: numH)
             playButton.frame = NSRect(x: leftX + numW - 22, y: (pillH - 22) / 2, width: 22, height: 22)
             waveformView.frame = NSRect(x: leftX + numW - 18, y: (pillH - 18) / 2, width: 18, height: 18)
@@ -1598,15 +1644,15 @@ final class TrackTableRowCellView: NSTableCellView {
         leftX += artSide + 10 * s
 
         let titleMaxW = max(24, rightX - leftX)
-        let titleH = max(14, ceil(titleLabel.font?.boundingRectForFont.height ?? 16))
-        let artistH = max(13, ceil(artistLabel.font?.boundingRectForFont.height ?? 14))
-        let textGap: CGFloat = 1
+        let titleH = cachedTitleH
+        let artistH = cachedArtistH
+        let textGap: CGFloat = cachedHasSubtitle ? 1 : 0
         let textBlockH = titleH + textGap + artistH
         let textY = (pillH - textBlockH) / 2
 
         var tagW: CGFloat = 0
         if hasTag {
-            let fitTag = tagLabel.fittingSize
+            let fitTag = cachedTagSize
             tagW = max(14, ceil(fitTag.width + 8))
             let tagH = max(13, ceil(fitTag.height + 2))
             tagLabel.frame = NSRect(
@@ -1621,7 +1667,7 @@ final class TrackTableRowCellView: NSTableCellView {
         let availTextW = max(20, titleMaxW - tagW)
         titleLabel.frame = NSRect(x: leftX, y: textY, width: availTextW, height: titleH)
 
-        let artistFitW = artistLabel.fittingSize.width
+        let artistFitW = cachedArtistFitW
         let artistFrame = NSRect(x: leftX, y: textY + titleH + textGap, width: availTextW, height: artistH)
         artistLabel.frame = artistFrame
         artistLinkRect = NSRect(

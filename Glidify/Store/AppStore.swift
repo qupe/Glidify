@@ -165,8 +165,16 @@ final class AppStore {
         defer { PerfProbe.endSpan(span) }
         var updated = tracks
         for var track in newTracks {
-            if track.playCount == nil, let existingPlayCount = updated[track.id]?.playCount {
-                track.playCount = existingPlayCount
+            if let existing = updated[track.id] {
+                if track.playCount == nil, let existingPlayCount = existing.playCount {
+                    track.playCount = existingPlayCount
+                }
+                if (track.albumName == nil || track.albumName?.isEmpty == true),
+                   let existingAlbumName = existing.albumName,
+                   !existingAlbumName.isEmpty
+                {
+                    track.albumName = existingAlbumName
+                }
             }
             updated[track.id] = track
         }

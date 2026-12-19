@@ -114,6 +114,7 @@ struct LoggedInContentRouterView: View {
             ZStack {
                 if hasMountedStartpage {
                     StartpageView()
+                        .frozenWhenInactive(isStartpageShown || isStartpageOutgoing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isStartpageShown ? incomingOpacity : (isStartpageOutgoing ? outgoingOpacity : 0))
                         .zIndex(isStartpageShown ? 2 : (isStartpageOutgoing ? 1 : 0))
@@ -123,6 +124,7 @@ struct LoggedInContentRouterView: View {
 
                 if hasMountedFavorites {
                     FavoritesListView(filter: favoritesFilter)
+                        .frozenWhenInactive(isFavoritesShown || isFavoritesOutgoing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isFavoritesShown ? incomingOpacity : (isFavoritesOutgoing ? outgoingOpacity : 0))
                         .zIndex(isFavoritesShown ? 2 : (isFavoritesOutgoing ? 1 : 0))

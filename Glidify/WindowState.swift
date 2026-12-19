@@ -172,6 +172,7 @@ final class AppRenderLifecycle {
 
     var isWindowVisible = true
     var isAppActive = true
+    var isPanelReflowing = false
 
     private weak var observedWindow: NSWindow?
     private var tokens: [NSObjectProtocol] = []

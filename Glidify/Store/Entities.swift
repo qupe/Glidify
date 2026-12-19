@@ -75,7 +75,7 @@ struct Track: Identifiable, Hashable, Encodable {
 
     // Denormalized for display (avoids extra lookups for common display patterns)
     let artistName: String
-    let albumName: String?
+    var albumName: String?
     let images: ImageSet
 
     /// Whether Spotify will play this track for the account. `.playable` unless the answer it

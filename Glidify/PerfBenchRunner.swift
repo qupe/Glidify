@@ -361,6 +361,38 @@ final class PerfBenchRunner: NSObject {
                 try? await Task.sleep(for: .milliseconds(600))
             }
         }
+        await measurePhase("panel_start_resize_drag") {
+            coordinator.selectNavigationItem(.startpage)
+            try? await Task.sleep(for: .milliseconds(450))
+            if let win = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+                let orig = win.frame
+                let deltas = Array(stride(from: CGFloat(0), through: -420, by: -35))
+                    + Array(stride(from: CGFloat(-385), through: 0, by: 35))
+                for dw in deltas {
+                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(860, orig.width + dw), height: orig.height)
+                    win.setFrame(target, display: true, animate: false)
+                    try? await Task.sleep(for: .milliseconds(18))
+                }
+                win.setFrame(orig, display: true, animate: false)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        await measurePhase("panel_albums_resize_drag") {
+            coordinator.selectNavigationItem(.albums)
+            try? await Task.sleep(for: .milliseconds(450))
+            if let win = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+                let orig = win.frame
+                let deltas = Array(stride(from: CGFloat(0), through: -350, by: -35))
+                    + Array(stride(from: CGFloat(-315), through: 0, by: 35))
+                for dw in deltas {
+                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(860, orig.width + dw), height: orig.height)
+                    win.setFrame(target, display: true, animate: false)
+                    try? await Task.sleep(for: .milliseconds(18))
+                }
+                win.setFrame(orig, display: true, animate: false)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
     }
 
     private func runAllFeaturesSuite(
@@ -549,15 +581,37 @@ final class PerfBenchRunner: NSObject {
             try? await Task.sleep(for: .milliseconds(700))
         }
 
-        // 12. Window live resize
+        // 12. Window live resize (realistic continuous drag sweeps across column thresholds)
         await measurePhase("all_window_resize") {
             if let win = benchMainWindow ?? NSApp.mainWindow ?? NSApp.windows.first {
                 let orig = win.frame
-                for step in [(-180, -80), (-300, -140), (-120, -40), (0, 0)] {
-                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(920, orig.width + CGFloat(step.0)), height: max(640, orig.height + CGFloat(step.1)))
+                coordinator.selectNavigationItem(.startpage)
+                try? await Task.sleep(for: .milliseconds(450))
+                let deltas = Array(stride(from: CGFloat(0), through: -420, by: -35))
+                    + Array(stride(from: CGFloat(-385), through: 0, by: 35))
+                for dw in deltas {
+                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(860, orig.width + dw), height: max(640, orig.height + dw * 0.2))
                     win.setFrame(target, display: true, animate: false)
-                    try? await Task.sleep(for: .milliseconds(350))
+                    try? await Task.sleep(for: .milliseconds(18))
                 }
+                win.setFrame(orig, display: true, animate: false)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        await measurePhase("all_albums_resize") {
+            if let win = benchMainWindow ?? NSApp.mainWindow ?? NSApp.windows.first {
+                let orig = win.frame
+                coordinator.selectNavigationItem(.albums)
+                try? await Task.sleep(for: .milliseconds(450))
+                let deltas = Array(stride(from: CGFloat(0), through: -350, by: -35))
+                    + Array(stride(from: CGFloat(-315), through: 0, by: 35))
+                for dw in deltas {
+                    let target = NSRect(x: orig.minX, y: orig.minY, width: max(860, orig.width + dw), height: orig.height)
+                    win.setFrame(target, display: true, animate: false)
+                    try? await Task.sleep(for: .milliseconds(18))
+                }
+                win.setFrame(orig, display: true, animate: false)
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
 

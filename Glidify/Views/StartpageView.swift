@@ -53,6 +53,7 @@ struct StartpageView: View {
     @State private var topContentFailed = false
     @State private var topTracksColumnCount: Int = 2
     @State private var quickPickColumnCount: Int = 3
+    @State private var hasResolvedColumns = false
     @State private var cachedShelves = CachedShelves()
 
     /// How many albums the row shows; "Show All" opens the rest.
@@ -248,7 +249,16 @@ struct StartpageView: View {
             let newQuickPickCols = available >= 960 * currentScale ? 4 : (available >= 560 * currentScale ? 3 : 2)
             return ColumnCounts(tracks: newTracksCols, quickPicks: newQuickPickCols)
         } action: { counts in
-            if counts.tracks != topTracksColumnCount || counts.quickPicks != quickPickColumnCount {
+            if !hasResolvedColumns {
+                hasResolvedColumns = true
+                topTracksColumnCount = counts.tracks
+                quickPickColumnCount = counts.quickPicks
+                return
+            }
+            guard counts.tracks != topTracksColumnCount || counts.quickPicks != quickPickColumnCount else {
+                return
+            }
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
                 topTracksColumnCount = counts.tracks
                 quickPickColumnCount = counts.quickPicks
             }
@@ -425,6 +435,7 @@ struct StartpageView: View {
             LazyVGrid(columns: columns, spacing: 10 * s) {
                 ForEach(visible) { item in
                     quickPickTile(for: item, scale: s)
+                        .transition(.opacity)
                 }
             }
         }
