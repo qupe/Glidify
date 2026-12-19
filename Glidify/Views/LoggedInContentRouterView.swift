@@ -18,6 +18,7 @@ struct LoggedInContentRouterView: View {
     /// The toolbar field's text, which filters Favorites while it shows.
     var favoritesFilter = ""
     var animateTransitions = true
+    var rendersBackdrop = true
 
     private enum ContentSlot: Equatable {
         case startpage
@@ -43,17 +44,14 @@ struct LoggedInContentRouterView: View {
         return loadedStartpageArtworkKey != nil ? startpagePalette : ArtworkColorExtractor.defaultPalette
     }
 
-    private var activeBackdropPalette: [Color]? {
-        guard !store.searchIsLoading, navigationCoordinator.displayedSearchQuery == nil else {
-            return nil
-        }
-        switch navigationCoordinator.selectedNavigationItem {
+    private func backdropPalette(for slot: ContentSlot) -> [Color]? {
+        switch slot {
         case .favorites:
-            return FavoritesListView.pinkBackdropPalette
+            FavoritesListView.pinkBackdropPalette
         case .startpage:
-            return resolvedStartpagePalette
-        default:
-            return nil
+            resolvedStartpagePalette
+        case .other:
+            nil
         }
     }
 
@@ -74,23 +72,31 @@ struct LoggedInContentRouterView: View {
     }
 
     var body: some View {
+        let activeRoute = routeIdentity
+        let navItem = navigationCoordinator.selectedNavigationItem
+        let isThreeColTarget = navItem == .albums || navItem == .artists || navItem == .playlists
+        let isSearching = store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil
+        let isTargetStartpage = !isSearching && navItem == .startpage
+        let isTargetFavorites = !isSearching && navItem == .favorites
+        let targetSlot: ContentSlot = isTargetStartpage ? .startpage : (isTargetFavorites ? .favorites : .other(activeRoute))
+        let shownSlot = displayedSlot ?? targetSlot
+        // When leaving 2-col for Albums/Playlists/Artists, freeze the backdrop on shownSlot so
+        // Favorites' / Startpage's gradient stays alive while fading out instead of cutting on frame 0.
+        let activeBackdropPalette = backdropPalette(for: isThreeColTarget ? shownSlot : targetSlot)
+
         ZStack(alignment: .top) {
-            DetailHeaderBackdrop(palette: activeBackdropPalette ?? ArtworkColorExtractor.defaultPalette, animatePaletteChange: animateTransitions)
-                .opacity(activeBackdropPalette == nil ? 0 : 1)
-                .animation(animateTransitions ? .easeInOut(duration: 0.30) : nil, value: activeBackdropPalette != nil)
-                .frame(height: 315)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea(.all, edges: .top)
-                .allowsHitTesting(false)
+            if rendersBackdrop {
+                DetailHeaderBackdrop(palette: activeBackdropPalette ?? ArtworkColorExtractor.defaultPalette, animatePaletteChange: animateTransitions)
+                    .opacity(activeBackdropPalette == nil ? 0 : 1)
+                    .animation(animateTransitions ? .easeInOut(duration: 0.30) : nil, value: activeBackdropPalette != nil)
+                    .frame(height: 315)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .ignoresSafeArea(.all, edges: .top)
+                    .allowsHitTesting(false)
+            }
 
             // Staggered overlapping dissolve without .scaleEffect: no blink to black, no 100%-on-100%
             // text clash, and Startpage's Liquid Glass QuickPickTiles never re-rasterize under scale.
-            let activeRoute = routeIdentity
-            let isSearching = store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil
-            let isTargetStartpage = !isSearching && navigationCoordinator.selectedNavigationItem == .startpage
-            let isTargetFavorites = !isSearching && navigationCoordinator.selectedNavigationItem == .favorites
-            let targetSlot: ContentSlot = isTargetStartpage ? .startpage : (isTargetFavorites ? .favorites : .other(activeRoute))
-            let shownSlot = displayedSlot ?? targetSlot
             let isStartpageShown = shownSlot == .startpage
             let isStartpageOutgoing = !isStartpageShown && outgoingSlot == .startpage
             let isFavoritesShown = shownSlot == .favorites
@@ -198,7 +204,8 @@ struct LoggedInContentRouterView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: playbackViewModel.currentTrack?.images) {
+        .task(id: rendersBackdrop ? playbackViewModel.currentTrack?.images : nil) {
+            guard rendersBackdrop else { return }
             let images = playbackViewModel.currentTrack?.images
             let key = images?.variants.first?.url.absoluteString ?? ""
             guard !key.isEmpty else {

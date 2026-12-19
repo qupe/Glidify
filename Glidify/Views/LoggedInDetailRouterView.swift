@@ -9,6 +9,7 @@ import SwiftUI
 
 struct LoggedInDetailRouterView: View {
     var animateTransitions = true
+    var rendersBackdrop = true
 
     @Environment(AppStore.self) private var store
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
@@ -64,7 +65,7 @@ struct LoggedInDetailRouterView: View {
             ?? ArtworkColorExtractor.defaultPalette
 
         ZStack(alignment: .top) {
-            if hasEntity(for: targetSection) {
+            if rendersBackdrop && hasEntity(for: targetSection) {
                 DetailHeaderBackdrop(palette: resolvedPalette, animatePaletteChange: animateTransitions)
                     .frame(height: 315)
                     .padding(.leading, libraryLeadingInset)

@@ -23,9 +23,9 @@ enum AppKitPanelMetrics {
     static let libraryMinWidth: CGFloat = 84
     static let libraryMaxWidth: CGFloat = 420
     static let dividerWidth: CGFloat = 7
-    static let paneFadeOutDuration: CFTimeInterval = 0.14
-    static let paneFadeInDuration: CFTimeInterval = 0.22
-    static let paneFadeInDelay: CFTimeInterval = 0.04
+    static let paneFadeOutDuration: CFTimeInterval = 0.09
+    static let paneFadeInDuration: CFTimeInterval = 0.18
+    static let paneFadeInDelay: CFTimeInterval = 0.09
     static let compactNavFadeDuration: CFTimeInterval = 0.20
     static let crossfadeCurve = CAMediaTimingFunction(name: .easeOut)
     static let fadeInCurve = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -258,6 +258,9 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 ws?.toggleSidebar()
             }
 
+            shell.backdropHost.rootView = inject(
+                AppKitUnifiedBackdropView(),
+            )
             shell.twoColHost.rootView = inject(
                 AppKitTwoColPaneView(
                     state: state,
@@ -393,6 +396,7 @@ private struct AppKitTwoColPaneView: View {
                     onLogout: onLogout,
                     favoritesFilter: state.favoritesFilter,
                     animateTransitions: state.animateTwoColSwitch,
+                    rendersBackdrop: false,
                 )
                     .layoutFirewall()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -415,7 +419,6 @@ private struct AppKitTwoColPaneView: View {
                 onSubmitSearch: onSubmitSearch,
             )
         }
-        .background(Color(NSColor.windowBackgroundColor), ignoresSafeAreaEdges: .all)
         .ignoresSafeArea(.container, edges: .top)
     }
 }
@@ -433,7 +436,7 @@ private struct AppKitThreeColPaneView: View {
 
         Group {
             if state.hasMountedThreeCol {
-                LoggedInDetailRouterView(animateTransitions: state.animateThreeColSwitch)
+                LoggedInDetailRouterView(animateTransitions: state.animateThreeColSwitch, rendersBackdrop: false)
                     .layoutFirewall()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -455,8 +458,80 @@ private struct AppKitThreeColPaneView: View {
                 onSubmitSearch: onSubmitSearch,
             )
         }
-        .background(Color(NSColor.windowBackgroundColor), ignoresSafeAreaEdges: .all)
         .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
+/// Single persistent ambient gradient host using the original single-layer DetailHeaderBackdrop
+/// underneath both panes so 2-col <-> 3-col transitions morph colors continuously with zero blink.
+private struct AppKitUnifiedBackdropView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(NavigationCoordinator.self) private var navigationCoordinator
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(\.displayScale) private var displayScale
+
+    private let paletteMemory = DetailHeaderPaletteMemory.shared
+
+    @State private var startpagePalette: [Color] = DetailHeaderPaletteMemory.activePalette
+    @State private var loadedStartpageArtworkKey: String?
+
+    private var resolvedStartpagePalette: [Color]? {
+        guard let track = playbackViewModel.currentTrack else { return nil }
+        if let visual = CurrentTrackVisualCache.cachedVisual(for: track.images, scale: displayScale) {
+            return visual.palette
+        }
+        return loadedStartpageArtworkKey != nil ? startpagePalette : ArtworkColorExtractor.defaultPalette
+    }
+
+    private var activePalette: [Color]? {
+        guard !store.searchIsLoading, navigationCoordinator.displayedSearchQuery == nil else {
+            return nil
+        }
+        switch navigationCoordinator.selectedNavigationItem {
+        case .favorites:
+            return FavoritesListView.pinkBackdropPalette
+        case .startpage:
+            return resolvedStartpagePalette
+        case .albums:
+            guard let id = navigationCoordinator.selectedAlbumId else { return nil }
+            return paletteMemory.cachedPalette(for: store.albums[id]?.images, scale: displayScale)
+                ?? paletteMemory.sectionPalette(for: .albums)
+                ?? ArtworkColorExtractor.defaultPalette
+        case .artists:
+            guard let id = navigationCoordinator.selectedArtistId else { return nil }
+            return paletteMemory.cachedPalette(for: store.artists[id]?.images, scale: displayScale)
+                ?? paletteMemory.sectionPalette(for: .artists)
+                ?? ArtworkColorExtractor.defaultPalette
+        case .playlists:
+            guard let id = navigationCoordinator.selectedPlaylistId else { return nil }
+            return paletteMemory.cachedPalette(for: store.playlists[id]?.images, scale: displayScale)
+                ?? paletteMemory.sectionPalette(for: .playlists)
+                ?? ArtworkColorExtractor.defaultPalette
+        default:
+            return nil
+        }
+    }
+
+    var body: some View {
+        let palette = activePalette
+        DetailHeaderBackdrop(palette: palette ?? ArtworkColorExtractor.defaultPalette, animatePaletteChange: true)
+            .opacity(palette == nil ? 0 : 1)
+            .animation(.easeInOut(duration: 0.35), value: palette != nil)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
+            .task(id: playbackViewModel.currentTrack?.images) {
+                let images = playbackViewModel.currentTrack?.images
+                let key = images?.variants.first?.url.absoluteString ?? ""
+                guard !key.isEmpty else {
+                    loadedStartpageArtworkKey = nil
+                    return
+                }
+                guard loadedStartpageArtworkKey != key else { return }
+                let extracted = await DetailHeaderPaletteMemory.resolvePalette(for: images, scale: displayScale)
+                guard !Task.isCancelled else { return }
+                startpagePalette = extracted
+                loadedStartpageArtworkKey = key
+            }
     }
 }
 
@@ -556,6 +631,7 @@ final class AppKitPanelShellView: NSView {
         }
     }
 
+    let backdropHost = NonHitTestingHostingView(rootView: AnyView(EmptyView()))
     let twoColHost = NSHostingView(rootView: AnyView(EmptyView()))
     // Plain group container so libraryHost + divider + threeColHost crossfade as ONE seamless surface
     // with zero vertical guillotine seam cutting across twoColHost.
@@ -618,6 +694,7 @@ final class AppKitPanelShellView: NSView {
         layer?.masksToBounds = true
 
         let hosts: [NSHostingView<AnyView>] = [
+            backdropHost,
             twoColHost,
             threeColHost,
             libraryHost,
@@ -636,6 +713,7 @@ final class AppKitPanelShellView: NSView {
 
         // Disable safe-area insets on edge/floating hosts so buttons align to exact window Y=5pt.
         // Keep default safeAreaRegions ONLY on twoColHost / threeColHost for Tahoe's native 44pt NSScrollPocket.
+        backdropHost.safeAreaRegions = []
         sidebarHost.safeAreaRegions = []
         libraryHost.safeAreaRegions = []
         inspectorHost.safeAreaRegions = []
@@ -645,11 +723,12 @@ final class AppKitPanelShellView: NSView {
         toggleButtonHost.safeAreaRegions = []
 
         threeColGroupView.wantsLayer = true
-        threeColGroupView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        threeColGroupView.layer?.backgroundColor = NSColor.clear.cgColor
         threeColGroupView.layer?.masksToBounds = true
         threeColGroupView.layer?.allowsGroupOpacity = true
 
         // Clip sliding panels; keep floating glass buttons/pills unclipped for hover/focus scale.
+        backdropHost.layer?.masksToBounds = true
         twoColHost.layer?.masksToBounds = true
         threeColHost.layer?.masksToBounds = true
         libraryHost.layer?.masksToBounds = true
@@ -665,7 +744,9 @@ final class AppKitPanelShellView: NSView {
         threeColGroupView.addSubview(libraryHost)
         threeColGroupView.addSubview(libraryDivider)
 
-        // Z-order bottom -> top. compactNavHost sits below sidebarHost so the sidebar glides cleanly over it.
+        // Z-order bottom -> top. backdropHost sits persistently underneath both panes so gradients
+        // morph smoothly across Startpage / Favorites / Albums / Playlists / Artists with zero blink.
+        addSubview(backdropHost)
         addSubview(twoColHost)
         addSubview(threeColGroupView)
         addSubview(compactNavHost)
@@ -773,6 +854,7 @@ final class AppKitPanelShellView: NSView {
         let inspVisibleW: CGFloat = isInspectorPresented ? inspTotalW : 0
 
         let groupW = max(120, W - sidebarEndX - inspVisibleW)
+        let backdropFrame = NSRect(x: sidebarEndX, y: 0, width: groupW, height: 315)
         let twoColFrame = NSRect(x: sidebarEndX, y: 0, width: groupW, height: H)
         let threeColGroupFrame = twoColFrame
 
@@ -857,7 +939,7 @@ final class AppKitPanelShellView: NSView {
             inspectorHost.frame = inspectorFrame
 
             // Keep both warm content hosts at their fixed column geometry so 2-col <-> 3-col never resizes either one.
-            // twoColHost stays opaque underneath; threeColGroupView crossfades cleanly as one cohesive surface.
+            backdropHost.frame = backdropFrame
             twoColHost.frame = twoColFrame
             twoColHost.alphaValue = 1
             twoColHost.isHidden = isThreeColumn
@@ -957,13 +1039,15 @@ final class AppKitPanelShellView: NSView {
         if libraryHost.frame != libraryFrame { libraryHost.frame = libraryFrame }
         if libraryDivider.frame != libraryDivFrame { libraryDivider.frame = libraryDivFrame }
         if threeColHost.frame != threeColFrame { threeColHost.frame = threeColFrame }
+        if backdropHost.frame != backdropFrame { backdropHost.frame = backdropFrame }
         if twoColHost.frame != twoColFrame { twoColHost.frame = twoColFrame }
         if threeColGroupView.frame != threeColGroupFrame { threeColGroupView.frame = threeColGroupFrame }
         CATransaction.commit()
 
         if switchedPane {
-            // Staggered overlapping Core Animation dissolve (zero blink to black, zero 100%-on-100%
-            // text clash). Keep libraryHost flush against libraryDivider with zero horizontal gap.
+            // Sequential fade over the continuous backdropHost (0.09s out -> 0.18s in):
+            // outgoing content clears completely BEFORE incoming content appears (zero row bleed-through,
+            // zero horizontal rail gap) while the single-layer gradient glows & morphs continuously behind.
             let outgoing: NSView = isThreeColumn ? twoColHost : threeColGroupView
             let incoming: NSView = isThreeColumn ? threeColGroupView : twoColHost
             let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
@@ -1006,19 +1090,7 @@ final class AppKitPanelShellView: NSView {
             inAnim.fillMode = .backwards
             incoming.layer?.add(inAnim, forKey: "panelAlpha")
 
-            if isThreeColumn {
-                // Softly settle the library rail content inside its fixed slot (zero gap next to divider).
-                let railAnim = CABasicAnimation(keyPath: "opacity")
-                railAnim.fromValue = Float(0.35)
-                railAnim.toValue = Float(1)
-                railAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay + 0.02
-                railAnim.duration = fadeInDuration + 0.04
-                railAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
-                railAnim.fillMode = .backwards
-                libraryHost.layer?.add(railAnim, forKey: "panelAlpha")
-            }
-
-            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.06) * 1000)
+            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.05) * 1000)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(settleMs))
                 guard let self, self.animationGeneration == gen else { return }
@@ -1027,11 +1099,6 @@ final class AppKitPanelShellView: NSView {
                 outgoing.isHidden = true
                 outgoing.alphaValue = 1
                 outgoing.layer?.opacity = 1
-                self.libraryHost.layer?.transform = CATransform3DIdentity
-                self.libraryHost.alphaValue = 1
-                self.libraryHost.layer?.opacity = 1
-                self.libraryDivider.alphaValue = 1
-                self.libraryDivider.layer?.opacity = 1
                 CATransaction.commit()
                 ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
             }
@@ -1163,6 +1230,10 @@ final class FlippedPanelGroupView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override var fittingSize: NSSize { bounds.size }
+}
+
+final class NonHitTestingHostingView: NSHostingView<AnyView> {
+    override func hitTest(_: NSPoint) -> NSView? { nil }
 }
 
 final class TrailingPassThroughHostingView: NSHostingView<AnyView> {
