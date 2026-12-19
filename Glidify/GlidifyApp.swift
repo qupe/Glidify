@@ -47,6 +47,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         CursorSetCoalescer.install()
+        if !GlidifyApp.hostsUnitTests {
+            MenuBarPlayerController.shared.install()
+            if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-expanded") || CommandLine.arguments.contains("--verify-menubar-glass") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(3.5))
+                    MenuBarPlayerController.shared.showPopover()
+                }
+            }
+        }
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             endSearchEditing(onClickOf: event)
             return event
@@ -268,7 +277,13 @@ struct GlidifyCommands: Commands {
             .keyboardShortcut(AppShortcut.fullScreenPlayer)
             .disabled(navigationCoordinator == nil && !windowState.isFullScreenPlayer)
 
-            Toggle("inspector.title", isOn: Bindable(windowState).isInspectorPresented)
+            Toggle(
+                "inspector.title",
+                isOn: Binding(
+                    get: { windowState.effectiveInspectorPresented },
+                    set: { _ in windowState.toggleInspector() },
+                ),
+            )
                 .keyboardShortcut(AppShortcut.inspector)
                 .disabled(navigationCoordinator == nil || windowState.isMiniPlayerMode || windowState.isFullScreenPlayer)
         }

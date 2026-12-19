@@ -1,0 +1,1004 @@
+//
+//  MenuBarPlayerController.swift
+//  Glidify
+//
+//  Menu bar status item rendered from glidify-ribbon.svg (solid white) with a
+//  transient artwork-gradient popover containing artwork, playback transport,
+//  seek scrubbing, and live volume control.
+//
+
+import AppKit
+import CoreImage
+import SwiftUI
+
+enum MenuBarPlayerLayoutMode: String, CaseIterable, Identifiable {
+    case compact
+    case expanded
+
+    static let storageKey = "menuBarPlayerLayoutMode"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .compact: "Compact"
+        case .expanded: "Large"
+        }
+    }
+
+    static let bezelInset: CGFloat = 13
+
+    var size: NSSize {
+        switch self {
+        case .compact: NSSize(width: 324, height: 166)
+        case .expanded: NSSize(width: 324, height: 472)
+        }
+    }
+
+    var popoverSize: NSSize {
+        NSSize(
+            width: size.width + Self.bezelInset * 2,
+            height: size.height + Self.bezelInset * 2,
+        )
+    }
+}
+
+enum MenuBarPlayerBackdropStyle: String, CaseIterable, Identifiable {
+    case gradient
+    case liquidGlass
+
+    static let storageKey = "menuBarPlayerBackdropStyle"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gradient: "Gradient"
+        case .liquidGlass: "Liquid Glass"
+        }
+    }
+}
+
+@MainActor
+final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
+    static let shared = MenuBarPlayerController()
+    static let enabledStorageKey = "showMenuBarPlayer"
+
+    private var statusItem: NSStatusItem?
+    private let popover = NSPopover()
+    private let viewState = MenuBarPopoverState()
+    private var hostController: MenuBarPopoverHostViewController?
+    private var eventMonitor: Any?
+
+    var isEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.enabledStorageKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Self.enabledStorageKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.enabledStorageKey)
+            if newValue {
+                installStatusItemIfNeeded()
+            } else {
+                closePopover()
+                if let item = statusItem {
+                    NSStatusBar.system.removeStatusItem(item)
+                    statusItem = nil
+                }
+            }
+        }
+    }
+
+    var layoutMode: MenuBarPlayerLayoutMode {
+        get { viewState.layoutMode }
+        set {
+            guard viewState.layoutMode != newValue else { return }
+            viewState.layoutMode = newValue
+            UserDefaults.standard.set(newValue.rawValue, forKey: MenuBarPlayerLayoutMode.storageKey)
+            if popover.isShown {
+                popover.performClose(nil)
+            }
+            hostController?.applyMode(newValue)
+            popover.contentSize = newValue.popoverSize
+        }
+    }
+
+    var backdropStyle: MenuBarPlayerBackdropStyle {
+        get { viewState.backdropStyle }
+        set {
+            guard viewState.backdropStyle != newValue else { return }
+            viewState.backdropStyle = newValue
+            UserDefaults.standard.set(newValue.rawValue, forKey: MenuBarPlayerBackdropStyle.storageKey)
+            hostController?.applyBackdropStyle(newValue)
+        }
+    }
+
+    private override init() {
+        super.init()
+    }
+
+    func install() {
+        if CommandLine.arguments.contains("--verify-menubar-expanded") {
+            viewState.layoutMode = .expanded
+        } else if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-glass") {
+            viewState.layoutMode = .compact
+        }
+        if CommandLine.arguments.contains("--verify-menubar-glass") {
+            viewState.backdropStyle = .liquidGlass
+        }
+
+        if hostController == nil {
+            let vc = MenuBarPopoverHostViewController(
+                state: viewState,
+                playbackViewModel: PlaybackViewModel.shared,
+                onOpenMainWindow: { [weak self] in
+                    self?.openMainWindow()
+                },
+            )
+            vc.attach(to: popover)
+            hostController = vc
+            popover.contentViewController = vc
+            popover.contentSize = viewState.layoutMode.popoverSize
+            popover.behavior = .transient
+            popover.animates = true
+            popover.hasFullSizeContent = true
+            popover.appearance = NSAppearance(named: .darkAqua)
+            popover.delegate = self
+            vc.applyMode(viewState.layoutMode)
+            vc.applyBackdropStyle(viewState.backdropStyle)
+        }
+
+        if isEnabled
+            || CommandLine.arguments.contains("--verify-menubar")
+            || CommandLine.arguments.contains("--verify-menubar-expanded")
+            || CommandLine.arguments.contains("--verify-menubar-glass")
+        {
+            installStatusItemIfNeeded()
+        }
+    }
+
+    private func installStatusItemIfNeeded() {
+        guard statusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = Self.makeRibbonIcon(size: NSSize(width: 18, height: 18))
+            button.imagePosition = .imageOnly
+            button.toolTip = "Glidify"
+            button.setAccessibilityLabel("Glidify")
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+        }
+        statusItem = item
+    }
+
+    @objc private func togglePopover(_ sender: AnyObject?) {
+        if popover.isShown {
+            closePopover()
+        } else {
+            showPopover()
+        }
+    }
+
+    func showPopover() {
+        guard let button = statusItem?.button, !popover.isShown else { return }
+        viewState.syncBeforeOpen(from: PlaybackViewModel.shared)
+        viewState.isPopoverVisible = true
+        hostController?.applyMode(viewState.layoutMode)
+        popover.contentSize = viewState.layoutMode.popoverSize
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // Defer first-responder clear one tick so it never stalls the popover's opening frame.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.popover.isShown,
+                  let popWin = self.popover.contentViewController?.view.window
+            else { return }
+            popWin.makeKey()
+            popWin.makeFirstResponder(nil)
+        }
+        installOutsideClickMonitor()
+    }
+
+    func closePopover() {
+        if popover.isShown { popover.performClose(nil) }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        viewState.isPopoverVisible = false
+        removeOutsideClickMonitor()
+    }
+
+    private func installOutsideClickMonitor() {
+        removeOutsideClickMonitor()
+        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                self?.closePopover()
+            }
+        }
+    }
+
+    private func removeOutsideClickMonitor() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+    }
+
+    private func openMainWindow() {
+        closePopover()
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.className.contains("Popover") }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Vector white icon matching /glidify-ribbon.svg verbatim (512x512 viewBox).
+    static func makeRibbonIcon(size: NSSize) -> NSImage {
+        let img = NSImage(size: size, flipped: true) { rect in
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: 84, y: 384))
+            path.curve(to: NSPoint(x: 134, y: 188), controlPoint1: NSPoint(x: 116, y: 356), controlPoint2: NSPoint(x: 128, y: 280))
+            path.curve(to: NSPoint(x: 206, y: 128), controlPoint1: NSPoint(x: 137, y: 142), controlPoint2: NSPoint(x: 168, y: 110))
+            path.curve(to: NSPoint(x: 392, y: 232), controlPoint1: NSPoint(x: 258, y: 152), controlPoint2: NSPoint(x: 340, y: 198))
+            path.curve(to: NSPoint(x: 392, y: 280), controlPoint1: NSPoint(x: 416, y: 248), controlPoint2: NSPoint(x: 416, y: 264))
+            path.curve(to: NSPoint(x: 232, y: 366), controlPoint1: NSPoint(x: 344, y: 312), controlPoint2: NSPoint(x: 278, y: 344))
+            path.curve(to: NSPoint(x: 214, y: 326), controlPoint1: NSPoint(x: 210, y: 376), controlPoint2: NSPoint(x: 190, y: 338))
+            path.curve(to: NSPoint(x: 348, y: 262), controlPoint1: NSPoint(x: 260, y: 304), controlPoint2: NSPoint(x: 312, y: 280))
+            path.curve(to: NSPoint(x: 348, y: 250), controlPoint1: NSPoint(x: 360, y: 256), controlPoint2: NSPoint(x: 360, y: 256))
+            path.curve(to: NSPoint(x: 190, y: 170), controlPoint1: NSPoint(x: 302, y: 227), controlPoint2: NSPoint(x: 240, y: 195))
+            path.curve(to: NSPoint(x: 172, y: 188), controlPoint1: NSPoint(x: 178, y: 164), controlPoint2: NSPoint(x: 172, y: 170))
+            path.curve(to: NSPoint(x: 84, y: 384), controlPoint1: NSPoint(x: 172, y: 278), controlPoint2: NSPoint(x: 152, y: 356))
+            path.close()
+
+            // Center tightly inside the menu bar square for balanced optical size.
+            let bounds = path.bounds
+            let targetSpan = min(rect.width, rect.height) * 0.90
+            let scale = targetSpan / max(bounds.width, bounds.height)
+
+            var tx = AffineTransform.identity
+            tx.translate(x: rect.midX, y: rect.midY)
+            tx.scale(x: scale, y: scale)
+            tx.translate(x: -bounds.midX, y: -bounds.midY)
+            path.transform(using: tx)
+
+            NSColor.white.setFill()
+            path.fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    private static let backdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// Downscales artwork once per track so the popover gradient avoids live Gaussian blur stalls.
+    static func makeSoftBackdropImage(from source: NSImage) -> Image? {
+        let targetSize = NSSize(width: 48, height: 48)
+        guard let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        guard let ctx = CGContext(
+            data: nil,
+            width: Int(targetSize.width),
+            height: Int(targetSize.height),
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+        ) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(origin: .zero, size: targetSize))
+        guard let smallCG = ctx.makeImage() else { return nil }
+        let ciInput = CIImage(cgImage: smallCG)
+        let sat = ciInput.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.32])
+        let blurred = sat.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 6.5])
+            .cropped(to: ciInput.extent)
+        guard let outCG = backdropCIContext.createCGImage(blurred, from: ciInput.extent) else { return nil }
+        return Image(nsImage: NSImage(cgImage: outCG, size: targetSize))
+    }
+}
+
+@MainActor
+@Observable
+private final class MenuBarPopoverState {
+    var isPopoverVisible = false
+    var layoutMode: MenuBarPlayerLayoutMode = {
+        let raw = UserDefaults.standard.string(forKey: MenuBarPlayerLayoutMode.storageKey)
+        return raw.flatMap(MenuBarPlayerLayoutMode.init(rawValue:)) ?? .compact
+    }()
+    var backdropStyle: MenuBarPlayerBackdropStyle = {
+        let raw = UserDefaults.standard.string(forKey: MenuBarPlayerBackdropStyle.storageKey)
+        return raw.flatMap(MenuBarPlayerBackdropStyle.init(rawValue:)) ?? .gradient
+    }()
+    var livePositionMs: Double = 0
+    var volumeValue: Double = 0.7
+    var artworkImage: Image?
+    var softBackdropImage: Image?
+    var palette: [Color] = ArtworkColorExtractor.defaultPalette
+    var loadedKey: String?
+
+    func syncBeforeOpen(from vm: PlaybackViewModel) {
+        livePositionMs = Double(vm.interpolatedPositionMs)
+        volumeValue = vm.sliderVolume
+    }
+}
+
+// MARK: - Fixed-Size Dual-Host Container (Size Configured in Settings)
+
+private final class MenuBarPopoverContainerView: NSView {
+    override var isFlipped: Bool { true }
+
+    weak var backdropView: NSView?
+    weak var compactView: NSView?
+    weak var expandedView: NSView?
+
+    override func layout() {
+        super.layout()
+        backdropView?.frame = bounds
+        let compactSize = MenuBarPlayerLayoutMode.compact.size
+        let expandedSize = MenuBarPlayerLayoutMode.expanded.size
+        compactView?.frame = NSRect(
+            x: ((bounds.width - compactSize.width) * 0.5).rounded(),
+            y: ((bounds.height - compactSize.height) * 0.5).rounded(),
+            width: compactSize.width,
+            height: compactSize.height,
+        )
+        expandedView?.frame = NSRect(
+            x: ((bounds.width - expandedSize.width) * 0.5).rounded(),
+            y: ((bounds.height - expandedSize.height) * 0.5).rounded(),
+            width: expandedSize.width,
+            height: expandedSize.height,
+        )
+    }
+}
+
+@MainActor
+private final class MenuBarPopoverHostViewController: NSViewController {
+    private let state: MenuBarPopoverState
+    private let playbackViewModel: PlaybackViewModel
+    private let onOpenMainWindow: () -> Void
+
+    private weak var popover: NSPopover?
+    private let containerView = MenuBarPopoverContainerView()
+    private var backdropHost: NSHostingController<MenuBarBackdropView>?
+    private var compactHost: NSHostingController<MenuBarPopoverView>?
+    private var expandedHost: NSHostingController<MenuBarPopoverView>?
+
+    init(
+        state: MenuBarPopoverState,
+        playbackViewModel: PlaybackViewModel,
+        onOpenMainWindow: @escaping () -> Void,
+    ) {
+        self.state = state
+        self.playbackViewModel = playbackViewModel
+        self.onOpenMainWindow = onOpenMainWindow
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func attach(to popover: NSPopover) {
+        self.popover = popover
+    }
+
+    override func loadView() {
+        containerView.wantsLayer = true
+        containerView.layer?.masksToBounds = true
+        containerView.frame = NSRect(origin: .zero, size: state.layoutMode.popoverSize)
+
+        let bgHost = NSHostingController(
+            rootView: MenuBarBackdropView(
+                state: state,
+                playbackViewModel: playbackViewModel,
+            ),
+        )
+        bgHost.sizingOptions = []
+        bgHost.view.autoresizingMask = [.width, .height]
+        bgHost.view.frame = containerView.bounds
+
+        let cHost = makeContentHost(for: .compact)
+        let eHost = makeContentHost(for: .expanded)
+
+        addChild(bgHost)
+        addChild(cHost)
+        addChild(eHost)
+
+        containerView.addSubview(bgHost.view)
+        containerView.addSubview(cHost.view)
+        containerView.addSubview(eHost.view)
+
+        containerView.backdropView = bgHost.view
+        containerView.compactView = cHost.view
+        containerView.expandedView = eHost.view
+
+        backdropHost = bgHost
+        compactHost = cHost
+        expandedHost = eHost
+        view = containerView
+        applyMode(state.layoutMode)
+        applyBackdropStyle(state.backdropStyle)
+    }
+
+    private func makeContentHost(for mode: MenuBarPlayerLayoutMode) -> NSHostingController<MenuBarPopoverView> {
+        let host = NSHostingController(
+            rootView: MenuBarPopoverView(
+                mode: mode,
+                state: state,
+                playbackViewModel: playbackViewModel,
+                onOpenMainWindow: onOpenMainWindow,
+            ),
+        )
+        host.sizingOptions = []
+        host.view.wantsLayer = true
+        host.view.frame = NSRect(origin: .zero, size: mode.size)
+        return host
+    }
+
+    func applyMode(_ mode: MenuBarPlayerLayoutMode) {
+        _ = view
+        let isCompact = (mode == .compact)
+        compactHost?.view.isHidden = !isCompact
+        expandedHost?.view.isHidden = isCompact
+        popover?.contentSize = mode.popoverSize
+        containerView.needsLayout = true
+    }
+
+    func applyBackdropStyle(_ style: MenuBarPlayerBackdropStyle) {
+        _ = view
+        backdropHost?.view.isHidden = (style == .liquidGlass)
+    }
+}
+
+private struct MenuBarBackdropView: View {
+    let state: MenuBarPopoverState
+    let playbackViewModel: PlaybackViewModel
+
+    @State private var clock = BackdropPhaseClock(playRate: 0.90, pauseRate: 0.44)
+    @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
+
+    var body: some View {
+        let active = state.isPopoverVisible && state.backdropStyle == .gradient
+
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { context in
+            let t = clock.sample(at: context.date, isPlaying: active && playbackViewModel.isPlaying).phase
+            let blended = transition.sample(at: context.date)
+            let c0 = blended.base[0]
+            let c3 = blended.base[3]
+            let l0 = blended.luminous[0]
+            let l1 = blended.luminous[1]
+            let l2 = blended.luminous[2]
+            let l3 = blended.luminous[3]
+
+            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
+                let w = size.width
+                let h = size.height
+                let minDim = min(w, h)
+                let fullRect = CGRect(origin: .zero, size: size)
+
+                ctx.fill(Path(fullRect), with: .color(Color(red: 0.06, green: 0.06, blue: 0.08)))
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [c0.opacity(0.62), c3.opacity(0.46), Color(white: 0.07).opacity(0.88)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: w, y: h),
+                    ),
+                )
+
+                if blended.progress < 1.0, let fromImg = blended.fromImage {
+                    Self.drawSoftArtwork(in: &ctx, image: fromImg, size: size, phase: t, opacity: 0.42 * (1.0 - blended.progress))
+                }
+                if let toImg = blended.toImage {
+                    Self.drawSoftArtwork(in: &ctx, image: toImg, size: size, phase: t, opacity: 0.42 * blended.progress)
+                }
+
+                var orbs = ctx
+                orbs.blendMode = .screen
+                Self.drawOrb(in: &orbs, color: l1, diameter: max(w, h) * 0.92, opacity: 0.56, x: w * (0.24 + 0.34 * sin(t * 0.80)), y: h * (0.24 + 0.28 * cos(t * 0.64)))
+                Self.drawOrb(in: &orbs, color: l2, diameter: max(w, h) * 0.98, opacity: 0.52, x: w * (0.76 + 0.28 * cos(t * 0.68)), y: h * (0.72 + 0.24 * sin(t * 0.74)))
+                Self.drawOrb(in: &orbs, color: l0, diameter: minDim * 1.28, opacity: 0.46, x: w * (0.50 + 0.34 * sin(t * 0.58 + 1.4)), y: h * (0.48 + 0.30 * cos(t * 0.66)))
+                Self.drawOrb(in: &orbs, color: l3, diameter: minDim * 1.18, opacity: 0.42, x: w * (0.64 + 0.28 * cos(t * 0.86 + 2.1)), y: h * (0.24 + 0.24 * sin(t * 0.58)))
+
+                ctx.fill(
+                    Path(fullRect),
+                    with: .linearGradient(
+                        Gradient(colors: [.black.opacity(0.18), .black.opacity(0.12), .black.opacity(0.42)]),
+                        startPoint: CGPoint(x: w * 0.5, y: 0),
+                        endPoint: CGPoint(x: w * 0.5, y: h),
+                    ),
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            transition.snap(palette: state.palette, image: state.softBackdropImage)
+        }
+        .onChange(of: state.loadedKey) { _, _ in
+            if state.isPopoverVisible && state.backdropStyle == .gradient {
+                transition.begin(toPalette: state.palette, toImage: state.softBackdropImage, duration: 0.70)
+            } else {
+                transition.snap(palette: state.palette, image: state.softBackdropImage)
+            }
+        }
+        .onChange(of: state.backdropStyle) { _, newStyle in
+            if newStyle == .gradient {
+                transition.snap(palette: state.palette, image: state.softBackdropImage)
+            }
+        }
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
+    }
+
+    private static func drawSoftArtwork(in ctx: inout GraphicsContext, image: Image, size: CGSize, phase t: Double, opacity: Double) {
+        guard opacity > 0.004 else { return }
+        let w = size.width
+        let h = size.height
+        let resolved = ctx.resolve(image)
+        let srcW = max(resolved.size.width, 1)
+        let srcH = max(resolved.size.height, 1)
+        let fillScale = max(w / srcW, h / srcH)
+        let drawRect = CGRect(
+            x: -srcW * fillScale * 0.5,
+            y: -srcH * fillScale * 0.5,
+            width: srcW * fillScale,
+            height: srcH * fillScale,
+        )
+
+        var artCtx = ctx
+        artCtx.blendMode = .screen
+        artCtx.opacity = opacity
+        artCtx.translateBy(x: w * 0.5 + cos(t * 0.55) * 18, y: h * 0.5 + sin(t * 0.46) * 14)
+        artCtx.rotate(by: .degrees(t * 14.0))
+        artCtx.scaleBy(x: 1.56, y: 1.56)
+        artCtx.draw(resolved, in: drawRect)
+    }
+
+    private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
+        let r = diameter * 0.5
+        let rect = CGRect(x: x - r, y: y - r, width: diameter, height: diameter)
+        ctx.fill(
+            Path(ellipseIn: rect),
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: color.opacity(opacity), location: 0.0),
+                    .init(color: color.opacity(opacity * 0.38), location: 0.48),
+                    .init(color: .clear, location: 1.0),
+                ]),
+                center: CGPoint(x: x, y: y),
+                startRadius: 0,
+                endRadius: r,
+            ),
+        )
+    }
+}
+
+// MARK: - Popover SwiftUI View
+
+private struct MenuBarPopoverView: View {
+    let mode: MenuBarPlayerLayoutMode
+    let state: MenuBarPopoverState
+    let playbackViewModel: PlaybackViewModel
+    let onOpenMainWindow: () -> Void
+
+    @Environment(\.displayScale) private var displayScale
+
+    @State private var isSeeking = false
+    @State private var dragPositionMs: Double = 0
+    @State private var lastNonZeroVolume: Double = 0.7
+    @State private var isDraggingVolume = false
+    @State private var hoveredControl: String?
+
+    private var isCompact: Bool {
+        mode == .compact
+    }
+
+    private var track: Track? {
+        playbackViewModel.currentTrack
+    }
+
+    private var durationMs: Double {
+        Double(playbackViewModel.displayedDurationMs ?? 0)
+    }
+
+    private var shownPositionMs: Double {
+        isSeeking ? dragPositionMs : state.livePositionMs
+    }
+
+    private var volumeSymbol: String {
+        if state.volumeValue <= 0.001 { return "speaker.fill" }
+        if state.volumeValue < 0.34 { return "speaker.wave.1.fill" }
+        if state.volumeValue < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    private var cardSize: NSSize {
+        mode.size
+    }
+
+    private var trackTransitionKey: String {
+        "\(track?.name ?? "")|\(track?.artistName ?? "")"
+    }
+
+    var body: some View {
+        Group {
+            if isCompact {
+                compactBody
+            } else {
+                expandedBody
+            }
+        }
+        .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
+        .preferredColorScheme(.dark)
+        .onChange(of: playbackViewModel.sliderVolume) { _, newVol in
+            if !isDraggingVolume {
+                state.volumeValue = newVol
+                if newVol > 0.02 { lastNonZeroVolume = newVol }
+            }
+        }
+        .task(id: track?.images) {
+            await loadArtworkAndPalette()
+        }
+        .task(id: state.isPopoverVisible && playbackViewModel.isPlaying && !isSeeking) {
+            guard state.isPopoverVisible, playbackViewModel.isPlaying, !isSeeking else { return }
+            while !Task.isCancelled {
+                state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    private var compactBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                artworkCard(size: 54, cornerRadius: 10, shadowRadius: 8)
+                trackInfoBlock(titleSize: 14.5, artistSize: 12, height: 38)
+                headerUtilityButtons
+            }
+            .frame(height: 54)
+            .padding(.top, 14)
+
+            seekSection
+                .padding(.top, 12)
+
+            HStack(spacing: 0) {
+                transportRow(playSize: 40, iconSize: 15, playIconSize: 24, spacing: 6)
+                    .padding(.leading, 26)
+                Spacer(minLength: 14)
+                compactVolumeControl
+            }
+            .frame(height: 40)
+            .padding(.top, 8)
+            .padding(.bottom, 14)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var expandedBody: some View {
+        VStack(spacing: 0) {
+            artworkCard(size: 242, cornerRadius: 14, shadowRadius: 18)
+                .padding(.top, 20)
+
+            HStack(spacing: 8) {
+                trackInfoBlock(titleSize: 15, artistSize: 12.5, height: 38)
+                headerUtilityButtons
+            }
+            .frame(height: 38)
+            .padding(.top, 14)
+
+            seekSection
+                .padding(.top, 12)
+
+            transportRow(playSize: 48, iconSize: 19, playIconSize: 31, spacing: 26)
+                .padding(.top, 10)
+
+            volumeRow
+                .padding(.top, 12)
+                .padding(.bottom, 18)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func trackInfoBlock(titleSize: CGFloat, artistSize: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track?.name ?? String(localized: "inspector.nothing_playing"))
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(track?.artistName ?? "Glidify")
+                    .font(.system(size: artistSize, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .id(trackTransitionKey)
+            .transition(
+                .asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: 6)),
+                    removal: .opacity.combined(with: .offset(y: -6)),
+                ),
+            )
+        }
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
+        .clipped()
+        .animation(state.isPopoverVisible ? .easeInOut(duration: 0.30) : nil, value: trackTransitionKey)
+    }
+
+    private var headerUtilityButtons: some View {
+        Button(action: onOpenMainWindow) {
+            Image(systemName: "arrow.up.forward.square")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(hoveredControl == "open" ? 1.0 : 0.62))
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(.white.opacity(hoveredControl == "open" ? 0.14 : 0)))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
+        .onHover { hoveredControl = $0 ? "open" : (hoveredControl == "open" ? nil : hoveredControl) }
+        .help("Glidify")
+    }
+
+    private func artworkCard(size: CGFloat, cornerRadius: CGFloat, shadowRadius: CGFloat) -> some View {
+        Button(action: onOpenMainWindow) {
+            ZStack {
+                Group {
+                    if let artworkImage = state.artworkImage {
+                        artworkImage
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.white.opacity(0.08))
+                            .overlay {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: size * 0.28, weight: .light))
+                                    .foregroundStyle(.white.opacity(0.42))
+                            }
+                    }
+                }
+                .id(state.loadedKey ?? "empty")
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(state.isPopoverVisible ? .easeInOut(duration: 0.42) : nil, value: state.loadedKey)
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.38), radius: shadowRadius, x: 0, y: shadowRadius * 0.45)
+            .scaleEffect(playbackViewModel.isPlaying ? 1.0 : 0.96)
+            .animation(.spring(response: 0.36, dampingFraction: 0.80), value: playbackViewModel.isPlaying)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
+        .help("Glidify")
+    }
+
+    private var seekSection: some View {
+        VStack(spacing: isCompact ? 3 : 4) {
+            Slider(
+                value: Binding(
+                    get: { min(max(0, shownPositionMs), max(1, durationMs)) },
+                    set: { next in
+                        dragPositionMs = next
+                        state.livePositionMs = next
+                    },
+                ),
+                in: 0 ... max(1, durationMs),
+                onEditingChanged: { editing in
+                    isSeeking = editing
+                    if editing {
+                        dragPositionMs = state.livePositionMs
+                    } else if durationMs > 0 {
+                        playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))))
+                    }
+                },
+            )
+            .controlSize(.mini)
+            .tint(.white)
+            .focusable(false)
+            .focusEffectDisabled()
+            .disabled(track == nil || durationMs <= 0)
+
+            HStack {
+                Text(formatTrackTime(milliseconds: Int(shownPositionMs)))
+                Spacer()
+                Text(durationMs > 0 ? formatTrackTime(milliseconds: Int(durationMs)) : "0:00")
+                    .contentTransition(.numericText())
+                    .animation(state.isPopoverVisible ? .easeInOut(duration: 0.25) : nil, value: Int(durationMs))
+            }
+            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.60))
+        }
+        .frame(height: isCompact ? 24 : 30)
+    }
+
+    private func transportRow(playSize: CGFloat, iconSize: CGFloat, playIconSize: CGFloat, spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            transportIconButton(id: "prev", symbol: "backward.fill", size: iconSize) {
+                playbackViewModel.previous()
+            }
+
+            Button {
+                if playbackViewModel.isPlaying {
+                    playbackViewModel.pause()
+                } else {
+                    playbackViewModel.resume()
+                }
+            } label: {
+                Image(systemName: playbackViewModel.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: playIconSize, weight: .semibold))
+                    .foregroundStyle(.white.opacity(track == nil ? 0.35 : (hoveredControl == "play" ? 1.0 : 0.94)))
+                    .offset(x: playbackViewModel.isPlaying ? 0 : 1.5)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: playSize, height: playSize)
+                    .background(Circle().fill(.white.opacity(hoveredControl == "play" && track != nil ? 0.14 : 0)))
+                    .scaleEffect(hoveredControl == "play" && track != nil ? 1.12 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "play")
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .focusEffectDisabled()
+            .disabled(track == nil)
+            .onHover { hoveredControl = $0 ? "play" : (hoveredControl == "play" ? nil : hoveredControl) }
+
+            transportIconButton(id: "next", symbol: "forward.fill", size: iconSize) {
+                playbackViewModel.next()
+            }
+        }
+        .frame(height: isCompact ? 40 : 48)
+    }
+
+    private func transportIconButton(id: String, symbol: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white.opacity(track == nil ? 0.35 : (hoveredControl == id ? 1.0 : 0.88)))
+                .frame(width: isCompact ? 30 : 36, height: isCompact ? 30 : 36)
+                .background(Circle().fill(.white.opacity(hoveredControl == id && track != nil ? 0.12 : 0)))
+                .scaleEffect(hoveredControl == id && track != nil ? 1.08 : 1.0)
+                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == id)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
+        .disabled(track == nil)
+        .onHover { hoveredControl = $0 ? id : (hoveredControl == id ? nil : hoveredControl) }
+    }
+
+    private var compactVolumeControl: some View {
+        HStack(spacing: 6) {
+            muteButton
+            Slider(
+                value: volumeBinding,
+                in: 0 ... 1,
+                onEditingChanged: handleVolumeEditing,
+            )
+            .controlSize(.mini)
+            .tint(.white)
+            .frame(width: 96)
+            .focusable(false)
+            .focusEffectDisabled()
+            .disabled(playbackViewModel.sliderRefused)
+        }
+    }
+
+    private var volumeRow: some View {
+        HStack(spacing: 8) {
+            muteButton
+            Slider(
+                value: volumeBinding,
+                in: 0 ... 1,
+                onEditingChanged: handleVolumeEditing,
+            )
+            .controlSize(.small)
+            .tint(.white)
+            .focusable(false)
+            .focusEffectDisabled()
+            .disabled(playbackViewModel.sliderRefused)
+        }
+        .frame(height: 26)
+    }
+
+    private var volumeBinding: Binding<Double> {
+        Binding(
+            get: { state.volumeValue },
+            set: { next in
+                state.volumeValue = next
+                if next > 0.02 { lastNonZeroVolume = next }
+                playbackViewModel.setVolumeFromSlider(next)
+            },
+        )
+    }
+
+    private func handleVolumeEditing(_ editing: Bool) {
+        isDraggingVolume = editing
+        playbackViewModel.setVolumeDragging(editing)
+        if !editing {
+            playbackViewModel.setVolumeFromSlider(state.volumeValue)
+        }
+    }
+
+    private var muteButton: some View {
+        Button {
+            guard !playbackViewModel.sliderRefused else { return }
+            let target: Double
+            if state.volumeValue > 0.001 {
+                lastNonZeroVolume = state.volumeValue
+                target = 0
+            } else {
+                target = max(0.2, lastNonZeroVolume)
+            }
+            state.volumeValue = target
+            playbackViewModel.setVolumeFromSlider(target)
+        } label: {
+            Image(systemName: volumeSymbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(playbackViewModel.sliderRefused ? 0.32 : 0.78))
+                .frame(width: 20, height: 20)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
+        .disabled(playbackViewModel.sliderRefused)
+    }
+
+    private func loadArtworkAndPalette() async {
+        guard let images = track?.images else {
+            state.loadedKey = nil
+            state.artworkImage = nil
+            state.softBackdropImage = nil
+            state.palette = ArtworkColorExtractor.defaultPalette
+            return
+        }
+        let key = images.variants.first?.url.absoluteString ?? ""
+        guard !key.isEmpty else {
+            state.loadedKey = nil
+            state.artworkImage = nil
+            state.softBackdropImage = nil
+            state.palette = ArtworkColorExtractor.defaultPalette
+            return
+        }
+        if state.loadedKey == key, state.artworkImage != nil {
+            return
+        }
+        async let loadedPalette = DetailHeaderPaletteMemory.resolvePalette(for: images, scale: displayScale)
+        if let url = images.mediumURL ?? images.variants.first?.url,
+           let nsImg = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: 512)
+        {
+            guard !Task.isCancelled else { return }
+            let swiftImg = Image(nsImage: nsImg)
+            let softImg = MenuBarPlayerController.makeSoftBackdropImage(from: nsImg)
+            let resolvedPalette = await loadedPalette
+            guard !Task.isCancelled else { return }
+            withAnimation(state.isPopoverVisible ? .easeInOut(duration: 0.42) : nil) {
+                state.artworkImage = swiftImg
+                state.softBackdropImage = softImg
+                state.palette = resolvedPalette
+                state.loadedKey = key
+            }
+            CurrentTrackVisualCache.store(image: swiftImg, palette: resolvedPalette, key: key)
+        } else if let cached = CurrentTrackVisualCache.cachedVisual(for: images, scale: displayScale) {
+            withAnimation(state.isPopoverVisible ? .easeInOut(duration: 0.42) : nil) {
+                state.artworkImage = cached.image
+                state.palette = cached.palette
+                state.loadedKey = key
+            }
+        } else {
+            let resolvedPalette = await loadedPalette
+            guard !Task.isCancelled else { return }
+            withAnimation(state.isPopoverVisible ? .easeInOut(duration: 0.42) : nil) {
+                state.palette = resolvedPalette
+                state.loadedKey = key
+            }
+        }
+    }
+}

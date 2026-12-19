@@ -371,13 +371,13 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         var y: CGFloat = 0
 
         if showFocusTabs {
-            focusTabBar.isHidden = false
+            if focusTabBar.isHidden { focusTabBar.isHidden = false }
             let fw = focusTabBar.preferredWidth(scale: s)
             let fh = (34 * s).rounded()
             let ff = NSRect(x: 28 * s, y: y + 10 * s, width: fw, height: fh)
             if focusTabBar.frame != ff || force { focusTabBar.frame = ff }
             y += 10 * s + fh + 2 * s
-        } else {
+        } else if !focusTabBar.isHidden {
             focusTabBar.isHidden = true
         }
         let sectionsTopY = y
@@ -529,7 +529,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             if showSeparateTopArtists || showTopArtistsSkeleton {
                 topArtistsHeader.isHidden = false
                 let hh = topArtistsHeader.preferredHeight(scale: s)
-                topArtistsHeader.frame = NSRect(x: 0, y: y, width: W, height: hh)
+                let hf = NSRect(x: 0, y: y, width: W, height: hh)
+                if topArtistsHeader.frame != hf || force { topArtistsHeader.frame = hf }
                 y += hh
                 if showTopArtistsSkeleton {
                     topArtistsShelf.isHidden = true
@@ -1475,7 +1476,7 @@ private final class AppKitStartpageFocusBar: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         host.safeAreaRegions = []
-        host.sizingOptions = [.intrinsicContentSize]
+        host.sizingOptions = []
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         host.rootView = AnyView(FocusTabBarView(

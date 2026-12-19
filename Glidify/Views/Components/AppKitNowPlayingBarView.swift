@@ -18,14 +18,20 @@ final class AppKitNowPlayingBarView: NSView {
         case everything
         case noVolume
         case noTime
+        case compact
+        case ultraCompact
 
         init(unscaledWidth: CGFloat) {
-            if unscaledWidth >= 680 {
+            if unscaledWidth >= 820 {
                 self = .everything
-            } else if unscaledWidth >= 640 {
+            } else if unscaledWidth >= 720 {
                 self = .noVolume
-            } else {
+            } else if unscaledWidth >= 560 {
                 self = .noTime
+            } else if unscaledWidth >= 460 {
+                self = .compact
+            } else {
+                self = .ultraCompact
             }
         }
     }
@@ -101,8 +107,11 @@ final class AppKitNowPlayingBarView: NSView {
     private var optimisticGeneration: UInt64 = 0
     private var showPlaylistAddedSuccess = false
     private var currentArtworkKey: String?
+    private var currentArtworkURLString: String?
     private var artworkTask: Task<Void, Never>?
     private var lastLoadedTrackId: String?
+    private var lastDisplayedTrackKey: String?
+    private var lastDisplayedDurationMs: Int?
     private var metadataTask: Task<Void, Never>?
     private var favoriteTask: Task<Void, Never>?
     private var lastShadowSize: CGSize = .zero
@@ -313,7 +322,7 @@ final class AppKitNowPlayingBarView: NSView {
         fullscreenBtn.onClick = { [weak self] in self?.windowState.enterFullScreenPlayer() }
         inspectorBtn.setAccessibilityIdentifier("inspector.title")
         inspectorBtn.toolTip = String(localized: "inspector.title")
-        inspectorBtn.onClick = { [weak self] in self?.windowState.isInspectorPresented.toggle() }
+        inspectorBtn.onClick = { [weak self] in self?.windowState.toggleInspector() }
 
         for v: NSView in [favoriteBtn, moreBtn, speakersBtn, volumeGroup, fullscreenBtn, inspectorBtn] {
             trailingGroup.addSubview(v)
@@ -453,21 +462,28 @@ final class AppKitNowPlayingBarView: NSView {
         let newFit = Fit(unscaledWidth: pillW / max(0.85, s))
         if newFit != fit {
             fit = newFit
-            timeLabel.isHidden = (fit == .noTime)
+            timeLabel.isHidden = (fit != .everything && fit != .noVolume)
             volumeGroup.isHidden = (fit != .everything)
+            let hideOuterTransport = (fit == .compact || fit == .ultraCompact)
+            shuffleBtn.isHidden = hideOuterTransport
+            repeatBtn.isHidden = hideOuterTransport
+            let ultra = (fit == .ultraCompact)
+            speakersBtn.isHidden = ultra
+            fullscreenBtn.isHidden = ultra
         }
 
-        let leadPad: CGFloat = 16
-        let trailPad: CGFloat = 18
+        let compactLayout = (fit == .compact || fit == .ultraCompact)
+        let leadPad: CGFloat = compactLayout ? 10 : 16
+        let trailPad: CGFloat = compactLayout ? 12 : 18
         let midY = pillH * 0.5
 
         // Left transport group
-        let tGap = 4 * s
-        let smallSz = (34 * s).rounded()
-        let playSz = (42 * s).rounded()
+        let tGap = (compactLayout ? 2 : 4) * s
+        let smallSz = ((compactLayout ? 30 : 34) * s).rounded()
+        let playSz = ((compactLayout ? 36 : 42) * s).rounded()
         let tH = max(smallSz, playSz)
         var tx: CGFloat = 0
-        for (btn, sz) in [(shuffleBtn, smallSz), (prevBtn, smallSz), (playPauseBtn, playSz), (nextBtn, smallSz), (repeatBtn, smallSz)] {
+        for (btn, sz) in [(shuffleBtn, smallSz), (prevBtn, smallSz), (playPauseBtn, playSz), (nextBtn, smallSz), (repeatBtn, smallSz)] where !btn.isHidden {
             let f = NSRect(x: tx, y: (tH - sz) * 0.5, width: sz, height: sz)
             if btn.frame != f { btn.frame = f }
             tx += sz + tGap
@@ -477,11 +493,11 @@ final class AppKitNowPlayingBarView: NSView {
         if transportGroup.frame != tgFrame { transportGroup.frame = tgFrame }
 
         // Right trailing group
-        let rGap: CGFloat = 4
-        let iconSz: CGFloat = 34
+        let rGap: CGFloat = compactLayout ? 2 : 4
+        let iconSz: CGFloat = fit == .ultraCompact ? 28 : 34
         let volW: CGFloat = 18 + 6 + 84 + 8
         var rx: CGFloat = 0
-        for btn in [favoriteBtn, moreBtn, speakersBtn] {
+        for btn in [favoriteBtn, moreBtn, speakersBtn] where !btn.isHidden {
             let f = NSRect(x: rx, y: 0, width: iconSz, height: iconSz)
             if btn.frame != f { btn.frame = f }
             rx += iconSz + rGap
@@ -495,7 +511,7 @@ final class AppKitNowPlayingBarView: NSView {
             if volumeSlider.frame != slF { volumeSlider.frame = slF }
             rx += volW + rGap
         }
-        for btn in [fullscreenBtn, inspectorBtn] {
+        for btn in [fullscreenBtn, inspectorBtn] where !btn.isHidden {
             let f = NSRect(x: rx, y: 0, width: iconSz, height: iconSz)
             if btn.frame != f { btn.frame = f }
             rx += iconSz + rGap
@@ -505,19 +521,20 @@ final class AppKitNowPlayingBarView: NSView {
         if trailingGroup.frame != rgFrame { trailingGroup.frame = rgFrame }
 
         // Center group (artwork + track info + time + seek slider)
-        let groupGap = 6 * s
+        let groupGap = (compactLayout ? 4 : 6) * s
         let centerX = tgFrame.maxX + groupGap
         let centerW = max(60, rgFrame.minX - groupGap - centerX)
-        let artSz = (46 * s).rounded()
+        let artSz = ((compactLayout ? 38 : 46) * s).rounded()
         let centerH = max(artSz, 46)
         let cgFrame = NSRect(x: centerX, y: midY - centerH * 0.5, width: centerW, height: centerH)
         if centerGroup.frame != cgFrame { centerGroup.frame = cgFrame }
 
-        let artFrame = NSRect(x: 12, y: (centerH - artSz) * 0.5, width: artSz, height: artSz)
+        let artLead: CGFloat = compactLayout ? 6 : 12
+        let artFrame = NSRect(x: artLead, y: (centerH - artSz) * 0.5, width: artSz, height: artSz)
         if artButton.frame != artFrame { artButton.frame = artFrame }
 
-        let textX = artFrame.maxX + 12 * s
-        let textW = max(20, centerW - 12 - textX)
+        let textX = artFrame.maxX + (compactLayout ? 8 : 12) * s
+        let textW = max(20, centerW - artLead - textX)
         let sliderH: CGFloat = 12
         let sliderY = centerH - sliderH + 1
 
@@ -582,7 +599,7 @@ final class AppKitNowPlayingBarView: NSView {
             _ = vm.sliderRefused
             _ = vm.displayedDurationMs
             _ = self.session.store.favoriteTrackIds
-            _ = self.windowState.isInspectorPresented
+            _ = self.windowState.effectiveInspectorPresented
             _ = self.windowState.isFullScreenPlayer
             _ = AppRenderLifecycle.shared.isWindowVisible
             _ = AppRenderLifecycle.shared.isPanelReflowing
@@ -708,10 +725,19 @@ final class AppKitNowPlayingBarView: NSView {
             errorLabel.isHidden = true
             titleLabel.isHidden = (track == nil)
             artistLabel.isHidden = (track == nil)
-            timeLabel.isHidden = (fit == .noTime)
+            timeLabel.isHidden = (track == nil || (fit != .everything && fit != .noVolume))
             if let track {
+                let nextTrackKey = "\(track.name)|\(track.artistName)"
+                let shouldAnimateText = (lastDisplayedTrackKey != nil && lastDisplayedTrackKey != nextTrackKey)
+                lastDisplayedTrackKey = nextTrackKey
+                if shouldAnimateText {
+                    Self.animateTrackTextSwap(on: titleLabel)
+                    Self.animateTrackTextSwap(on: artistLabel)
+                }
                 titleLabel.stringValue = track.name
                 artistLabel.configure(text: track.artistName, isClickable: track.artistId != nil)
+            } else {
+                lastDisplayedTrackKey = nil
             }
         }
 
@@ -730,7 +756,11 @@ final class AppKitNowPlayingBarView: NSView {
         )
         favoriteBtn.setAccessibilityIdentifier(isFav ? "action.remove_favorite" : "action.add_favorite")
 
-        moreBtn.isHidden = (track == nil)
+        let hideMore = (track == nil)
+        if moreBtn.isHidden != hideMore {
+            moreBtn.isHidden = hideMore
+            needsLayout = true
+        }
         moreBtn.configure(
             symbol: showPlaylistAddedSuccess ? Self.symCheckmark : Self.symEllipsis,
             pointSize: 14.5,
@@ -776,7 +806,7 @@ final class AppKitNowPlayingBarView: NSView {
             isEnabled: true,
         )
 
-        let inspOpen = windowState.isInspectorPresented
+        let inspOpen = windowState.effectiveInspectorPresented
         inspectorBtn.configure(
             symbol: Self.symSidebarRight,
             pointSize: 15,
@@ -797,40 +827,80 @@ final class AppKitNowPlayingBarView: NSView {
     private func updateArtwork(track: Track?, size: CGFloat, isDark: Bool) {
         let scale = window?.backingScaleFactor ?? 2.0
         let url = track?.images.url(for: size, scale: scale)
-        let key = url.map { "\($0.absoluteString)#\(Int(size))#\(isDark ? 1 : 0)" } ?? "placeholder#\(Int(size))#\(isDark ? 1 : 0)"
+        let urlString = url?.absoluteString
+        let key = urlString.map { "\($0)#\(Int(size))#\(isDark ? 1 : 0)" } ?? "placeholder#\(Int(size))#\(isDark ? 1 : 0)"
         guard key != currentArtworkKey else { return }
+        let prevURLString = currentArtworkURLString
+        let isTrackChange = (prevURLString != urlString)
+        let hadPrevious = (currentArtworkKey != nil)
         currentArtworkKey = key
+        currentArtworkURLString = urlString
         artworkTask?.cancel()
 
         guard let url else {
-            artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark))
+            artButton.setImage(
+                AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark),
+                animated: hadPrevious && isTrackChange,
+            )
             return
         }
         let maxPx = max(64, Int((size * scale).rounded()))
         if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: maxPx) {
-            artButton.setImage(hit)
+            artButton.setImage(hit, animated: hadPrevious && isTrackChange)
             return
         }
-        artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark))
+        // Keep the previous track's artwork visible while decoding to avoid flashing a placeholder.
+        if !hadPrevious {
+            artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark), animated: false)
+        }
         artworkTask = Task { @MainActor [weak self] in
             guard let img = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: maxPx),
                   !Task.isCancelled,
                   let self,
                   self.currentArtworkKey == key
             else { return }
-            self.artButton.setImage(img)
+            self.artButton.setImage(img, animated: hadPrevious && isTrackChange)
         }
+    }
+
+    private static func animateTrackTextSwap(on view: NSView) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.28
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: "trackTextFade")
+
+        let rise = CABasicAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = 6.0
+        rise.toValue = 0.0
+        rise.duration = 0.30
+        rise.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        rise.isRemovedOnCompletion = true
+        layer.add(rise, forKey: "trackTextRise")
     }
 
     private func updateProgressUI() {
         let liveMs = Double(playbackViewModel.interpolatedPositionMs)
         let shownMs = isSeeking ? dragPositionMs : liveMs
         let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
+        let durInt = Int(durationMs)
         let maxVal = max(1, durationMs)
         if !isSeeking {
             seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(shownMs, maxVal))
         }
         if !timeLabel.isHidden {
+            let shouldAnimateDuration = (lastDisplayedDurationMs != nil && lastDisplayedDurationMs != durInt && durInt > 0)
+            lastDisplayedDurationMs = durInt
+            if shouldAnimateDuration {
+                timeLabel.wantsLayer = true
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.24
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                timeLabel.layer?.add(fade, forKey: "durationFade")
+            }
             timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(shownMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
         }
     }
@@ -1279,6 +1349,8 @@ private final class DockIconButton: NSView {
 /// Pure CALayer artwork button matching SwiftUI NowPlayingBarView artwork hover 1:1.
 private final class DockArtworkButton: NSView {
     private let artLayer = CALayer()
+    private let outgoingImageLayer = CALayer()
+    private let imageLayer = CALayer()
     private let overlayLayer = CALayer()
     private let overlayIconLayer = CALayer()
     private var trackingArea: NSTrackingArea?
@@ -1291,11 +1363,18 @@ private final class DockArtworkButton: NSView {
         layer?.masksToBounds = false
 
         artLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        artLayer.contentsGravity = .resizeAspectFill
         artLayer.cornerRadius = 6
         artLayer.cornerCurve = .continuous
         artLayer.masksToBounds = true
         layer?.addSublayer(artLayer)
+
+        outgoingImageLayer.contentsGravity = .resizeAspectFill
+        outgoingImageLayer.opacity = 0
+        artLayer.addSublayer(outgoingImageLayer)
+
+        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        artLayer.addSublayer(imageLayer)
 
         overlayLayer.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
         overlayLayer.cornerRadius = 6
@@ -1327,6 +1406,9 @@ private final class DockArtworkButton: NSView {
         let s = window?.backingScaleFactor ?? 2.0
         artLayer.bounds = bounds
         artLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        outgoingImageLayer.frame = artLayer.bounds
+        imageLayer.bounds = artLayer.bounds
+        imageLayer.position = CGPoint(x: artLayer.bounds.midX, y: artLayer.bounds.midY)
         overlayLayer.frame = artLayer.bounds
         overlayIconLayer.frame = overlayLayer.bounds
         overlayIconLayer.contentsScale = s
@@ -1343,16 +1425,62 @@ private final class DockArtworkButton: NSView {
         return t
     }
 
-    func setImage(_ image: NSImage?) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+    func setImage(_ image: NSImage?, animated: Bool = false) {
+        let nextContents: Any?
         if let image {
             var r = NSRect(origin: .zero, size: image.size)
-            artLayer.contents = image.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? image
+            nextContents = image.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? image
         } else {
-            artLayer.contents = nil
+            nextContents = nil
         }
-        CATransaction.commit()
+
+        let prevContents = imageLayer.contents
+        if animated, prevContents != nil {
+            let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingImageLayer.removeAllAnimations()
+            imageLayer.removeAllAnimations()
+            outgoingImageLayer.contents = prevContents
+            outgoingImageLayer.opacity = 1
+            imageLayer.contents = nextContents
+            imageLayer.opacity = 1
+            imageLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
+
+            let fadeOut = CABasicAnimation(keyPath: "opacity")
+            fadeOut.fromValue = 1.0
+            fadeOut.toValue = 0.0
+            fadeOut.duration = 0.36
+            fadeOut.timingFunction = ease
+            outgoingImageLayer.opacity = 0
+            outgoingImageLayer.add(fadeOut, forKey: "artOut")
+
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = 0.0
+            fadeIn.toValue = 1.0
+            fadeIn.duration = 0.38
+            fadeIn.timingFunction = ease
+            imageLayer.add(fadeIn, forKey: "artIn")
+
+            let scaleIn = CABasicAnimation(keyPath: "transform.scale")
+            scaleIn.fromValue = 0.95
+            scaleIn.toValue = 1.0
+            scaleIn.duration = 0.40
+            scaleIn.timingFunction = ease
+            imageLayer.add(scaleIn, forKey: "artScaleIn")
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingImageLayer.removeAllAnimations()
+            imageLayer.removeAllAnimations()
+            outgoingImageLayer.contents = nil
+            outgoingImageLayer.opacity = 0
+            imageLayer.contents = nextContents
+            imageLayer.opacity = 1
+            imageLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
+        }
     }
 
     override func updateTrackingAreas() {

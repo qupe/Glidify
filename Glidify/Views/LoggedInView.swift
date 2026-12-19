@@ -74,9 +74,17 @@ struct LoggedInView: View {
                     windowState: windowState,
                     player: player,
                     playbackViewModel: playbackViewModel,
-                    isSidebarVisible: windowState.isSidebarVisible,
+                    isSidebarVisible: windowState.effectiveSidebarVisible,
                     isThreeColumn: navigationCoordinator.needsThreeColumnLayout,
-                    isInspectorPresented: windowState.isInspectorPresented,
+                    isInspectorPresented: windowState.effectiveInspectorPresented,
+                    userWantsSidebar: windowState.isSidebarVisible,
+                    userWantsInspector: windowState.isInspectorPresented,
+                    isSidebarAutoCollapsed: windowState.isSidebarAutoCollapsed,
+                    isInspectorAutoCollapsed: windowState.isInspectorAutoCollapsed,
+                    suspendSidebarAuto: windowState.isAutoCollapseSuspendedForSidebar,
+                    suspendInspectorAuto: windowState.isAutoCollapseSuspendedForInspector,
+                    manualSidebarOverrideWidth: windowState.manualSidebarOverrideWidth,
+                    manualInspectorOverrideWidth: windowState.manualInspectorOverrideWidth,
                     mountedLibrarySections: mountedLibrarySections,
                     activeNavigationItem: navigationCoordinator.selectedNavigationItem,
                     initialSidebarWidth: sidebarWidth,
@@ -147,8 +155,8 @@ struct LoggedInView: View {
             if debugPrefs.isPerformanceHUDEnabled && !windowState.isMiniPlayerMode {
                 DebugPerformanceOverlay(
                     activeContext: currentDebugContextLabel,
-                    inspectorOpen: windowState.isInspectorPresented,
-                    sidebarOpen: windowState.isSidebarVisible,
+                    inspectorOpen: windowState.effectiveInspectorPresented,
+                    sidebarOpen: windowState.effectiveSidebarVisible,
                     isPlaying: playbackViewModel.isPlaying,
                     uiScale: s,
                     entitySummaryProvider: {
@@ -162,7 +170,7 @@ struct LoggedInView: View {
             }
         }
         .frame(
-            minWidth: windowState.isMiniPlayerMode ? nil : 820,
+            minWidth: windowState.isMiniPlayerMode ? nil : 720,
             minHeight: windowState.isMiniPlayerMode ? nil : 540,
         )
         .background(

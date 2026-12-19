@@ -118,61 +118,66 @@ struct NowPlayingInspector: View {
             Button {
                 windowState.enterFullScreenPlayer()
             } label: {
-                Artwork(
-                    images: track.images,
-                    size: heroSize,
-                    shape: AnyShape(.rect(cornerRadius: 12)),
-                    symbol: "music.note",
-                    symbolFont: .system(size: 64),
-                )
-                .overlay {
-                    if isHoveringArt {
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(.black.opacity(0.36))
-                            .overlay {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
+                InspectorHeroArtwork(images: track.images, size: heroSize)
+                    .overlay {
+                        if isHoveringArt {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(.black.opacity(0.36))
+                                .overlay {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                        }
                     }
-                }
-                .scaleEffect(isHoveringArt ? 1.02 : 1.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isHoveringArt)
+                    .scaleEffect(isHoveringArt ? 1.02 : 1.0)
+                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isHoveringArt)
             }
             .buttonStyle(.plain)
             .onHover { isHoveringArt = $0 }
             .help("full_screen_player.menu")
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(track.name)
-                    .font(.title2.bold())
-                if let artistId = track.artistId {
-                    ClickableMetadataText(text: track.artistName, font: .body) {
-                        navigationCoordinator.navigateToArtistSection(artistId: artistId)
-                    }
-                } else {
-                    Text(track.artistName)
-                        .foregroundStyle(.secondary)
-                }
-                if let albumName = track.albumName {
-                    if let albumId = track.albumId {
-                        ClickableMetadataText(
-                            text: albumName,
-                            font: .subheadline,
-                            baseColor: Color.secondary.opacity(0.75),
-                            hoverColor: .primary,
-                        ) {
-                            navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.name)
+                        .font(.title2.bold())
+                    if let artistId = track.artistId {
+                        ClickableMetadataText(text: track.artistName, font: .body) {
+                            navigationCoordinator.navigateToArtistSection(artistId: artistId)
                         }
                     } else {
-                        Text(albumName)
-                            .font(.subheadline)
-                            .foregroundStyle(.tertiary)
+                        Text(track.artistName)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let albumName = track.albumName {
+                        if let albumId = track.albumId {
+                            ClickableMetadataText(
+                                text: albumName,
+                                font: .subheadline,
+                                baseColor: Color.secondary.opacity(0.75),
+                                hoverColor: .primary,
+                            ) {
+                                navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+                            }
+                        } else {
+                            Text(albumName)
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+                .id(track.id)
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 6)),
+                        removal: .opacity.combined(with: .offset(y: -6)),
+                    ),
+                )
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .clipped()
             .lineLimit(1)
+            .animation(.easeInOut(duration: 0.30), value: track.id)
         }
         .frame(width: heroSize, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
@@ -323,6 +328,67 @@ private struct StaticInspectorBlurredArt: View, Equatable {
     }
 }
 
+private struct InspectorHeroArtwork: View {
+    let images: ImageSet
+    let size: CGFloat
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var displayedImage: Image?
+    @State private var displayedKey: String?
+
+    var body: some View {
+        ZStack {
+            Group {
+                if let displayedImage {
+                    displayedImage
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 64))
+                                .foregroundStyle(.secondary.opacity(0.45))
+                        }
+                }
+            }
+            .id(displayedKey ?? "empty")
+            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        }
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .animation(.easeInOut(duration: 0.42), value: displayedKey)
+        .task(id: images) {
+            guard let url = images.url(for: size, scale: displayScale) else {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    displayedImage = nil
+                    displayedKey = nil
+                }
+                return
+            }
+            let key = url.absoluteString
+            guard key != displayedKey else { return }
+            let maxPx = max(256, Int((size * displayScale).rounded()))
+            if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: maxPx) {
+                withAnimation(displayedKey == nil ? nil : .easeInOut(duration: 0.42)) {
+                    displayedImage = Image(nsImage: hit)
+                    displayedKey = key
+                }
+                return
+            }
+            if let loaded = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: maxPx),
+               !Task.isCancelled
+            {
+                withAnimation(displayedKey == nil ? nil : .easeInOut(duration: 0.42)) {
+                    displayedImage = Image(nsImage: loaded)
+                    displayedKey = key
+                }
+            }
+        }
+    }
+}
+
 private struct InspectorShimmerBackdrop: View {
     let palette: [Color]
     let artImage: Image?
@@ -330,20 +396,18 @@ private struct InspectorShimmerBackdrop: View {
     let isPlaying: Bool
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
+    @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
 
     var body: some View {
-        let c0 = palette.indices.contains(0) ? palette[0] : ArtworkColorExtractor.defaultPalette[0]
-        let c1 = palette.indices.contains(1) ? palette[1] : ArtworkColorExtractor.defaultPalette[1]
-        let c2 = palette.indices.contains(2) ? palette[2] : ArtworkColorExtractor.defaultPalette[2]
-        let c3 = palette.indices.contains(3) ? palette[3] : ArtworkColorExtractor.defaultPalette[3]
-
-        let l0 = ArtworkColorExtractor.luminousVariant(of: c0)
-        let l1 = ArtworkColorExtractor.luminousVariant(of: c1)
-        let l2 = ArtworkColorExtractor.luminousVariant(of: c2)
-        let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
-
         TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isPlaying)) { context in
             let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
+            let blended = transition.sample(at: context.date)
+            let c0 = blended.base[0]
+            let c3 = blended.base[3]
+            let l0 = blended.luminous[0]
+            let l1 = blended.luminous[1]
+            let l2 = blended.luminous[2]
+            let l3 = blended.luminous[3]
 
             Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
                 let w = size.width
@@ -361,24 +425,11 @@ private struct InspectorShimmerBackdrop: View {
                     ),
                 )
 
-                if let artImage {
-                    let resolved = ctx.resolve(artImage)
-                    let srcW = max(resolved.size.width, 1)
-                    let srcH = max(resolved.size.height, 1)
-                    let fillScale = max(w / srcW, h / srcH)
-                    let drawRect = CGRect(
-                        x: -srcW * fillScale * 0.5,
-                        y: -srcH * fillScale * 0.5,
-                        width: srcW * fillScale,
-                        height: srcH * fillScale,
-                    )
-                    var artCtx = ctx
-                    artCtx.blendMode = .screen
-                    artCtx.opacity = 0.38
-                    artCtx.translateBy(x: w * 0.5 + cos(t * 0.55) * 20, y: h * 0.5 + sin(t * 0.46) * 20)
-                    artCtx.rotate(by: .degrees(t * 14.0))
-                    artCtx.scaleBy(x: 1.52, y: 1.52)
-                    artCtx.draw(resolved, in: drawRect)
+                if blended.progress < 1.0, let fromImg = blended.fromImage {
+                    Self.drawSoftArt(in: &ctx, image: fromImg, size: size, phase: t, opacity: 0.38 * (1.0 - blended.progress))
+                }
+                if let toImg = blended.toImage {
+                    Self.drawSoftArt(in: &ctx, image: toImg, size: size, phase: t, opacity: 0.38 * blended.progress)
                 }
 
                 var orbs = ctx
@@ -398,7 +449,40 @@ private struct InspectorShimmerBackdrop: View {
                 )
             }
         }
+        .onAppear {
+            transition.snap(palette: palette, image: artImage)
+        }
+        .onChange(of: artKey) { _, _ in
+            if isPlaying {
+                transition.begin(toPalette: palette, toImage: artImage, duration: 0.70)
+            } else {
+                transition.snap(palette: palette, image: artImage)
+            }
+        }
         .allowsHitTesting(false)
+    }
+
+    private static func drawSoftArt(in ctx: inout GraphicsContext, image: Image, size: CGSize, phase t: Double, opacity: Double) {
+        guard opacity > 0.004 else { return }
+        let w = size.width
+        let h = size.height
+        let resolved = ctx.resolve(image)
+        let srcW = max(resolved.size.width, 1)
+        let srcH = max(resolved.size.height, 1)
+        let fillScale = max(w / srcW, h / srcH)
+        let drawRect = CGRect(
+            x: -srcW * fillScale * 0.5,
+            y: -srcH * fillScale * 0.5,
+            width: srcW * fillScale,
+            height: srcH * fillScale,
+        )
+        var artCtx = ctx
+        artCtx.blendMode = .screen
+        artCtx.opacity = opacity
+        artCtx.translateBy(x: w * 0.5 + cos(t * 0.55) * 20, y: h * 0.5 + sin(t * 0.46) * 20)
+        artCtx.rotate(by: .degrees(t * 14.0))
+        artCtx.scaleBy(x: 1.52, y: 1.52)
+        artCtx.draw(resolved, in: drawRect)
     }
 
     private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {

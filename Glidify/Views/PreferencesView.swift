@@ -16,7 +16,7 @@ struct PreferencesView: View {
         TabView {
             Tab("preferences.general", systemImage: "gearshape") {
                 GeneralSettingsView()
-                    .settingsPage(height: 590)
+                    .settingsPage(height: 730)
             }
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
@@ -52,6 +52,9 @@ private extension View {
 
 private struct GeneralSettingsView: View {
     @AppStorage(AppearanceMode.storageKey) private var appearanceMode: AppearanceMode = .system
+    @AppStorage(MenuBarPlayerController.enabledStorageKey) private var showMenuBarPlayer = true
+    @AppStorage(MenuBarPlayerLayoutMode.storageKey) private var menuBarLayoutRaw = MenuBarPlayerLayoutMode.compact.rawValue
+    @AppStorage(MenuBarPlayerBackdropStyle.storageKey) private var menuBarBackdropRaw = MenuBarPlayerBackdropStyle.gradient.rawValue
     @State private var accentState = AccentColorState.shared
     @State private var scaleState = UIScaleState.shared
     private let startpagePrefs = StartpagePreferences.shared
@@ -186,6 +189,54 @@ private struct GeneralSettingsView: View {
                 Toggle("preferences.startpage.recommended_stations", isOn: Bindable(startpagePrefs).showRecommendedStations)
             } header: {
                 Text("preferences.startpage.section")
+            }
+
+            Section {
+                Toggle(
+                    "Show mini player in menu bar",
+                    isOn: Binding(
+                        get: { showMenuBarPlayer },
+                        set: { newValue in
+                            showMenuBarPlayer = newValue
+                            MenuBarPlayerController.shared.isEnabled = newValue
+                        },
+                    ),
+                )
+                Picker(
+                    "Player size",
+                    selection: Binding(
+                        get: { MenuBarPlayerLayoutMode(rawValue: menuBarLayoutRaw) ?? .compact },
+                        set: { newValue in
+                            menuBarLayoutRaw = newValue.rawValue
+                            MenuBarPlayerController.shared.layoutMode = newValue
+                        },
+                    ),
+                ) {
+                    ForEach(MenuBarPlayerLayoutMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!showMenuBarPlayer)
+
+                Picker(
+                    "Background",
+                    selection: Binding(
+                        get: { MenuBarPlayerBackdropStyle(rawValue: menuBarBackdropRaw) ?? .gradient },
+                        set: { newValue in
+                            menuBarBackdropRaw = newValue.rawValue
+                            MenuBarPlayerController.shared.backdropStyle = newValue
+                        },
+                    ),
+                ) {
+                    ForEach(MenuBarPlayerBackdropStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!showMenuBarPlayer)
+            } header: {
+                Text("Menu Bar")
             }
 
             Section {

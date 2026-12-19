@@ -244,7 +244,8 @@ struct FullScreenPlayerView: View {
     private func playerColumn(artSize: CGFloat) -> some View {
         VStack(spacing: 24) {
             BeatReactiveArtwork(
-                image: resolvedImage,
+                image: cachedArtImage,
+                artKey: cachedArtURL,
                 size: artSize,
                 glowColor: palette.first ?? .white,
                 isPlaying: effectiveIsPlaying,
@@ -264,45 +265,55 @@ struct FullScreenPlayerView: View {
 
     private var trackHeader: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(track?.name ?? String(localized: "inspector.nothing_playing"))
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(track?.name ?? String(localized: "inspector.nothing_playing"))
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
 
-                if let track {
-                    HStack(spacing: 6) {
-                        if let artistId = track.artistId {
-                            HoverLinkText(text: track.artistName) {
-                                windowState.exitFullScreenPlayer()
-                                navigationCoordinator.navigateToArtistSection(artistId: artistId)
-                            }
-                        } else {
-                            Text(track.artistName)
-                                .foregroundStyle(.white.opacity(0.68))
-                        }
-
-                        if let albumName = track.albumName, !albumName.isEmpty {
-                            Text(verbatim: "—")
-                                .foregroundStyle(.white.opacity(0.45))
-
-                            if let albumId = track.albumId {
-                                HoverLinkText(text: albumName) {
+                    if let track {
+                        HStack(spacing: 6) {
+                            if let artistId = track.artistId {
+                                HoverLinkText(text: track.artistName) {
                                     windowState.exitFullScreenPlayer()
-                                    navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+                                    navigationCoordinator.navigateToArtistSection(artistId: artistId)
                                 }
                             } else {
-                                Text(albumName)
+                                Text(track.artistName)
                                     .foregroundStyle(.white.opacity(0.68))
                             }
+
+                            if let albumName = track.albumName, !albumName.isEmpty {
+                                Text(verbatim: "—")
+                                    .foregroundStyle(.white.opacity(0.45))
+
+                                if let albumId = track.albumId {
+                                    HoverLinkText(text: albumName) {
+                                        windowState.exitFullScreenPlayer()
+                                        navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+                                    }
+                                } else {
+                                    Text(albumName)
+                                        .foregroundStyle(.white.opacity(0.68))
+                                }
+                            }
                         }
+                        .font(.system(size: 15, weight: .medium))
+                        .lineLimit(1)
                     }
-                    .font(.system(size: 15, weight: .medium))
-                    .lineLimit(1)
                 }
+                .id(track?.id ?? "empty")
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 8)),
+                        removal: .opacity.combined(with: .offset(y: -8)),
+                    ),
+                )
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .clipped()
+            .animation(.easeInOut(duration: 0.32), value: track?.id)
 
             if track != nil {
                 Button {
@@ -505,18 +516,10 @@ private struct SpicyMeshBackdrop: View {
     let isPlaying: Bool
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
+    @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
 
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
-        let c0 = palette.indices.contains(0) ? palette[0] : ArtworkColorExtractor.defaultPalette[0]
-        let c1 = palette.indices.contains(1) ? palette[1] : ArtworkColorExtractor.defaultPalette[1]
-        let c2 = palette.indices.contains(2) ? palette[2] : ArtworkColorExtractor.defaultPalette[2]
-        let c3 = palette.indices.contains(3) ? palette[3] : ArtworkColorExtractor.defaultPalette[3]
-
-        let l0 = ArtworkColorExtractor.luminousVariant(of: c0)
-        let l1 = ArtworkColorExtractor.luminousVariant(of: c1)
-        let l2 = ArtworkColorExtractor.luminousVariant(of: c2)
-        let l3 = ArtworkColorExtractor.luminousVariant(of: c3)
         let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
 
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { context in
@@ -524,6 +527,13 @@ private struct SpicyMeshBackdrop: View {
             let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
             let t = sample.phase
             let liveEnergy = sample.energy
+            let blended = transition.sample(at: context.date)
+            let c0 = blended.base[0]
+            let c3 = blended.base[3]
+            let l0 = blended.luminous[0]
+            let l1 = blended.luminous[1]
+            let l2 = blended.luminous[2]
+            let l3 = blended.luminous[3]
 
             Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
                 let w = size.width
@@ -542,33 +552,11 @@ private struct SpicyMeshBackdrop: View {
                     ),
                 )
 
-                if let artImage {
-                    let resolved = ctx.resolve(artImage)
-                    let srcW = max(resolved.size.width, 1)
-                    let srcH = max(resolved.size.height, 1)
-                    let fillScale = max(w / srcW, h / srcH)
-                    let drawRect = CGRect(
-                        x: -srcW * fillScale * 0.5,
-                        y: -srcH * fillScale * 0.5,
-                        width: srcW * fillScale,
-                        height: srcH * fillScale,
-                    )
-
-                    var art1 = ctx
-                    art1.opacity = 0.64
-                    art1.translateBy(x: w * 0.5 + cos(t * 0.55) * 46, y: h * 0.5 + sin(t * 0.45) * 34)
-                    art1.rotate(by: .degrees(t * 14.0))
-                    let s1 = 1.58 + 0.03 * liveEnergy
-                    art1.scaleBy(x: s1, y: s1)
-                    art1.draw(resolved, in: drawRect)
-
-                    var art2 = ctx
-                    art2.blendMode = .screen
-                    art2.opacity = 0.40
-                    art2.translateBy(x: w * 0.5 + sin(t * 0.42) * 42, y: h * 0.5 + cos(t * 0.50) * 32)
-                    art2.rotate(by: .degrees(-t * 11.0 + 125.0))
-                    art2.scaleBy(x: 1.48, y: 1.48)
-                    art2.draw(resolved, in: drawRect)
+                if blended.progress < 1.0, let fromImg = blended.fromImage {
+                    Self.drawArtLayers(in: &ctx, image: fromImg, size: size, phase: t, liveEnergy: liveEnergy, factor: 1.0 - blended.progress)
+                }
+                if let toImg = blended.toImage {
+                    Self.drawArtLayers(in: &ctx, image: toImg, size: size, phase: t, liveEnergy: liveEnergy, factor: blended.progress)
                 }
 
                 // Broad, overlapping soft color lobes blending with the artwork waves
@@ -590,7 +578,49 @@ private struct SpicyMeshBackdrop: View {
                 )
             }
         }
+        .onAppear {
+            transition.snap(palette: palette, image: artImage)
+        }
+        .onChange(of: artKey) { _, _ in
+            if active {
+                transition.begin(toPalette: palette, toImage: artImage, duration: 0.75)
+            } else {
+                transition.snap(palette: palette, image: artImage)
+            }
+        }
         .allowsHitTesting(false)
+    }
+
+    private static func drawArtLayers(in ctx: inout GraphicsContext, image: Image, size: CGSize, phase t: Double, liveEnergy: Double, factor: Double) {
+        guard factor > 0.004 else { return }
+        let w = size.width
+        let h = size.height
+        let resolved = ctx.resolve(image)
+        let srcW = max(resolved.size.width, 1)
+        let srcH = max(resolved.size.height, 1)
+        let fillScale = max(w / srcW, h / srcH)
+        let drawRect = CGRect(
+            x: -srcW * fillScale * 0.5,
+            y: -srcH * fillScale * 0.5,
+            width: srcW * fillScale,
+            height: srcH * fillScale,
+        )
+
+        var art1 = ctx
+        art1.opacity = 0.64 * factor
+        art1.translateBy(x: w * 0.5 + cos(t * 0.55) * 46, y: h * 0.5 + sin(t * 0.45) * 34)
+        art1.rotate(by: .degrees(t * 14.0))
+        let s1 = 1.58 + 0.03 * liveEnergy
+        art1.scaleBy(x: s1, y: s1)
+        art1.draw(resolved, in: drawRect)
+
+        var art2 = ctx
+        art2.blendMode = .screen
+        art2.opacity = 0.40 * factor
+        art2.translateBy(x: w * 0.5 + sin(t * 0.42) * 42, y: h * 0.5 + cos(t * 0.50) * 32)
+        art2.rotate(by: .degrees(-t * 11.0 + 125.0))
+        art2.scaleBy(x: 1.48, y: 1.48)
+        art2.draw(resolved, in: drawRect)
     }
 
     private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
@@ -619,6 +649,7 @@ private struct BeatReactiveArtwork: View {
     @Environment(PlaybackViewModel.self) private var playbackViewModel
 
     let image: Image?
+    let artKey: String?
     let size: CGFloat
     let glowColor: Color
     let isPlaying: Bool
@@ -640,24 +671,28 @@ private struct BeatReactiveArtwork: View {
             let tilt = kick * 0.24 * sin(idx * 1.9)
             let pulseScale = 1.0 + kick * 0.016 + bass * 0.005
 
-            Group {
-                if let image {
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: size, height: size)
-                        .clipShape(.rect(cornerRadius: 14))
-                } else {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(.white.opacity(0.08))
-                        .frame(width: size, height: size)
-                        .overlay {
-                            Image(systemName: "music.note")
-                                .font(.system(size: size * 0.22, weight: .light))
-                                .foregroundStyle(.white.opacity(0.35))
-                        }
+            ZStack {
+                Group {
+                    if let image {
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(.white.opacity(0.08))
+                            .overlay {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: size * 0.22, weight: .light))
+                                    .foregroundStyle(.white.opacity(0.35))
+                            }
+                    }
                 }
+                .id(artKey ?? "empty")
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: 14))
+            .animation(.easeInOut(duration: 0.55), value: artKey)
             .brightness(kick * 0.04)
             .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
             .background {

@@ -31,6 +31,7 @@ struct DetailTopBar: View {
     var trailingSearchReservedWidth: CGFloat = 0
     var sidebarVisibleOverride: Bool?
     var inspectorPresentedOverride: Bool?
+    var compactAlbumSort = false
     let onSubmitSearch: () -> Void
 
     @Environment(AppStore.self) private var store
@@ -138,7 +139,7 @@ struct DetailTopBar: View {
                 }
 
                 if isAlbumsSection {
-                    AlbumSortPicker(scale: s)
+                    AlbumSortPicker(scale: s, compact: compactAlbumSort)
                         .transition(
                             .asymmetric(
                                 insertion: .opacity.combined(with: .scale(scale: 0.86, anchor: .leading)),
@@ -147,7 +148,7 @@ struct DetailTopBar: View {
                         )
                 }
 
-                if let title {
+                if let title, !compactAlbumSort {
                     title.text
                         .font(.system(size: 14.5 * s, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -310,6 +311,7 @@ struct TopBarGlassCircleButton: View {
 
 private struct AlbumSortPicker: View {
     let scale: CGFloat
+    var compact = false
     @Environment(AlbumService.self) private var albumService
     @State private var isHovered = false
 
@@ -327,15 +329,19 @@ private struct AlbumSortPicker: View {
                 }
             }
         } label: {
-            HStack(spacing: 5 * scale) {
+            HStack(spacing: compact ? 0 : 5 * scale) {
                 Text(albumService.sort.title)
                     .font(.system(size: 12.5 * scale, weight: .medium))
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10 * scale, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: compact ? 0 : nil, alignment: .leading)
+                    .opacity(compact ? 0 : 1)
+                    .clipped()
+                Image(systemName: compact ? "arrow.up.arrow.down" : "chevron.up.chevron.down")
+                    .font(.system(size: (compact ? 12 : 10) * scale, weight: .semibold))
+                    .foregroundStyle(compact ? .primary : .secondary)
             }
-            .padding(.horizontal, 11 * scale)
-            .frame(height: 34 * scale)
+            .padding(.horizontal, compact ? 0 : 11 * scale)
+            .frame(minWidth: 34 * scale, minHeight: 34 * scale, maxHeight: 34 * scale)
             .glassEffect(.regular, in: .capsule)
             .scaleEffect(isHovered ? 1.03 : 1.0)
             .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)

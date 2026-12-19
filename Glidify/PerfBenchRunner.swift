@@ -23,6 +23,7 @@ final class PerfBenchRunner: NSObject {
     static let isReproMode = CommandLine.arguments.contains("--perf-repro-user")
     static let isAllMode = CommandLine.arguments.contains("--perf-bench-all")
     static let isPanelsMode = CommandLine.arguments.contains("--perf-bench-panels")
+    static let isAdaptiveVerifyMode = CommandLine.arguments.contains("--verify-adaptive-layout")
     static var active: PerfBenchRunner?
 
     private struct PhaseResult {
@@ -80,9 +81,15 @@ final class PerfBenchRunner: NSObject {
         windowState: WindowState,
         playbackViewModel: PlaybackViewModel,
     ) {
-        guard (isEnabled || isLyricsMode || isReproMode || isAllMode || isPanelsMode), active == nil else { return }
+        guard (isEnabled || isLyricsMode || isReproMode || isAllMode || isPanelsMode || isAdaptiveVerifyMode), active == nil else { return }
         let runner = PerfBenchRunner()
         active = runner
+        if isAdaptiveVerifyMode {
+            Task { @MainActor in
+                await runner.runAdaptiveVerify(store: store, coordinator: coordinator, windowState: windowState)
+            }
+            return
+        }
         Task { @MainActor in
             await runner.run(
                 store: store,
@@ -1426,5 +1433,108 @@ final class PerfBenchRunner: NSObject {
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), vm_size_t(count * MemoryLayout<thread_t>.stride))
         }
         return (totalCPU, mainCPU, memoryMB)
+    }
+
+    private func runAdaptiveVerify(
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+    ) async {
+        let logURL = Self.logsDir.appendingPathComponent("adaptive-verify.log")
+        let stepURL = Self.logsDir.appendingPathComponent("adaptive-verify-step.txt")
+        try? FileManager.default.removeItem(at: logURL)
+        try? FileManager.default.removeItem(at: stepURL)
+
+        let savedHUD = DebugHUDPreferences.shared.isPerformanceHUDEnabled
+        let savedSidebar = windowState.isSidebarVisible
+        let savedInspector = windowState.isInspectorPresented
+        DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+        windowState.isFullScreenPlayer = false
+        windowState.isSidebarVisible = true
+        windowState.isInspectorPresented = true
+
+        for _ in 0 ..< 60 {
+            if NSApp.mainWindow != nil, store.hasLoadedHome, !store.homeSections.isEmpty {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard let win = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first else {
+            try? "ERROR no window\n".write(to: stepURL, atomically: true, encoding: .utf8)
+            return
+        }
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+            try? await Task.sleep(for: .milliseconds(900))
+        }
+        let savedFrame = win.frame
+        let origin = NSPoint(x: 16, y: (win.screen?.visibleFrame.maxY ?? 940) - 820)
+        var diag = "DIAG init frame=\(win.frame) min=\(win.minSize) cmin=\(win.contentMinSize) max=\(win.maxSize) mask=\(win.styleMask.rawValue) zoomed=\(win.isZoomed) fs=\(win.styleMask.contains(.fullScreen))"
+        try? diag.write(to: logURL, atomically: true, encoding: .utf8)
+        if win.isZoomed { win.zoom(nil) }
+        win.setFrame(NSRect(x: origin.x, y: origin.y, width: 1100, height: 740), display: true, animate: false)
+        diag += "\nDIAG after1100 frame=\(win.frame) min=\(win.minSize) cmin=\(win.contentMinSize)"
+        try? diag.write(to: logURL, atomically: true, encoding: .utf8)
+
+        let steps: [(String, NavigationItem, CGFloat, CGFloat)] = [
+            ("sp_1440", .startpage, 1440, 820),
+            ("sp_1180", .startpage, 1180, 780),
+            ("sp_900", .startpage, 900, 740),
+            ("sp_720", .startpage, 720, 680),
+            ("sp_1440_restored", .startpage, 1440, 820),
+            ("alb_1440", .albums, 1440, 820),
+            ("alb_1320", .albums, 1320, 780),
+            ("alb_1000", .albums, 1000, 740),
+            ("alb_820", .albums, 820, 720),
+            ("alb_720", .albums, 720, 680),
+            ("alb_1440_restored", .albums, 1440, 820),
+        ]
+
+        var report: [String] = []
+        for (name, tab, w, h) in steps {
+            if coordinator.selectedNavigationItem != tab {
+                coordinator.selectNavigationItem(tab)
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            if tab == .albums, coordinator.selectedAlbumId == nil, let firstId = store.albums.keys.sorted().first {
+                coordinator.selectedAlbumId = firstId
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            let clampedW = min(w, (win.screen?.visibleFrame.width ?? 1470) - 20)
+            win.setFrame(NSRect(x: origin.x, y: origin.y, width: clampedW, height: h), display: true, animate: false)
+            try? await Task.sleep(for: .milliseconds(400))
+            let line = "\(name) winID=\(win.windowNumber) w=\(Int(win.frame.width)) h=\(Int(win.frame.height)) userSB=\(windowState.isSidebarVisible) userIN=\(windowState.isInspectorPresented) autoSB=\(windowState.isSidebarAutoCollapsed) autoIN=\(windowState.isInspectorAutoCollapsed) effSB=\(windowState.effectiveSidebarVisible) effIN=\(windowState.effectiveInspectorPresented)"
+            report.append(line)
+            try? line.write(to: stepURL, atomically: true, encoding: .utf8)
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+
+        // Test manual toggle while narrow (720pt) -> sidebar opens, inspector stays collapsed.
+        win.setFrame(NSRect(x: origin.x, y: origin.y, width: 720, height: 680), display: true, animate: false)
+        coordinator.selectNavigationItem(.startpage)
+        try? await Task.sleep(for: .milliseconds(350))
+        windowState.toggleSidebar()
+        try? await Task.sleep(for: .milliseconds(450))
+        let manualLine = "sp_720_manual_sb winID=\(win.windowNumber) w=\(Int(win.frame.width)) h=\(Int(win.frame.height)) userSB=\(windowState.isSidebarVisible) userIN=\(windowState.isInspectorPresented) autoSB=\(windowState.isSidebarAutoCollapsed) autoIN=\(windowState.isInspectorAutoCollapsed) effSB=\(windowState.effectiveSidebarVisible) effIN=\(windowState.effectiveInspectorPresented)"
+        report.append(manualLine)
+        try? manualLine.write(to: stepURL, atomically: true, encoding: .utf8)
+        try? await Task.sleep(for: .milliseconds(500))
+
+        // Restore window & prefs cleanly.
+        win.setFrame(savedFrame, display: true, animate: false)
+        windowState.isSidebarVisible = savedSidebar
+        windowState.isInspectorPresented = savedInspector
+        windowState.isSidebarAutoCollapsed = false
+        windowState.isInspectorAutoCollapsed = false
+        windowState.isAutoCollapseSuspendedForSidebar = false
+        windowState.isAutoCollapseSuspendedForInspector = false
+        DebugHUDPreferences.shared.isPerformanceHUDEnabled = savedHUD
+        coordinator.selectNavigationItem(.startpage)
+
+        let full = report.joined(separator: "\n") + "\n"
+        try? full.write(to: logURL, atomically: true, encoding: .utf8)
+        try? "DONE\n".write(to: stepURL, atomically: true, encoding: .utf8)
     }
 }

@@ -46,8 +46,17 @@ final class AppKitPagePromptState {
 }
 
 struct AppKitDocumentBridge<Page: AppKitScrollHostedPage>: NSViewRepresentable {
+    final class Coordinator {
+        var lastWidth: CGFloat = 0
+        var lastHeight: CGFloat = 0
+    }
+
     let page: Page
     let heightVersion: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context _: Context) -> Page {
         page
@@ -60,10 +69,20 @@ struct AppKitDocumentBridge<Page: AppKitScrollHostedPage>: NSViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Page, context _: Context) -> CGSize? {
-        let w = max(20, proposal.width ?? nsView.bounds.width)
-        let h = nsView.layoutDocumentForWidth(w)
-        return CGSize(width: w, height: max(1, h))
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Page, context: Context) -> CGSize? {
+        let propW = max(20, proposal.width ?? nsView.bounds.width)
+        let svW = nsView.enclosingScrollView?.contentView.bounds.width ?? 0
+        // Ignore speculative SwiftUI width probes that differ from the real scroll viewport so
+        // they never mutate AppKit subview frames or trigger infinite _postWindowNeedsUpdateConstraints loops.
+        let isSpeculative = svW > 20 && abs(propW - svW) > 0.5
+        if isSpeculative, context.coordinator.lastHeight > 1 {
+            return CGSize(width: propW, height: context.coordinator.lastHeight)
+        }
+        let targetW = svW > 20 ? svW : propW
+        let h = max(1, nsView.layoutDocumentForWidth(targetW))
+        context.coordinator.lastWidth = targetW
+        context.coordinator.lastHeight = h
+        return CGSize(width: propW, height: h)
     }
 }
 
@@ -106,6 +125,7 @@ struct AppKitFavoritesMatchedScrollHost<Page: AppKitScrollHostedPage>: View {
                 trailingSearchReservedWidth: reservedTrailing,
                 sidebarVisibleOverride: state.isSidebarVisible,
                 inspectorPresentedOverride: state.isInspectorPresented,
+                compactAlbumSort: state.isTopBarCompact,
                 onSubmitSearch: onSubmitSearch,
             )
         }
@@ -189,7 +209,7 @@ final class AppKitNativeSegmentedControl: NSView {
         self.host = NSHostingView(rootView: AnyView(EmptyView()))
         super.init(frame: .zero)
         host.safeAreaRegions = []
-        host.sizingOptions = [.intrinsicContentSize]
+        host.sizingOptions = []
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         host.rootView = AnyView(PickerView(
@@ -1075,9 +1095,13 @@ final class AppKitDetailHeaderView: NSView {
                 artistButton.frame = NSRect(x: textX, y: metaY, width: artistW, height: metaH)
                 if hasMetadata {
                     let metaX = textX + artistW + 4 * s
+                    metadataLabel.lineBreakMode = .byTruncatingTail
+                    metadataLabel.cell?.truncatesLastVisibleLine = true
                     metadataLabel.frame = NSRect(x: metaX, y: metaY, width: max(20, maxTextW - artistW - 4 * s), height: metaH)
                 }
             } else if hasMetadata {
+                metadataLabel.lineBreakMode = .byTruncatingTail
+                metadataLabel.cell?.truncatesLastVisibleLine = true
                 metadataLabel.frame = NSRect(x: textX, y: metaY, width: maxTextW, height: metaH)
             }
             bottomY = metaY
@@ -1504,19 +1528,23 @@ final class AppKitSectionHeaderView: NSView {
         let botPad = 10 * s
         let contentH = max(20, bounds.height - topPad - botPad)
         let titleH = max(18, ceil(titleLabel.font?.boundingRectForFont.height ?? 24))
-        let titleW = min(bounds.width - padX * 2, ceil(titleLabel.fittingSize.width))
-        titleLabel.frame = NSRect(x: padX, y: topPad + (contentH - titleH) * 0.5, width: titleW, height: titleH)
+        var maxTitleW = max(24, bounds.width - padX * 2)
 
         if let trailing = trailingView, !trailing.isHidden {
             let fit = trailing.fittingSize
-            let tw = min(max(60, bounds.width - padX * 2 - 80), fit.width > 1 ? fit.width : trailing.bounds.width)
+            let tw = min(max(60, bounds.width - padX * 2 - 48), fit.width > 1 ? fit.width : trailing.bounds.width)
             let th = max(16, fit.height > 1 ? fit.height : trailing.bounds.height)
+            let tx = bounds.width - padX - tw
             trailing.frame = NSRect(
-                x: bounds.width - padX - tw,
+                x: tx,
                 y: topPad + (contentH - th) * 0.5,
                 width: tw,
                 height: th,
             )
+            maxTitleW = max(24, tx - padX - 10 * s)
         }
+        titleLabel.lineBreakMode = .byTruncatingTail
+        let titleW = min(maxTitleW, ceil(titleLabel.fittingSize.width))
+        titleLabel.frame = NSRect(x: padX, y: topPad + (contentH - titleH) * 0.5, width: titleW, height: titleH)
     }
 }

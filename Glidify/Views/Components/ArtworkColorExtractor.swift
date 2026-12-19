@@ -244,6 +244,120 @@ final class BackdropPhaseClock {
     }
 }
 
+/// Smoothly interpolates 4-stop artwork palettes (plus luminous variants) and crossfades
+/// blurred artwork images inside SwiftUI `Canvas` views, where `.animation` does not interpolate.
+@MainActor
+final class BackdropColorTransition {
+    struct RGB {
+        let r: Double
+        let g: Double
+        let b: Double
+
+        var color: Color { Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0) }
+
+        static func from(_ color: Color) -> RGB {
+            let resolved = NSColor(color).usingColorSpace(.sRGB) ?? NSColor(red: 0.14, green: 0.15, blue: 0.20, alpha: 1.0)
+            return RGB(
+                r: Double(resolved.redComponent),
+                g: Double(resolved.greenComponent),
+                b: Double(resolved.blueComponent),
+            )
+        }
+
+        static func lerp(_ a: RGB, _ b: RGB, _ t: Double) -> RGB {
+            RGB(
+                r: a.r + (b.r - a.r) * t,
+                g: a.g + (b.g - a.g) * t,
+                b: a.b + (b.b - a.b) * t,
+            )
+        }
+    }
+
+    struct Sample {
+        let base: [Color]
+        let luminous: [Color]
+        let fromImage: Image?
+        let toImage: Image?
+        let progress: Double
+    }
+
+    private var fromBase: [RGB]
+    private var toBase: [RGB]
+    private var fromLuminous: [RGB]
+    private var toLuminous: [RGB]
+    private var fromImage: Image?
+    private var toImage: Image?
+    private var startDate: Date?
+    private var duration: TimeInterval = 0.70
+
+    init(palette: [Color], image: Image?) {
+        let base = Self.extractRGB(from: palette, luminous: false)
+        let lum = Self.extractRGB(from: palette, luminous: true)
+        fromBase = base
+        toBase = base
+        fromLuminous = lum
+        toLuminous = lum
+        fromImage = image
+        toImage = image
+    }
+
+    func snap(palette: [Color], image: Image?) {
+        let base = Self.extractRGB(from: palette, luminous: false)
+        let lum = Self.extractRGB(from: palette, luminous: true)
+        fromBase = base
+        toBase = base
+        fromLuminous = lum
+        toLuminous = lum
+        fromImage = image
+        toImage = image
+        startDate = nil
+    }
+
+    func begin(toPalette palette: [Color], toImage image: Image?, duration: TimeInterval = 0.70, at now: Date = Date()) {
+        let u = easedProgress(at: now)
+        fromBase = (0 ..< 4).map { RGB.lerp(fromBase[$0], toBase[$0], u) }
+        fromLuminous = (0 ..< 4).map { RGB.lerp(fromLuminous[$0], toLuminous[$0], u) }
+        // Keep the latest fully targeted image as outgoing when skipping tracks rapidly.
+        fromImage = toImage
+        toBase = Self.extractRGB(from: palette, luminous: false)
+        toLuminous = Self.extractRGB(from: palette, luminous: true)
+        toImage = image
+        self.duration = duration
+        startDate = now
+    }
+
+    func sample(at now: Date) -> Sample {
+        let u = easedProgress(at: now)
+        if u >= 1.0, startDate != nil {
+            fromBase = toBase
+            fromLuminous = toLuminous
+            fromImage = toImage
+            startDate = nil
+        }
+        return Sample(
+            base: (0 ..< 4).map { RGB.lerp(fromBase[$0], toBase[$0], u).color },
+            luminous: (0 ..< 4).map { RGB.lerp(fromLuminous[$0], toLuminous[$0], u).color },
+            fromImage: fromImage,
+            toImage: toImage,
+            progress: u,
+        )
+    }
+
+    private func easedProgress(at now: Date) -> Double {
+        guard let startDate else { return 1.0 }
+        let raw = min(1.0, max(0.0, now.timeIntervalSince(startDate) / max(0.01, duration)))
+        // Smoothstep ease-in-out for a calm color wash between tracks.
+        return raw * raw * (3.0 - 2.0 * raw)
+    }
+
+    private static func extractRGB(from palette: [Color], luminous: Bool) -> [RGB] {
+        (0 ..< 4).map { idx in
+            let color = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+            return RGB.from(luminous ? ArtworkColorExtractor.luminousVariant(of: color) : color)
+        }
+    }
+}
+
 /// Remembers the last displayed detail header palette and caches extracted palettes by URL
 /// so navigating from one artist/album to another transitions directly between their colors
 /// without flashing a fallback color in between.

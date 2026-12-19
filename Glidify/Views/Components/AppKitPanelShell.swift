@@ -93,6 +93,7 @@ final class AppKitPanelShellState {
     var pendingNewPlaylistTrackId: String?
     var trailingReservedWidthOverride: CGFloat?
     var searchWidthOverride: CGFloat?
+    var isTopBarCompact = false
 
     init(
         isSidebarVisible: Bool,
@@ -151,6 +152,7 @@ final class AppKitPanelShellState {
         if inspectorTier != source.inspectorTier { inspectorTier = source.inspectorTier }
         if isFilteringFavorites != source.isFilteringFavorites { isFilteringFavorites = source.isFilteringFavorites }
         if favoritesFilter != source.favoritesFilter { favoritesFilter = source.favoritesFilter }
+        if isTopBarCompact != source.isTopBarCompact { isTopBarCompact = source.isTopBarCompact }
     }
 }
 
@@ -166,6 +168,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
     let isSidebarVisible: Bool
     let isThreeColumn: Bool
     let isInspectorPresented: Bool
+    let userWantsSidebar: Bool
+    let userWantsInspector: Bool
+    let isSidebarAutoCollapsed: Bool
+    let isInspectorAutoCollapsed: Bool
+    let suspendSidebarAuto: Bool
+    let suspendInspectorAuto: Bool
+    let manualSidebarOverrideWidth: CGFloat
+    let manualInspectorOverrideWidth: CGFloat
     let mountedLibrarySections: Set<NavigationItem>
     let activeNavigationItem: NavigationItem?
     let initialSidebarWidth: CGFloat
@@ -225,6 +235,23 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             isInspectorPresented: isInspectorPresented,
             uiScale: uiScale,
         )
+        shell.userWantsSidebar = userWantsSidebar
+        shell.userWantsInspector = userWantsInspector
+        shell.isSidebarAutoCollapsed = isSidebarAutoCollapsed
+        shell.isInspectorAutoCollapsed = isInspectorAutoCollapsed
+        shell.suspendSidebarAuto = suspendSidebarAuto
+        shell.suspendInspectorAuto = suspendInspectorAuto
+        shell.manualSidebarOverrideWidth = manualSidebarOverrideWidth
+        shell.manualInspectorOverrideWidth = manualInspectorOverrideWidth
+        shell.onAutoCollapseChanged = { [weak ws = windowState] sideAuto, inspAuto, clearSideSuspend, clearInspSuspend, width in
+            ws?.applyAutoCollapse(
+                sidebarAutoCollapsed: sideAuto,
+                inspectorAutoCollapsed: inspAuto,
+                clearSidebarSuspend: clearSideSuspend,
+                clearInspectorSuspend: clearInspSuspend,
+                width: width,
+            )
+        }
         shell.onCommitSidebarWidth = { [weak coordinator = context.coordinator] w in
             coordinator?.parent.onCommitSidebarWidth(w)
         }
@@ -244,7 +271,10 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         coordinator.parent = self
         guard let state = coordinator.shellState else { return }
 
-        let visibilityChanged = old.isSidebarVisible != isSidebarVisible
+        let visibilityChanged = shell.isSidebarVisible != isSidebarVisible
+            || shell.isThreeColumn != isThreeColumn
+            || shell.isInspectorPresented != isInspectorPresented
+            || old.isSidebarVisible != isSidebarVisible
             || old.isThreeColumn != isThreeColumn
             || old.isInspectorPresented != isInspectorPresented
         let switchedPane = old.isThreeColumn != isThreeColumn
@@ -352,6 +382,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         }
 
         shell.uiScale = uiScale
+        shell.userWantsSidebar = userWantsSidebar
+        shell.userWantsInspector = userWantsInspector
+        shell.isSidebarAutoCollapsed = isSidebarAutoCollapsed
+        shell.isInspectorAutoCollapsed = isInspectorAutoCollapsed
+        shell.suspendSidebarAuto = suspendSidebarAuto
+        shell.suspendInspectorAuto = suspendInspectorAuto
+        shell.manualSidebarOverrideWidth = manualSidebarOverrideWidth
+        shell.manualInspectorOverrideWidth = manualInspectorOverrideWidth
         shell.isSidebarVisible = isSidebarVisible
         shell.isThreeColumn = isThreeColumn
         shell.isInspectorPresented = isInspectorPresented
@@ -450,9 +488,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 }
                 shell.layoutPanels(animated: false)
             }
-            shell.onUpdateReflowTopBar = { [weak state, weak twoState, weak threeState, weak startState, weak detailState, weak shell] reserved, searchW in
-                if let state, state.searchWidthOverride != searchW {
-                    state.searchWidthOverride = searchW
+            shell.onUpdateReflowTopBar = { [weak state, weak twoState, weak threeState, weak startState, weak detailState, weak shell] reserved, searchW, compactTop in
+                if let state {
+                    if state.searchWidthOverride != searchW {
+                        state.searchWidthOverride = searchW
+                    }
+                    if state.isTopBarCompact != compactTop {
+                        state.isTopBarCompact = compactTop
+                    }
                 }
                 guard let shell else { return }
                 let activePaneState: AppKitPanelShellState? = if !shell.isThreeColumn {
@@ -462,14 +505,24 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 } else {
                     threeState
                 }
-                if let activePaneState, activePaneState.trailingReservedWidthOverride != reserved {
-                    activePaneState.trailingReservedWidthOverride = reserved
+                if let activePaneState {
+                    if activePaneState.trailingReservedWidthOverride != reserved {
+                        activePaneState.trailingReservedWidthOverride = reserved
+                    }
+                    if activePaneState.isTopBarCompact != compactTop {
+                        activePaneState.isTopBarCompact = compactTop
+                    }
                 }
                 if reserved == nil {
                     for s in [twoState, threeState, startState, detailState] {
                         if let s, s.trailingReservedWidthOverride != nil {
                             s.trailingReservedWidthOverride = nil
                         }
+                    }
+                }
+                for s in [twoState, threeState, startState, detailState] {
+                    if let s, s.isTopBarCompact != compactTop {
+                        s.isTopBarCompact = compactTop
                     }
                 }
             }
@@ -889,6 +942,7 @@ private struct AppKitTwoColPaneView: View {
                 trailingSearchReservedWidth: reservedTrailing,
                 sidebarVisibleOverride: state.isSidebarVisible,
                 inspectorPresentedOverride: state.isInspectorPresented,
+                compactAlbumSort: state.isTopBarCompact,
                 onSubmitSearch: onSubmitSearch,
             )
         }
@@ -1000,6 +1054,7 @@ private struct AppKitThreeColPaneView: View {
                 trailingSearchReservedWidth: reservedTrailing,
                 sidebarVisibleOverride: state.isSidebarVisible,
                 inspectorPresentedOverride: state.isInspectorPresented,
+                compactAlbumSort: state.isTopBarCompact,
                 onSubmitSearch: onSubmitSearch,
             )
         }
@@ -1228,19 +1283,33 @@ final class AppKitPanelShellView: NSView {
     var hasMountedTwoCol: Bool
     var hasMountedThreeCol: Bool
     var isInspectorPresented: Bool
+    var userWantsSidebar: Bool = true
+    var userWantsInspector: Bool = false
+    var isSidebarAutoCollapsed = false
+    var isInspectorAutoCollapsed = false
+    var suspendSidebarAuto = false
+    var suspendInspectorAuto = false
+    var manualSidebarOverrideWidth: CGFloat = 0
+    var manualInspectorOverrideWidth: CGFloat = 0
     var uiScale: CGFloat
     var inspectorTier: InspectorTier = .regular
 
     var onCommitSidebarWidth: ((CGFloat) -> Void)?
     var onCommitLibraryWidth: ((CGFloat) -> Void)?
     var onTierChanged: ((InspectorTier) -> Void)?
-    var onUpdateReflowTopBar: ((CGFloat?, CGFloat?) -> Void)?
+    var onUpdateReflowTopBar: ((CGFloat?, CGFloat?, Bool) -> Void)?
+    var onAutoCollapseChanged: ((Bool, Bool, Bool, Bool, CGFloat) -> Void)?
     private var lastReflowReservedW: CGFloat?
     private var lastReflowSearchW: CGFloat?
-    private var pendingTopBarUpdate: (reserved: CGFloat?, searchW: CGFloat?)?
+    private var lastTopBarCompact = false
+    private var currentClampedSearchW: CGFloat?
+    private var pendingTopBarUpdate: (reserved: CGFloat?, searchW: CGFloat?, compactTop: Bool)?
     private var topBarUpdateScheduled = false
     private var pendingReflowFlag: Bool?
     private var reflowFlagScheduled = false
+    private var pendingAutoCollapse: (sideAuto: Bool, inspAuto: Bool, clearSide: Bool, clearInsp: Bool, width: CGFloat)?
+    private var autoCollapseScheduled = false
+    private var lastNotifiedAutoWidth: CGFloat = 0
 
     private var animationGeneration: UInt64 = 0
     private var lastReportedTier: InspectorTier = .regular
@@ -1679,8 +1748,9 @@ final class AppKitPanelShellView: NSView {
         ]
     }
 
-    private func scheduleTopBarUpdate(reserved: CGFloat?, searchW: CGFloat?) {
-        pendingTopBarUpdate = (reserved, searchW)
+    private func scheduleTopBarUpdate(reserved: CGFloat?, searchW: CGFloat?, compactTop: Bool? = nil) {
+        let resolvedCompact = compactTop ?? lastTopBarCompact
+        pendingTopBarUpdate = (reserved, searchW, resolvedCompact)
         guard !topBarUpdateScheduled else { return }
         topBarUpdateScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -1688,8 +1758,102 @@ final class AppKitPanelShellView: NSView {
             self.topBarUpdateScheduled = false
             guard let next = self.pendingTopBarUpdate else { return }
             self.pendingTopBarUpdate = nil
-            self.onUpdateReflowTopBar?(next.reserved, next.searchW)
+            self.onUpdateReflowTopBar?(next.reserved, next.searchW, next.compactTop)
         }
+    }
+
+    private func scheduleAutoCollapse(sideAuto: Bool, inspAuto: Bool, clearSide: Bool, clearInsp: Bool, width: CGFloat) {
+        let flagsChanged = sideAuto != isSidebarAutoCollapsed
+            || inspAuto != isInspectorAutoCollapsed
+            || clearSide
+            || clearInsp
+        guard flagsChanged || abs(width - lastNotifiedAutoWidth) > 12 else { return }
+        lastNotifiedAutoWidth = width
+        pendingAutoCollapse = (sideAuto, inspAuto, clearSide, clearInsp, width)
+        guard !autoCollapseScheduled else { return }
+        autoCollapseScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.autoCollapseScheduled = false
+            guard let next = self.pendingAutoCollapse else { return }
+            self.pendingAutoCollapse = nil
+            self.onAutoCollapseChanged?(next.sideAuto, next.inspAuto, next.clearSide, next.clearInsp, next.width)
+        }
+    }
+
+    private func resolveAutoCollapse(width W: CGFloat) -> (sideAuto: Bool, inspAuto: Bool, clearSide: Bool, clearInsp: Bool) {
+        let s = uiScale
+        let divW = AppKitPanelMetrics.dividerWidth
+        let sbTotal = scaledSidebarWidth() + divW
+        let libTotal = isThreeColumn ? (scaledLibraryWidth() + divW) : 0
+        let inspTotal = resolvedInspectorWidth() + 1
+        let hysteresis: CGFloat = 36 * s
+
+        // Only the right panel (Inspector) auto-collapses on narrow windows;
+        // the left sidebar stays under explicit user control.
+        let minCenterWithInsp: CGFloat = (isThreeColumn ? 560 : 680) * s
+
+        let clearSide = suspendSidebarAuto
+        var clearInsp = false
+
+        let effInspSuspend = suspendInspectorAuto && !(W < manualInspectorOverrideWidth - 24)
+        if suspendInspectorAuto && !effInspSuspend { clearInsp = true }
+
+        var nextInspAuto = false
+        if userWantsInspector {
+            let base = userWantsSidebar ? sbTotal : 0
+            let collapseAt = base + libTotal + inspTotal + minCenterWithInsp
+            let restoreAt = collapseAt + hysteresis
+            if effInspSuspend {
+                nextInspAuto = false
+                if W >= restoreAt { clearInsp = true }
+            } else {
+                nextInspAuto = isInspectorAutoCollapsed ? (W < restoreAt) : (W < collapseAt)
+            }
+        }
+
+        return (false, nextInspAuto, clearSide, clearInsp)
+    }
+
+    private func effectiveLibraryWidth(
+        windowWidth W: CGFloat,
+        sidebarEndX: CGFloat,
+        inspectorVisibleW: CGFloat,
+        sidebarVisible: Bool,
+    ) -> CGFloat {
+        let s = uiScale
+        let preferred = scaledLibraryWidth()
+        let minLib = AppKitPanelMetrics.libraryMinWidth * s
+        let divW = AppKitPanelMetrics.dividerWidth
+        // Keep enough room in the center pane for top-bar controls + search pill without overlapping.
+        let desiredCenter: CGFloat = (sidebarVisible ? 520 : 640) * s
+        let maxAllowed = max(minLib, W - sidebarEndX - inspectorVisibleW - divW - desiredCenter)
+        return min(preferred, maxAllowed)
+    }
+
+    private func clampedSearchWidth(
+        windowWidth W: CGFloat,
+        paneWidth: CGFloat,
+        sidebarVisible: Bool,
+        inspectorOpen: Bool,
+        compactTop: Bool,
+    ) -> CGFloat {
+        let s = uiScale
+        let base = resolvedSearchWidth()
+        if inspectorOpen {
+            let actionsMin: CGFloat = (isThreeColumn ? 176 : 108) * s
+            let leadingMin: CGFloat = sidebarVisible ? 14 * s : ((isThreeColumn ? 0 : 80) + 218 * s)
+            return max(120 * s, min(base, W - leadingMin - actionsMin - 24 * s))
+        }
+        let leadingOccupied: CGFloat = if sidebarVisible {
+            14 * s
+        } else {
+            (isThreeColumn ? 0 : 80) + 218 * s
+        }
+        let sortExtra: CGFloat = isThreeColumn ? (compactTop ? 42 * s : 132 * s) : 0
+        let actionsEstimate: CGFloat = isThreeColumn ? 196 * s : 118 * s
+        let available = paneWidth - leadingOccupied - sortExtra - actionsEstimate - 28 * s
+        return max(110 * s, min(base, available))
     }
 
     private func scheduleReflowFlag(_ reflowing: Bool) {
@@ -1715,7 +1879,7 @@ final class AppKitPanelShellView: NSView {
         if lastReflowReservedW != nil || lastReflowSearchW != nil {
             lastReflowReservedW = nil
             lastReflowSearchW = nil
-            scheduleTopBarUpdate(reserved: nil, searchW: nil)
+            scheduleTopBarUpdate(reserved: nil, searchW: currentClampedSearchW, compactTop: lastTopBarCompact)
         }
         if AppRenderLifecycle.shared.isPanelReflowing || pendingReflowFlag == true {
             scheduleReflowFlag(false)
@@ -1723,7 +1887,7 @@ final class AppKitPanelShellView: NSView {
     }
 
     private func pushReflowTopBarWidths(rightX: CGFloat) {
-        let closedSearchW = (inspectorTier == .regular ? 226 : 268) * uiScale
+        let closedSearchW = currentClampedSearchW ?? ((inspectorTier == .regular ? 226 : 268) * uiScale)
         let openSearchW = max(260 * uiScale, resolvedInspectorWidth() - 24 * uiScale)
         let p = reflowInspTotalW > 1 ? min(1, max(0, (bounds.width - rightX) / reflowInspTotalW)) : (isInspectorPresented ? 1 : 0)
         let reservedW = closedSearchW * (1 - p)
@@ -1733,7 +1897,7 @@ final class AppKitPanelShellView: NSView {
         if reservedChanged || searchChanged {
             lastReflowReservedW = reservedW
             lastReflowSearchW = searchW
-            scheduleTopBarUpdate(reserved: reservedW, searchW: searchW)
+            scheduleTopBarUpdate(reserved: reservedW, searchW: searchW, compactTop: lastTopBarCompact)
         }
     }
 
@@ -1782,8 +1946,8 @@ final class AppKitPanelShellView: NSView {
             libraryDrawerView.isHidden = !isThreeColumn
             syncContentVisibility()
         } else {
-            let groupX = left.current
-            let rightX = right.current
+            let groupX = left.current.rounded()
+            let rightX = right.current.rounded()
             let groupW = max(120, rightX - groupX)
             let barRegionW = max(240, groupW)
             let barHostW = reflowTargetBarFrame.width
@@ -1958,12 +2122,12 @@ final class AppKitPanelShellView: NSView {
 
     private func scaledSidebarWidth() -> CGFloat {
         let s = uiScale
-        return min(AppKitPanelMetrics.sidebarMaxWidth * s, max(AppKitPanelMetrics.sidebarMinWidth * s, sidebarWidth * s))
+        return min(AppKitPanelMetrics.sidebarMaxWidth * s, max(AppKitPanelMetrics.sidebarMinWidth * s, sidebarWidth * s)).rounded()
     }
 
     private func scaledLibraryWidth() -> CGFloat {
         let s = uiScale
-        return min(AppKitPanelMetrics.libraryMaxWidth * s, max(AppKitPanelMetrics.libraryMinWidth * s, libraryWidth * s))
+        return min(AppKitPanelMetrics.libraryMaxWidth * s, max(AppKitPanelMetrics.libraryMinWidth * s, libraryWidth * s)).rounded()
     }
 
     private func applyFrame(_ view: NSView, _ target: NSRect) {
@@ -2013,6 +2177,27 @@ final class AppKitPanelShellView: NSView {
         let barH = DetailTopBar.height(scale: s)
         let bleed = AppKitPanelMetrics.floatingBleed
 
+        // Evaluate adaptive panel auto-collapse (right -> left) before computing frames so
+        // live resizes never flash an overlapping frame even before SwiftUI's next update.
+        let adaptive = resolveAutoCollapse(width: W)
+        let effSidebarVisible = userWantsSidebar && !adaptive.sideAuto
+        let effInspectorPresented = userWantsInspector && !adaptive.inspAuto
+        if !animated {
+            scheduleAutoCollapse(
+                sideAuto: adaptive.sideAuto,
+                inspAuto: adaptive.inspAuto,
+                clearSide: adaptive.clearSide,
+                clearInsp: adaptive.clearInsp,
+                width: W,
+            )
+            isSidebarAutoCollapsed = adaptive.sideAuto
+            isInspectorAutoCollapsed = adaptive.inspAuto
+            if adaptive.clearSide { suspendSidebarAuto = false }
+            if adaptive.clearInsp { suspendInspectorAuto = false }
+            isSidebarVisible = effSidebarVisible
+            isInspectorPresented = effInspectorPresented
+        }
+
         let sidebarW = scaledSidebarWidth()
         let sidebarTotalW = sidebarW + divW
         let sidebarLeadX: CGFloat = isSidebarVisible ? 0 : -sidebarTotalW
@@ -2030,13 +2215,18 @@ final class AppKitPanelShellView: NSView {
             }
         }
 
-        let libraryW = scaledLibraryWidth()
-        let libraryTotalW = libraryW + divW
-
         let inspW = resolvedInspectorWidth()
         let inspTotalW = inspW + 1
         let inspLeadX: CGFloat = isInspectorPresented ? (W - inspTotalW) : W
         let inspVisibleW: CGFloat = isInspectorPresented ? inspTotalW : 0
+
+        let libraryW = effectiveLibraryWidth(
+            windowWidth: W,
+            sidebarEndX: sidebarEndX,
+            inspectorVisibleW: inspVisibleW,
+            sidebarVisible: isSidebarVisible,
+        )
+        let libraryTotalW = libraryW + divW
 
         let groupW = max(120, W - sidebarEndX - inspVisibleW)
         let backdropFrame = NSRect(x: sidebarEndX, y: 0, width: groupW, height: 315)
@@ -2065,7 +2255,30 @@ final class AppKitPanelShellView: NSView {
             height: barHostH,
         )
 
-        let searchW = resolvedSearchWidth()
+        let activePaneW = isThreeColumn ? threeColFrame.width : twoColFrame.width
+        let compactTop = isThreeColumn && (isSidebarVisible ? activePaneW < 590 * s : activePaneW < 780 * s)
+        let searchW = clampedSearchWidth(
+            windowWidth: W,
+            paneWidth: activePaneW,
+            sidebarVisible: isSidebarVisible,
+            inspectorOpen: isInspectorPresented,
+            compactTop: compactTop,
+        )
+        let baseSearchW = resolvedSearchWidth()
+        let searchOverride: CGFloat? = abs(searchW - baseSearchW) > 0.5 ? searchW : nil
+        let prevOverride = currentClampedSearchW
+        let compactChanged = compactTop != lastTopBarCompact
+        let overrideChanged = switch (prevOverride, searchOverride) {
+        case (nil, nil): false
+        case let (a?, b?): abs(a - b) > 0.5
+        default: true
+        }
+        currentClampedSearchW = searchOverride
+        lastTopBarCompact = compactTop
+        if (overrideChanged || compactChanged) && contentDisplayLink == nil {
+            let reservedOverride: CGFloat? = isInspectorPresented ? nil : searchOverride
+            scheduleTopBarUpdate(reserved: reservedOverride, searchW: searchOverride, compactTop: compactTop)
+        }
         let maxSearchW = max(430 * s, searchW)
         let searchH = 34 * s
         let searchY = max(5, (barH - searchH) * 0.5)
@@ -2080,7 +2293,7 @@ final class AppKitPanelShellView: NSView {
         let toggleX: CGFloat = if isSidebarVisible {
             max(84, sidebarW - 46 * s)
         } else if isThreeColumn {
-            libraryW + divW + 14 * s
+            max(80, libraryW) + divW + 14 * s
         } else {
             80 + 14 * s
         }
@@ -2093,7 +2306,7 @@ final class AppKitPanelShellView: NSView {
             height: toggleSize + bleed * 2,
         )
 
-        let compactBaseX: CGFloat = (isThreeColumn ? libraryTotalW : 80) + (14 + 34 + 8) * s
+        let compactBaseX: CGFloat = (isThreeColumn ? (max(80, libraryW) + divW) : 80) + (14 + 34 + 8) * s
         let compactX: CGFloat = isSidebarVisible ? (compactBaseX - 18 * s) : compactBaseX
         let compactW = CompactSidebarTopBarNav.width(scale: s)
         let compactFrame = NSRect(

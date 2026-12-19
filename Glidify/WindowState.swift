@@ -19,19 +19,36 @@ final class WindowState {
     private static let inspectorPresentedKey = "windowInspectorPresented"
     private static let sidebarVisibleKey = "windowSidebarVisible"
 
-    /// Whether the Now Playing inspector shows beside the content.
+    /// Whether the Now Playing inspector is desired by the user (persisted across launches).
     var isInspectorPresented: Bool {
         didSet {
             guard !GlidifyApp.hostsUnitTests else { return }
             UserDefaults.standard.set(isInspectorPresented, forKey: Self.inspectorPresentedKey)
         }
     }
-    /// Whether the docked left navigation sidebar is visible.
+    /// Whether the docked left navigation sidebar is desired by the user (persisted across launches).
     var isSidebarVisible: Bool {
         didSet {
             guard !GlidifyApp.hostsUnitTests else { return }
             UserDefaults.standard.set(isSidebarVisible, forKey: Self.sidebarVisibleKey)
         }
+    }
+
+    // Transient automatic collapse state driven by window width (never persisted to UserDefaults).
+    var isInspectorAutoCollapsed = false
+    var isSidebarAutoCollapsed = false
+    var isAutoCollapseSuspendedForSidebar = false
+    var isAutoCollapseSuspendedForInspector = false
+    var manualSidebarOverrideWidth: CGFloat = 0
+    var manualInspectorOverrideWidth: CGFloat = 0
+    var lastLayoutWidth: CGFloat = 0
+
+    var effectiveSidebarVisible: Bool {
+        isSidebarVisible && !isSidebarAutoCollapsed
+    }
+
+    var effectiveInspectorPresented: Bool {
+        isInspectorPresented && !isInspectorAutoCollapsed
     }
 
     init() {
@@ -50,10 +67,73 @@ final class WindowState {
         let key = ObjectIdentifier(self)
         ScrollCursorLock.shared.setScrolling(true, key: key, window: win)
         // Lock cursor rasterization during the unified 260ms sidebar slide animation.
-        isSidebarVisible.toggle()
+        if effectiveSidebarVisible {
+            isSidebarVisible = false
+            isSidebarAutoCollapsed = false
+            isAutoCollapseSuspendedForSidebar = false
+        } else if isSidebarAutoCollapsed {
+            isSidebarVisible = true
+            isSidebarAutoCollapsed = false
+            isAutoCollapseSuspendedForSidebar = true
+            manualSidebarOverrideWidth = lastLayoutWidth
+            // Opening sidebar on a tight window yields the manually forced inspector first.
+            if isAutoCollapseSuspendedForInspector {
+                isAutoCollapseSuspendedForInspector = false
+                isInspectorAutoCollapsed = true
+            }
+        } else {
+            isSidebarVisible = true
+            isSidebarAutoCollapsed = false
+            isAutoCollapseSuspendedForSidebar = true
+            manualSidebarOverrideWidth = lastLayoutWidth
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(320))
             ScrollCursorLock.shared.setScrolling(false, key: key, window: win)
+        }
+    }
+
+    func toggleInspector() {
+        if effectiveInspectorPresented {
+            isInspectorPresented = false
+            isInspectorAutoCollapsed = false
+            isAutoCollapseSuspendedForInspector = false
+        } else if isInspectorAutoCollapsed {
+            isInspectorPresented = true
+            isInspectorAutoCollapsed = false
+            isAutoCollapseSuspendedForInspector = true
+            manualInspectorOverrideWidth = lastLayoutWidth
+            if isAutoCollapseSuspendedForSidebar {
+                isAutoCollapseSuspendedForSidebar = false
+                isSidebarAutoCollapsed = true
+            }
+        } else {
+            isInspectorPresented = true
+            isInspectorAutoCollapsed = false
+            isAutoCollapseSuspendedForInspector = true
+            manualInspectorOverrideWidth = lastLayoutWidth
+        }
+    }
+
+    func applyAutoCollapse(
+        sidebarAutoCollapsed: Bool,
+        inspectorAutoCollapsed: Bool,
+        clearSidebarSuspend: Bool,
+        clearInspectorSuspend: Bool,
+        width: CGFloat,
+    ) {
+        if abs(lastLayoutWidth - width) > 0.5 { lastLayoutWidth = width }
+        if clearSidebarSuspend && isAutoCollapseSuspendedForSidebar {
+            isAutoCollapseSuspendedForSidebar = false
+        }
+        if clearInspectorSuspend && isAutoCollapseSuspendedForInspector {
+            isAutoCollapseSuspendedForInspector = false
+        }
+        if isSidebarAutoCollapsed != sidebarAutoCollapsed {
+            isSidebarAutoCollapsed = sidebarAutoCollapsed
+        }
+        if isInspectorAutoCollapsed != inspectorAutoCollapsed {
+            isInspectorAutoCollapsed = inspectorAutoCollapsed
         }
     }
 
