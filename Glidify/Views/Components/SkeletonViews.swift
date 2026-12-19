@@ -516,7 +516,7 @@ struct LibraryListSkeleton: View {
 
     var body: some View {
         let s = UIScaleState.shared.scale
-        let artworkSize = ((isCompact ? 50 : 49) * s).rounded()
+        let artworkSize = (50 * s).rounded()
 
         VStack(spacing: 0) {
             if !isCompact {
@@ -561,8 +561,10 @@ struct LibraryListSkeleton: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     SkeletonBone(cornerRadius: 5)
                                         .frame(width: Self.nameWidths[index % Self.nameWidths.count] * s, height: 13.5)
-                                    SkeletonBone(cornerRadius: 4)
-                                        .frame(width: Self.subWidths[index % Self.subWidths.count] * s, height: 11)
+                                    if !circularArtwork {
+                                        SkeletonBone(cornerRadius: 4)
+                                            .frame(width: Self.subWidths[index % Self.subWidths.count] * s, height: 11)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                             }

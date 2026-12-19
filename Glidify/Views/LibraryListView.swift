@@ -56,9 +56,13 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     var isActive = true
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var filter = ""
-    @State private var columnWidth: CGFloat = 260
+    @State private var columnWidth: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "libraryColumnWidth")
+        return saved > 0 ? CGFloat(saved) * UIScaleState.shared.scale : 260
+    }()
     @State private var isScrolling = false
 
     private var isCompactThumbnails: Bool {
@@ -145,7 +149,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                     }
 
                     ScrollView {
-                        LazyVStack(spacing: isCompactThumbnails ? 6 : 2) {
+                        VStack(spacing: isCompactThumbnails ? 6 : 2) {
                             // Back button when navigated from another section
                             if !isCompactThumbnails, ephemeral != nil, let backTitle = navigationCoordinator.backNavigationTitle {
                                 Button {
@@ -160,6 +164,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                     .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .padding(.horizontal, 8)
                                 .padding(.bottom, 8)
                             }
 
@@ -175,36 +180,82 @@ struct LibraryListView<Entity: LibraryEntity>: View {
 
                                     row(for: ephemeral)
                                 }
+                                .padding(.horizontal, isCompactThumbnails ? 6 : 8)
 
                                 if !items.isEmpty {
                                     Divider()
                                         .padding(.vertical, 8)
+                                        .padding(.horizontal, isCompactThumbnails ? 6 : 8)
 
                                     if !isCompactThumbnails {
                                         Text("nav.your_library")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.secondary)
                                             .textCase(.uppercase)
+                                            .padding(.horizontal, 8)
                                     }
                                 }
                             }
 
                             let shown = filteredItems
-                            ForEach(shown) { item in
-                                row(for: item)
-                            }
-
                             if shown.isEmpty {
                                 ContentUnavailableView.search(text: filter)
-                            } else if filter.isEmpty {
-                                LoadMoreRow(pagination: pagination, loadMore: loadMoreItems)
+                                    .padding(.horizontal, isCompactThumbnails ? 6 : 8)
+                            } else {
+                                let rowItems = shown.map {
+                                    LibraryListRowItem(
+                                        id: $0.id,
+                                        name: $0.name,
+                                        subtitle: subtitle($0),
+                                        images: $0.images,
+                                    )
+                                }
+                                let s = UIScaleState.shared.scale
+                                let tableHeight = AppKitLibraryListMetrics.totalHeight(
+                                    count: rowItems.count,
+                                    isCompact: isCompactThumbnails,
+                                    scale: s,
+                                )
+                                AppKitLibraryListRepresentable(
+                                    items: rowItems,
+                                    rowsRevision: computeRowsRevision(rowItems),
+                                    selectedId: selectedId,
+                                    isCompact: isCompactThumbnails,
+                                    isCircular: style.placeholderGlyph == "person.fill",
+                                    placeholderGlyph: style.placeholderGlyph,
+                                    uiScale: s,
+                                    accentOption: AccentColorState.shared.option,
+                                    colorScheme: colorScheme,
+                                    canLoadMore: filter.isEmpty && pagination.hasMore && !pagination.isLoading && pagination.failure == nil,
+                                    isLoaded: pagination.isLoaded,
+                                    onSelect: { id in
+                                        select(id, true)
+                                    },
+                                    onNearBottom: {
+                                        Task { await loadMoreItems() }
+                                    },
+                                )
+                                .frame(height: max(0, tableHeight))
+
+                                if filter.isEmpty, pagination.hasMore {
+                                    Group {
+                                        if let failure = pagination.failure {
+                                            InlineLoadError(failure: failure) {
+                                                await loadMoreItems()
+                                            }
+                                        } else {
+                                            LoadMoreSkeletonRow()
+                                        }
+                                    }
+                                    .padding(.horizontal, isCompactThumbnails ? 6 : 8)
+                                }
                             }
                         }
-                        .padding(.horizontal, isCompactThumbnails ? 6 : 8)
                         .padding(.top, isCompactThumbnails ? 4 : 2)
                         .padding(.bottom, 8)
                         .trackpadScrollOptimized()
                     }
+                    .accessibilityIdentifier("scroll.library")
                     .scrollIndicators(isCompactThumbnails ? .never : .automatic)
                     .onScrollPhaseChange { _, newPhase in
                         let scrolling = (newPhase == .interacting || newPhase == .decelerating)
@@ -214,11 +265,11 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                     }
                     .background(CompactScrollbarConfigurator(isCompact: isCompactThumbnails))
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-                    if abs(newWidth - columnWidth) > 1 {
-                        columnWidth = newWidth
-                    }
-                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if abs(newWidth - columnWidth) > 1 {
+                columnWidth = newWidth
             }
         }
         .task {
@@ -235,6 +286,18 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                 selectFirstIfNeeded()
             }
         }
+    }
+
+    private func computeRowsRevision(_ rowItems: [LibraryListRowItem]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(rowItems.count)
+        for item in rowItems {
+            hasher.combine(item.id)
+            hasher.combine(item.name)
+            hasher.combine(item.subtitle)
+            hasher.combine(item.images.variants.first?.url)
+        }
+        return hasher.finalize()
     }
 
     private func row(for entity: Entity) -> some View {

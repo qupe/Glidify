@@ -25,7 +25,7 @@ enum TrackTableSortColumn: Equatable {
 // MARK: - Off-Main NSImage Thumbnail Cache
 
 @MainActor
-private enum AppKitArtworkCache {
+enum AppKitArtworkCache {
     static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.countLimit = 800
@@ -78,22 +78,30 @@ private enum AppKitArtworkCache {
         return image
     }
 
-    static func placeholder(size: CGFloat, cornerRadius: CGFloat, isDark: Bool) -> NSImage {
-        let bucket = "\(Int(size.rounded()))-\(Int(cornerRadius.rounded()))-\(isDark ? 1 : 0)"
+    static func placeholder(
+        size: CGFloat,
+        cornerRadius: CGFloat,
+        isDark: Bool,
+        symbolName: String = "music.note",
+        circular: Bool = false,
+    ) -> NSImage {
+        let bucket = "\(Int(size.rounded()))-\(Int(cornerRadius.rounded()))-\(isDark ? 1 : 0)-\(symbolName)-\(circular ? 1 : 0)"
         if let cached = placeholderCache[bucket] {
             return cached
         }
         let imgSize = NSSize(width: size, height: size)
         let image = NSImage(size: imgSize, flipped: false) { rect in
-            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+            let path = circular
+                ? NSBezierPath(ovalIn: rect)
+                : NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
             let fill = isDark
                 ? NSColor.white.withAlphaComponent(0.08)
                 : NSColor.black.withAlphaComponent(0.06)
             fill.setFill()
             path.fill()
 
-            let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.40), weight: .regular)
-            if let sym = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
+            let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.38), weight: .regular)
+            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
                 .withSymbolConfiguration(symConfig)
             {
                 let tinted = sym.tinted(with: isDark ? NSColor.white.withAlphaComponent(0.38) : NSColor.black.withAlphaComponent(0.35))
