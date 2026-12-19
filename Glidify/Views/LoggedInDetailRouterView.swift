@@ -48,44 +48,48 @@ struct LoggedInDetailRouterView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea(.all, edges: .top)
                     .allowsHitTesting(false)
-                    .transaction { $0.animation = nil }
+                    .animation(.easeInOut(duration: 0.26), value: paletteMemory.activePalette)
             }
 
-            Group {
-                switch navigationCoordinator.selectedNavigationItem {
-                case .albums:
-                    if let albumId = navigationCoordinator.selectedAlbumId {
-                        AlbumDetailView(albumId: albumId)
-                    } else {
-                        Text("empty.select_album")
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, libraryLeadingInset)
-                    }
+            ZStack {
+                Group {
+                    switch navigationCoordinator.selectedNavigationItem {
+                    case .albums:
+                        if let albumId = navigationCoordinator.selectedAlbumId {
+                            AlbumDetailView(albumId: albumId)
+                        } else {
+                            Text("empty.select_album")
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, libraryLeadingInset)
+                        }
 
-                case .artists:
-                    if let artistId = navigationCoordinator.selectedArtistId {
-                        ArtistDetailView(artistId: artistId)
-                    } else {
-                        Text("empty.select_artist")
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, libraryLeadingInset)
-                    }
+                    case .artists:
+                        if let artistId = navigationCoordinator.selectedArtistId {
+                            ArtistDetailView(artistId: artistId)
+                        } else {
+                            Text("empty.select_artist")
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, libraryLeadingInset)
+                        }
 
-                case .playlists:
-                    if let playlistId = navigationCoordinator.selectedPlaylistId {
-                        PlaylistDetailView(playlistId: playlistId)
-                    } else {
-                        Text("empty.select_playlist")
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, libraryLeadingInset)
-                    }
+                    case .playlists:
+                        if let playlistId = navigationCoordinator.selectedPlaylistId {
+                            PlaylistDetailView(playlistId: playlistId)
+                        } else {
+                            Text("empty.select_playlist")
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, libraryLeadingInset)
+                        }
 
-                default:
-                    EmptyView()
+                    default:
+                        EmptyView()
+                    }
                 }
+                .id(detailIdentity)
+                .transition(.opacity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .id(detailIdentity)
-            .pageEntrance(key: detailIdentity)
+            .animation(.easeInOut(duration: 0.22), value: detailIdentity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

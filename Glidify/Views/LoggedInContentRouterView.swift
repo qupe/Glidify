@@ -69,24 +69,28 @@ struct LoggedInContentRouterView: View {
                 .ignoresSafeArea(.all, edges: .top)
                 .allowsHitTesting(false)
 
-            Group {
-                if store.searchIsLoading {
-                    SearchResultsSkeleton()
-                } else if let query = navigationCoordinator.displayedSearchQuery,
-                          let searchResults = store.searchResults(for: query)
-                {
-                    SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
-                } else if let query = navigationCoordinator.displayedSearchQuery,
-                          let failure = store.searchFailure(for: query)
-                {
-                    InlineLoadError(failure: failure) { await searchService.search(query: query) }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    contentView
+            ZStack {
+                Group {
+                    if store.searchIsLoading {
+                        SearchResultsSkeleton()
+                    } else if let query = navigationCoordinator.displayedSearchQuery,
+                              let searchResults = store.searchResults(for: query)
+                    {
+                        SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
+                    } else if let query = navigationCoordinator.displayedSearchQuery,
+                              let failure = store.searchFailure(for: query)
+                    {
+                        InlineLoadError(failure: failure) { await searchService.search(query: query) }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        contentView
+                    }
                 }
+                .id(routeIdentity)
+                .transition(.opacity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .id(routeIdentity)
-            .pageEntrance(key: routeIdentity)
+            .animation(.easeInOut(duration: 0.22), value: routeIdentity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

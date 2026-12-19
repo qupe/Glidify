@@ -51,14 +51,19 @@ struct AlbumDetailView: View {
                 .transition(.opacity)
             } else {
                 ScrollView {
-                    DetailPageSkeleton(circularArtwork: false, showTrackRows: true, columns: [.number, .plays])
-                        .padding(.leading, libraryLeadingInset)
+                    DetailPageSkeleton(
+                        circularArtwork: false,
+                        showTrackRows: true,
+                        columns: [.number, .plays],
+                        headerBottomExtraPadding: 10,
+                    )
+                    .padding(.leading, libraryLeadingInset)
                 }
                 .scrollEdgeEffectStyle(.hard, for: .top)
                 .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: album != nil)
+        .animation(.easeOut(duration: 0.16), value: album != nil)
         .task(id: albumId) {
             await loadAlbum()
         }
@@ -174,7 +179,10 @@ struct AlbumDetailView: View {
                     tracks.isEmpty ? nil : totalDuration(of: tracks),
                     playsSummary,
                 ))
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
+            .lineLimit(1)
         } actions: {
             PlayAndShuffleButtons {
                 Task { await playbackViewModel.play(uri: album.uri) }

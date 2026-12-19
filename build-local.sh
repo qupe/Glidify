@@ -28,6 +28,13 @@ BUILD_NUMBER=$(grep -m1 'CURRENT_PROJECT_VERSION = ' "$PBXPROJ" | sed -E 's/.*= 
 MARKETING_VERSION="${MARKETING_VERSION:-2.0.3}"
 BUILD_NUMBER="${BUILD_NUMBER:-14}"
 
+CACHE_ROOT="$REPO_DIR/build/cache"
+CACHE_DIR="$CACHE_ROOT/$BUILD_CONFIG"
+OBJ_DIR="$CACHE_DIR/obj"
+STAGE_SRC="$CACHE_DIR/src"
+MOD_CACHE="$CACHE_DIR/ModuleCache"
+mkdir -p "$OBJ_DIR" "$STAGE_SRC" "$MOD_CACHE"
+
 WORK_DIR="$(mktemp -d /tmp/glidify-build.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -41,22 +48,26 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 echo "Building Glidify v${MARKETING_VERSION} (${BUILD_NUMBER}) [$BUILD_CONFIG]..."
 
-# Stage Swift sources so we can strip Xcode-only #Preview blocks without touching git-tracked files
-STAGE_SRC="$WORK_DIR/src"
-mkdir -p "$STAGE_SRC"
+# Stage Swift sources so we can strip Xcode-only #Preview blocks without touching git-tracked files.
+# Only overwrite staged ContentView.swift when its stripped contents change so incremental builds keep its mtime.
 SWIFT_FILES=()
-while IFS= read -r -d '' file; do
+while IFS= read -r file; do
     if [[ "$file" == */Views/ContentView.swift ]]; then
         DEST="$STAGE_SRC/ContentView.swift"
+        TMP_DEST="$WORK_DIR/ContentView.swift"
         # Strip #Preview { ... } block which requires Xcode's PreviewsMacros plugin
-        awk '/^#Preview[[:space:]]*\{/{skip=1} !skip{print}' "$file" > "$DEST"
+        awk '/^#Preview[[:space:]]*\{/{skip=1} !skip{print}' "$file" > "$TMP_DEST"
+        if [[ ! -f "$DEST" ]] || ! cmp -s "$TMP_DEST" "$DEST"; then
+            cp "$TMP_DEST" "$DEST"
+        fi
         SWIFT_FILES+=("$DEST")
     else
         SWIFT_FILES+=("$file")
     fi
-done < <(find "$SRC_DIR" -name '*.swift' -print0)
+done < <(find "$SRC_DIR" -name '*.swift' | LC_ALL=C sort)
 
 SDK_PATH="$(xcrun --show-sdk-path --sdk macosx 2>/dev/null || echo "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")"
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
 
 SWIFT_FLAGS=(
     -swift-version 5
@@ -68,6 +79,7 @@ SWIFT_FLAGS=(
     -enable-upcoming-feature MemberImportVisibility
     -sdk "$SDK_PATH"
     -target arm64-apple-macosx26.0
+    -module-cache-path "$MOD_CACHE"
 )
 
 if [[ "$BUILD_CONFIG" == "Debug" ]]; then
@@ -76,7 +88,63 @@ else
     SWIFT_FLAGS+=(-O)
 fi
 
-swiftc "${SWIFT_FLAGS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/Glidify"
+FLAGS_STAMP="$CACHE_DIR/flags.stamp"
+CURRENT_STAMP="${BUILD_CONFIG}|${SDK_PATH}|${SWIFT_FLAGS[*]}"
+if [[ ! -f "$FLAGS_STAMP" ]] || [[ "$(cat "$FLAGS_STAMP")" != "$CURRENT_STAMP" ]]; then
+    rm -rf "$OBJ_DIR"
+    mkdir -p "$OBJ_DIR"
+    printf '%s' "$CURRENT_STAMP" > "$FLAGS_STAMP"
+fi
+
+# Generate incremental output-file-map.json keyed by absolute source path.
+FILE_MAP="$CACHE_DIR/output-file-map.json"
+OBJ_LIST="$CACHE_DIR/objects.txt"
+python3 - "$FILE_MAP" "$OBJ_DIR" "$OBJ_LIST" "${SWIFT_FILES[@]}" <<'PY'
+import hashlib, json, os, sys
+map_path, obj_dir, obj_list_path, files = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+master = {"": {"swift-dependencies": os.path.join(obj_dir, "master.swiftdeps")}}
+objs = []
+for f in files:
+    h = hashlib.sha1(f.encode("utf-8")).hexdigest()[:12]
+    stem = os.path.splitext(os.path.basename(f))[0]
+    base = os.path.join(obj_dir, f"{stem}-{h}")
+    master[f] = {
+        "object": base + ".o",
+        "dependencies": base + ".d",
+        "swift-dependencies": base + ".swiftdeps",
+        "diagnostics": base + ".dia",
+    }
+    objs.append(base + ".o")
+with open(map_path, "w") as fp:
+    json.dump(master, fp, indent=2)
+with open(obj_list_path, "w") as fp:
+    for o in objs:
+        fp.write(o + "\n")
+PY
+
+SWIFT_MODULE_OUT="$OBJ_DIR/Glidify.swiftmodule"
+swiftc \
+    "${SWIFT_FLAGS[@]}" \
+    -incremental \
+    -enable-batch-mode \
+    -j "$NCPU" \
+    -module-name Glidify \
+    -emit-module \
+    -emit-module-path "$SWIFT_MODULE_OUT" \
+    -emit-object \
+    -output-file-map "$FILE_MAP" \
+    "${SWIFT_FILES[@]}"
+
+OBJ_FILES=()
+while IFS= read -r obj; do
+    OBJ_FILES+=("$obj")
+done < "$OBJ_LIST"
+
+swiftc \
+    -sdk "$SDK_PATH" \
+    -target arm64-apple-macosx26.0 \
+    "${OBJ_FILES[@]}" \
+    -o "$MACOS_DIR/Glidify"
 
 # Copy bundle resources
 cp "$SRC_DIR/Auth/OAuthSuccess.html" "$RESOURCES_DIR/"
@@ -85,26 +153,30 @@ for lproj in "$SRC_DIR"/*.lproj; do
     cp -R "$lproj" "$RESOURCES_DIR/"
 done
 
-# Build AppIcon.icns from the Graphite Chrome Liquid Glass 1024px icon
+# Build AppIcon.icns from the Graphite Chrome Liquid Glass 1024px icon (cached across builds)
 ICON_PNG="$SRC_DIR/Glidify.icon/Assets/glidify-icon-graphite-chrome-1024.png"
 if [[ ! -f "$ICON_PNG" ]]; then
     echo "Missing app icon at $ICON_PNG" >&2
     exit 1
 fi
 
-ICONSET="$WORK_DIR/AppIcon.iconset"
-mkdir -p "$ICONSET"
-sips -z 16 16     "$ICON_PNG" --out "$ICONSET/icon_16x16.png" >/dev/null
-sips -z 32 32     "$ICON_PNG" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
-sips -z 32 32     "$ICON_PNG" --out "$ICONSET/icon_32x32.png" >/dev/null
-sips -z 64 64     "$ICON_PNG" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
-sips -z 128 128   "$ICON_PNG" --out "$ICONSET/icon_128x128.png" >/dev/null
-sips -z 256 256   "$ICON_PNG" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
-sips -z 256 256   "$ICON_PNG" --out "$ICONSET/icon_256x256.png" >/dev/null
-sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
-sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_512x512.png" >/dev/null
-cp "$ICON_PNG"                      "$ICONSET/icon_512x512@2x.png"
-iconutil -c icns "$ICONSET" -o "$RESOURCES_DIR/AppIcon.icns"
+CACHED_ICNS="$CACHE_ROOT/AppIcon.icns"
+if [[ ! -f "$CACHED_ICNS" ]] || [[ "$ICON_PNG" -nt "$CACHED_ICNS" ]]; then
+    ICONSET="$WORK_DIR/AppIcon.iconset"
+    mkdir -p "$ICONSET"
+    sips -z 16 16     "$ICON_PNG" --out "$ICONSET/icon_16x16.png" >/dev/null
+    sips -z 32 32     "$ICON_PNG" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+    sips -z 32 32     "$ICON_PNG" --out "$ICONSET/icon_32x32.png" >/dev/null
+    sips -z 64 64     "$ICON_PNG" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+    sips -z 128 128   "$ICON_PNG" --out "$ICONSET/icon_128x128.png" >/dev/null
+    sips -z 256 256   "$ICON_PNG" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+    sips -z 256 256   "$ICON_PNG" --out "$ICONSET/icon_256x256.png" >/dev/null
+    sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+    sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_512x512.png" >/dev/null
+    cp "$ICON_PNG"                      "$ICONSET/icon_512x512@2x.png"
+    iconutil -c icns "$ICONSET" -o "$CACHED_ICNS"
+fi
+cp "$CACHED_ICNS" "$RESOURCES_DIR/AppIcon.icns"
 
 # Create Info.plist with resolved build variables
 sed -e "s/\$(MARKETING_VERSION)/${MARKETING_VERSION}/g" \

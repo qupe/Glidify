@@ -64,6 +64,8 @@ struct SpeakersView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.hard, for: .top)
         .playerBarClearance()
     }
 }

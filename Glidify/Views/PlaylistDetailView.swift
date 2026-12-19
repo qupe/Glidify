@@ -94,7 +94,7 @@ struct PlaylistDetailView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: playlist != nil)
+        .animation(.easeOut(duration: 0.16), value: playlist != nil)
         .task(id: playlistId) {
             await loadPlaylist()
         }
@@ -259,6 +259,8 @@ struct PlaylistDetailView: View {
                 localizedNumberString("metadata.tracks", tracks.isEmpty ? playlist.trackCount : tracks.count),
                 tracks.isEmpty ? nil : totalDuration(of: tracks),
             ))
+            .lineLimit(1)
+            .truncationMode(.tail)
         } actions: {
             PlayAndShuffleButtons {
                 playAllTracks()

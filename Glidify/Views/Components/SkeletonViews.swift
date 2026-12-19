@@ -95,36 +95,13 @@ struct DetailPageSkeleton: View {
     var columns: Set<TrackTableColumn> = [.number]
     var headerBottomExtraPadding: CGFloat = 0
 
-    private nonisolated enum LayoutTier: Equatable {
-        case narrow
-        case regular
-        case wide
-
-        init(width: CGFloat) {
-            if width < 520 {
-                self = .narrow
-            } else if width >= 1040 {
-                self = .wide
-            } else {
-                self = .regular
-            }
-        }
-    }
-
-    @State private var tier: LayoutTier = .regular
-
     var body: some View {
         let s = UIScaleState.shared.scale
-        let isNarrow = tier == .narrow
-        let isWide = tier == .wide
-        let artSize: CGFloat = ((isWide ? 156 : 132) * s).rounded()
-        let titleHeight: CGFloat = ((isNarrow ? 24 : (isWide ? 34 : 30)) * s).rounded()
-        let headerLayout = isNarrow
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12 * s))
-            : AnyLayout(HStackLayout(alignment: .bottom, spacing: (isWide ? 26 : 22) * s))
+        let artSize: CGFloat = (132 * s).rounded()
+        let titleHeight: CGFloat = (30 * s).rounded()
 
         VStack(alignment: .leading, spacing: 0) {
-            headerLayout {
+            HStack(alignment: .bottom, spacing: 22 * s) {
                 Group {
                     if circularArtwork {
                         Circle()
@@ -140,12 +117,12 @@ struct DetailPageSkeleton: View {
                     SkeletonBone(cornerRadius: 5)
                         .frame(width: 68 * s, height: 13 * s)
                     SkeletonBone(cornerRadius: 8)
-                        .frame(width: (isNarrow ? 210 : (isWide ? 290 : 245)) * s, height: titleHeight)
+                        .frame(width: 245 * s, height: titleHeight)
                         .padding(.top, 2 * s)
                         .padding(.bottom, 4 * s)
                     if !circularArtwork {
                         SkeletonBone(cornerRadius: 5)
-                            .frame(width: (isNarrow ? 190 : 230) * s, height: 13 * s)
+                            .frame(width: 230 * s, height: 13 * s)
                     }
                     HStack(spacing: 8 * s) {
                         SkeletonBone(cornerRadius: 16)
@@ -160,9 +137,9 @@ struct DetailPageSkeleton: View {
                     .padding(.top, 12 * s)
                 }
             }
-            .padding(.horizontal, (isNarrow ? 20 : (isWide ? 36 : 28)) * s)
+            .padding(.horizontal, 28 * s)
             .padding(.top, 16 * s)
-            .padding(.bottom, (isNarrow ? 16 : (isWide ? 20 : 18)) * s)
+            .padding(.bottom, 18 * s)
             .padding(.bottom, headerBottomExtraPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -214,7 +191,6 @@ struct DetailPageSkeleton: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: LayoutTier.self) { LayoutTier(width: $0.size.width) } action: { tier = $0 }
     }
 }
 
@@ -235,8 +211,11 @@ struct TrackTableSkeleton: View {
     private static let albumWidths: [CGFloat] = [135, 180, 150, 115, 195, 160, 140, 170, 125, 155]
     private static let playWidths: [CGFloat] = [66, 78, 60, 72, 84, 64, 74, 70]
 
+    @State private var contentWidth: CGFloat = 960
+
     var body: some View {
         let s = UIScaleState.shared.scale
+        let albumColWidth = min(340 * s, max(120 * s, (contentWidth * 0.27).rounded()))
 
         VStack(alignment: .leading, spacing: 0) {
             if showHeaderBar, style == .trackTable {
@@ -254,7 +233,7 @@ struct TrackTableSkeleton: View {
                     if columns.contains(.album) {
                         SkeletonBone(cornerRadius: 3)
                             .frame(width: 44 * s, height: 10 * s)
-                            .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
+                            .frame(width: albumColWidth, alignment: .leading)
                     }
 
                     if columns.contains(.added) {
@@ -267,9 +246,6 @@ struct TrackTableSkeleton: View {
                         SkeletonBone(cornerRadius: 3)
                             .frame(width: 42 * s, height: 10 * s)
                             .frame(width: 124 * s, alignment: .trailing)
-
-                        Spacer(minLength: 16 * s)
-                            .frame(maxWidth: .infinity)
                     }
 
                     SkeletonBone(cornerRadius: 3)
@@ -277,10 +253,10 @@ struct TrackTableSkeleton: View {
                         .frame(width: 52 * s, alignment: .trailing)
 
                     Spacer()
-                        .frame(width: 52 * s)
+                        .frame(width: 56 * s)
                 }
                 .padding(.horizontal, 22 * s)
-                .padding(.vertical, 7 * s)
+                .frame(height: (28 * s).rounded())
                 .opacity(0.65)
 
                 Divider()
@@ -288,14 +264,13 @@ struct TrackTableSkeleton: View {
             }
 
             let rowHorizontalPadding: CGFloat = style == .artistPopular ? 12 : 10 * s
-            let rowVerticalPadding: CGFloat = style == .artistPopular ? 6 * s : 5 * s
             let outerHorizontalPadding: CGFloat = style == .artistPopular ? 16 : 12
             let outerVerticalPadding: CGFloat = style == .artistPopular ? 0 : 8
             let numberColWidth: CGFloat = style == .artistPopular ? 26 * s : 34 * s
             let artSize: CGFloat = style == .artistPopular ? (38 * s).rounded() : (32 * s).rounded()
             let titleSpacing: CGFloat = style == .artistPopular ? 12 * s : 10 * s
             let durationColWidth: CGFloat = style == .artistPopular ? 48 * s : 52 * s
-            let actionsColWidth: CGFloat = style == .artistPopular ? 56 : 56 * s
+            let actionsColWidth: CGFloat = 56 * s
 
             VStack(spacing: 2) {
                 ForEach(0 ..< rows, id: \.self) { index in
@@ -321,13 +296,12 @@ struct TrackTableSkeleton: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.vertical, style == .artistPopular ? 0 : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         if style == .trackTable, columns.contains(.album) {
                             SkeletonBone(cornerRadius: 4)
-                                .frame(width: Self.albumWidths[index % Self.albumWidths.count] * s, height: 12 * s)
-                                .frame(minWidth: 120 * s, maxWidth: 340 * s, alignment: .leading)
+                                .frame(width: min(albumColWidth, Self.albumWidths[index % Self.albumWidths.count] * s), height: 12 * s)
+                                .frame(width: albumColWidth, alignment: .leading)
                         }
 
                         if style == .trackTable, columns.contains(.added) {
@@ -340,9 +314,6 @@ struct TrackTableSkeleton: View {
                             SkeletonBone(cornerRadius: 4)
                                 .frame(width: Self.playWidths[index % Self.playWidths.count] * s, height: 11 * s)
                                 .frame(width: 124 * s, alignment: .trailing)
-
-                            Spacer(minLength: 16 * s)
-                                .frame(maxWidth: .infinity)
                         }
 
                         SkeletonBone(cornerRadius: 4)
@@ -360,7 +331,7 @@ struct TrackTableSkeleton: View {
                         .frame(width: actionsColWidth, alignment: .trailing)
                     }
                     .padding(.horizontal, rowHorizontalPadding)
-                    .padding(.vertical, rowVerticalPadding)
+                    .frame(height: style == .artistPopular ? (50 * s).rounded() : (48 * s).rounded())
                     .opacity(fade)
                 }
             }
@@ -368,6 +339,11 @@ struct TrackTableSkeleton: View {
             .padding(.vertical, outerVerticalPadding)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            if w > 0, abs(w - contentWidth) >= 8 {
+                contentWidth = w
+            }
+        }
     }
 }
 

@@ -158,6 +158,7 @@ struct LoggedInView: View {
                     .frame(width: windowState.isSidebarVisible ? sidebarTotalWidth : 0, alignment: .trailing)
                     .opacity(windowState.isSidebarVisible ? 1 : 0)
                     .clipped()
+            .animation(Self.panelAnimation, value: windowState.isSidebarVisible)
                     .allowsHitTesting(windowState.isSidebarVisible)
                     .accessibilityHidden(!windowState.isSidebarVisible)
                     .ignoresSafeArea(.container, edges: .top)
@@ -327,21 +328,25 @@ struct LoggedInView: View {
             .frame(width: threeCol ? libraryTotalWidth : 0, alignment: .trailing)
             .opacity(threeCol ? 1 : 0)
             .clipped()
+            .animation(Self.panelAnimation, value: threeCol)
             .allowsHitTesting(threeCol)
             .accessibilityHidden(!threeCol)
 
             HStack(spacing: 0) {
-                Group {
+                ZStack {
                     if threeCol {
                         LoggedInDetailRouterView()
                             .layoutFirewall()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity)
                     } else {
                         contentRouter
                             .layoutFirewall()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity)
                     }
                 }
+                .animation(.easeInOut(duration: 0.22), value: threeCol)
                 .contentMargins(.bottom, dockClearance)
                 .layoutPriority(1)
 
@@ -356,6 +361,7 @@ struct LoggedInView: View {
                 .frame(width: windowState.isInspectorPresented ? inspectorTotalWidth : 0, alignment: .leading)
                 .opacity(windowState.isInspectorPresented ? 1 : 0)
                 .clipped()
+                .animation(Self.panelAnimation, value: windowState.isInspectorPresented)
                 .allowsHitTesting(windowState.isInspectorPresented)
                 .accessibilityHidden(!windowState.isInspectorPresented)
             }
@@ -387,11 +393,7 @@ struct LoggedInView: View {
         .overlay(alignment: .bottom) {
             NowPlayingBarView()
                 .padding(.trailing, windowState.isInspectorPresented ? inspectorTotalWidth : 0)
-                .transaction { tx in
-                    if tx.animation != nil {
-                        tx.animation = nil
-                    }
-                }
+                .animation(Self.panelAnimation, value: windowState.isInspectorPresented)
         }
         .alert(
             "soloist.set_up_title",
