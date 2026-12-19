@@ -16,7 +16,6 @@ struct FullScreenPlayerView: View {
     @Environment(\.displayScale) private var displayScale
 
     @AppStorage("fullScreenShowLyrics") private var showLyrics = true
-    @AppStorage("fullScreenBeatPulse") private var beatPulseEnabled = true
 
     @State private var cachedArtImage: Image?
     @State private var cachedBlurredArtImage: Image?
@@ -24,10 +23,14 @@ struct FullScreenPlayerView: View {
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var optimisticIsPlaying: Bool?
     @State private var optimisticGeneration = 0
+    @State private var activeMode: FullScreenPlayerMode = .lyrics
+    @State private var lastNonTimerMode: FullScreenPlayerMode = .lyrics
+    @State private var didInitializeMode = false
 
-    private let soloist = SoloistEngine.shared
     private let lyricsStore = LyricsStore.shared
+    private let lyricsPrefs = LyricsPreferences.shared
     private let renderLifecycle = AppRenderLifecycle.shared
+    private let sleepTimer = SleepTimerController.shared
 
     private var track: Track? {
         playbackViewModel.currentTrack
@@ -58,14 +61,19 @@ struct FullScreenPlayerView: View {
         let _ = PerfProbe.recordRender("FullScreenPlayerView")
         GeometryReader { geometry in
             let s = UIScaleState.shared.scale
-            let isWideEnoughForLyrics = geometry.size.width >= 760
-            let lyricsVisible = showLyrics && hasLyricsForTrack && isWideEnoughForLyrics
-            let artSize = lyricsVisible
+            let isWideEnoughForSplit = geometry.size.width >= 760
+            let effectiveMode: FullScreenPlayerMode = (activeMode == .lyrics && (!hasLyricsForTrack || !isWideEnoughForSplit))
+                ? .artwork
+                : activeMode
+            let lyricsVisible = (effectiveMode == .lyrics && hasLyricsForTrack && isWideEnoughForSplit)
+            let isSleepTimerMode = (effectiveMode == .sleepTimer)
+            let showRightPane = (lyricsVisible || (isSleepTimerMode && isWideEnoughForSplit))
+            let artSize = showRightPane
                 ? min(max(min(geometry.size.width * 0.28, geometry.size.height * 0.46) * min(s, 1.15), 220), 540)
                 : min(max(min(geometry.size.width * 0.36, geometry.size.height * 0.52) * min(s, 1.15), 220), 600)
             let columnSpacing = min(max(geometry.size.width * 0.04, 36), 88)
             let outerPadding = min(max(geometry.size.width * 0.045, 40), 92)
-            let lyricsMaxWidth = min(max(geometry.size.width * 0.44, 540), 860)
+            let rightPaneMaxWidth = min(max(geometry.size.width * 0.44, 480), 860)
             let lyricsFontScale = min(max(geometry.size.width / 1280, 1.0), 1.22) * s
 
             let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
@@ -86,24 +94,56 @@ struct FullScreenPlayerView: View {
                     NotificationCenter.default.post(name: .dismissLyricInsight, object: nil)
                 }
 
-                HStack(spacing: lyricsVisible ? columnSpacing : 0) {
+                // Artwork stays on the left in both Lyrics and Sleep Timer; Sleep Timer replaces Lyrics on the right.
+                HStack(spacing: showRightPane ? columnSpacing : 0) {
                     VStack(spacing: 0) {
                         Spacer(minLength: 28)
                         playerColumn(artSize: artSize)
                         Spacer(minLength: 24)
                     }
-                    .frame(maxWidth: lyricsVisible ? artSize + 40 : .infinity)
+                    .frame(maxWidth: showRightPane ? artSize + 40 : .infinity)
+                    .opacity((isSleepTimerMode && !isWideEnoughForSplit) ? 0 : 1)
+                    .allowsHitTesting(!(isSleepTimerMode && !isWideEnoughForSplit))
 
-                    if lyricsVisible {
-                        SyncedLyricsView(track: track, fontScale: lyricsFontScale)
-                            .frame(maxWidth: lyricsMaxWidth, maxHeight: geometry.size.height * 0.86)
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                    if isWideEnoughForSplit {
+                        ZStack {
+                            if hasLyricsForTrack {
+                                SyncedLyricsView(track: track, fontScale: lyricsFontScale)
+                                    .frame(maxWidth: rightPaneMaxWidth, maxHeight: geometry.size.height * 0.86)
+                                    .opacity(lyricsVisible ? 1 : 0)
+                                    .scaleEffect(lyricsVisible ? 1.0 : 0.985)
+                                    .allowsHitTesting(lyricsVisible)
+                            }
+
+                            SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
+                                selectMode(lastNonTimerMode)
+                            }
+                            .frame(maxWidth: rightPaneMaxWidth, maxHeight: geometry.size.height * 0.86)
+                            .opacity(isSleepTimerMode ? 1 : 0)
+                            .scaleEffect(isSleepTimerMode ? 1.0 : 0.97)
+                            .offset(y: isSleepTimerMode ? 0 : 10)
+                            .allowsHitTesting(isSleepTimerMode)
+                        }
+                        .frame(
+                            maxWidth: showRightPane ? rightPaneMaxWidth : 0,
+                            maxHeight: geometry.size.height * 0.86,
+                        )
+                        .clipped()
                     }
                 }
-                .padding(.horizontal, lyricsVisible ? outerPadding : 40)
+                .padding(.horizontal, showRightPane ? outerPadding : 40)
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                .animation(.spring(response: 0.48, dampingFraction: 0.86), value: lyricsVisible)
+
+                if !isWideEnoughForSplit {
+                    SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
+                        selectMode(lastNonTimerMode)
+                    }
+                    .opacity(isSleepTimerMode ? 1 : 0)
+                    .scaleEffect(isSleepTimerMode ? 1.0 : 0.97)
+                    .allowsHitTesting(isSleepTimerMode)
+                }
             }
+            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: effectiveMode)
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
@@ -111,6 +151,23 @@ struct FullScreenPlayerView: View {
             topControls
                 .padding(.top, windowState.isNativeFullScreen ? 24 : 18)
                 .padding(.trailing, 20)
+        }
+        // Hidden Esc shortcut handler: leaves Sleep Timer first before exiting full screen.
+        .background {
+            Button("") {
+                handleExitOrBack()
+            }
+            .keyboardShortcut(.cancelAction)
+            .opacity(0)
+            .allowsHitTesting(false)
+        }
+        .onAppear {
+            if !didInitializeMode {
+                didInitializeMode = true
+                let initial: FullScreenPlayerMode = showLyrics ? .lyrics : .artwork
+                activeMode = initial
+                lastNonTimerMode = initial
+            }
         }
         .task(id: track?.images) {
             await loadArtworkIfNeeded()
@@ -126,28 +183,6 @@ struct FullScreenPlayerView: View {
                 durationMs: track.durationMs,
             )
         }
-        .onAppear {
-            Task {
-                try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled else { return }
-                syncAudioTap()
-            }
-        }
-        .onDisappear {
-            AudioBeatMonitor.shared.stop()
-        }
-        .onChange(of: beatPulseEnabled) { _, _ in
-            syncAudioTap()
-        }
-        .onChange(of: effectiveIsPlaying) { _, _ in
-            syncAudioTap()
-        }
-        .onChange(of: soloist.readyDeviceId) { _, _ in
-            syncAudioTap()
-        }
-        .onChange(of: renderLifecycle.isWindowVisible) { _, _ in
-            syncAudioTap()
-        }
         .onChange(of: playbackViewModel.isPlaying) { _, newValue in
             if newValue == optimisticIsPlaying {
                 optimisticIsPlaying = nil
@@ -156,100 +191,47 @@ struct FullScreenPlayerView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func syncAudioTap() {
-        if beatPulseEnabled, effectiveIsPlaying, player.isPlayingHere, renderLifecycle.isWindowVisible {
-            AudioBeatMonitor.shared.startIfNeeded(for: soloist.runningProcessIdentifier)
-        } else {
-            AudioBeatMonitor.shared.stop()
-        }
-    }
-
     // MARK: - Top Controls
 
-    private var topControls: some View {
-        HStack(spacing: 10) {
-            if showLyrics && hasLyricsForTrack {
-                DualSubtitlesToggleButton()
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
-            }
-
-            let lyricsActive = showLyrics && hasLyricsForTrack
-            Button {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    showLyrics.toggle()
-                }
-            } label: {
-                Image(systemName: lyricsActive ? "quote.bubble.fill" : "quote.bubble")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(
-                        !hasLyricsForTrack
-                            ? AnyShapeStyle(.white.opacity(0.28))
-                            : (lyricsActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.9)))
-                    )
-            }
-            .buttonStyle(PlayerControlButtonStyle(
-                size: 34,
-                baseFillOpacity: !hasLyricsForTrack ? 0.06 : (lyricsActive ? 0.22 : 0.12),
-                hoverFillOpacity: hasLyricsForTrack ? 0.28 : 0.06,
-            ))
-            .disabled(!hasLyricsForTrack)
-            .opacity(hasLyricsForTrack ? 1.0 : 0.60)
-            .help(hasLyricsForTrack ? "full_screen_player.lyrics" : "lyrics.unavailable")
-            .accessibilityLabel("full_screen_player.lyrics")
-
-            Button {
-                beatPulseEnabled.toggle()
-            } label: {
-                Image(systemName: "waveform")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(beatPulseEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.65)))
-            }
-            .buttonStyle(PlayerControlButtonStyle(
-                size: 34,
-                baseFillOpacity: beatPulseEnabled ? 0.22 : 0.12,
-                hoverFillOpacity: 0.28,
-            ))
-            .help("full_screen_player.beat_pulse")
-            .accessibilityLabel("full_screen_player.beat_pulse")
-
-            Button {
-                windowState.toggleNativeFullScreen()
-            } label: {
-                Image(systemName: windowState.isNativeFullScreen
-                    ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-            }
-            .buttonStyle(PlayerControlButtonStyle(size: 34, baseFillOpacity: 0.12, hoverFillOpacity: 0.26))
-            .help("full_screen_player.native_fullscreen")
-            .accessibilityLabel("full_screen_player.native_fullscreen")
-
-            Button {
-                windowState.exitFullScreenPlayer()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-            }
-            .buttonStyle(PlayerControlButtonStyle(size: 34, baseFillOpacity: 0.12, hoverFillOpacity: 0.26))
-            .keyboardShortcut(.cancelAction)
-            .help("full_screen_player.exit")
-            .accessibilityLabel("full_screen_player.exit")
+    private func selectMode(_ mode: FullScreenPlayerMode) {
+        if mode == .lyrics && !hasLyricsForTrack { return }
+        if mode != .sleepTimer {
+            lastNonTimerMode = mode
+            showLyrics = (mode == .lyrics)
         }
+        activeMode = mode
+    }
+
+    private func handleExitOrBack() {
+        windowState.exitFullScreenPlayer()
+    }
+
+    private var topControls: some View {
+        let effectiveMode: FullScreenPlayerMode = (activeMode == .lyrics && !hasLyricsForTrack) ? .artwork : activeMode
+        return FullScreenTopControlsBar(
+            mode: effectiveMode,
+            hasLyrics: hasLyricsForTrack,
+            dualLyricsEnabled: lyricsPrefs.dualSubtitlesEnabled,
+            isSleepTimerActive: sleepTimer.isActive,
+            isNativeFullScreen: windowState.isNativeFullScreen,
+            sleepTimerTooltip: sleepTimer.isActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title"),
+            onSelectMode: { selectMode($0) },
+            onToggleDualLyrics: { lyricsPrefs.dualSubtitlesEnabled.toggle() },
+            onToggleNativeFullScreen: { windowState.toggleNativeFullScreen() },
+            onExit: { handleExitOrBack() },
+        )
     }
 
     // MARK: - Player Column
 
     private func playerColumn(artSize: CGFloat) -> some View {
         VStack(spacing: 24) {
-            BeatReactiveArtwork(
+            FullScreenArtwork(
                 image: cachedArtImage,
                 artKey: cachedArtURL,
                 size: artSize,
                 glowColor: palette.first ?? .white,
                 isPlaying: effectiveIsPlaying,
-                beatPulseEnabled: beatPulseEnabled,
             )
 
             VStack(spacing: 16) {
@@ -517,14 +499,16 @@ private struct SpicyMeshBackdrop: View {
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
+    @State private var isTransitioning = false
+    @State private var transitionEndTask: Task<Void, Never>?
 
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
         let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
+        let running = active || (isTransitioning && AppRenderLifecycle.shared.isWindowVisible)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { context in
-            let rawEnergy = active ? (AudioBeatMonitor.shared.sampleLiveBeat()?.bass ?? 0.20) : 0.0
-            let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: rawEnergy)
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !running)) { context in
+            let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: 0.0)
             let t = sample.phase
             let liveEnergy = sample.energy
             let blended = transition.sample(at: context.date)
@@ -582,11 +566,20 @@ private struct SpicyMeshBackdrop: View {
             transition.snap(palette: palette, image: artImage)
         }
         .onChange(of: artKey) { _, _ in
-            if active {
-                transition.begin(toPalette: palette, toImage: artImage, duration: 0.75)
-            } else {
-                transition.snap(palette: palette, image: artImage)
+            transition.begin(toPalette: palette, toImage: artImage, duration: 0.75)
+            // Keep TimelineView running briefly so paused track switches crossfade immediately instead of freezing.
+            isTransitioning = true
+            transitionEndTask?.cancel()
+            transitionEndTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(850))
+                guard !Task.isCancelled else { return }
+                isTransitioning = false
             }
+        }
+        .onDisappear {
+            transitionEndTask?.cancel()
+            transitionEndTask = nil
+            isTransitioning = false
         }
         .allowsHitTesting(false)
     }
@@ -643,100 +636,62 @@ private struct SpicyMeshBackdrop: View {
     }
 }
 
-// MARK: - Beat-Reactive Artwork (Real CoreAudio Bass Tap + Connect Fallback)
+// MARK: - Full-Screen Artwork
 
-private struct BeatReactiveArtwork: View {
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
-
+private struct FullScreenArtwork: View {
     let image: Image?
     let artKey: String?
     let size: CGFloat
     let glowColor: Color
     let isPlaying: Bool
-    let beatPulseEnabled: Bool
-
-    private let renderLifecycle = AppRenderLifecycle.shared
-
-    private static let fallbackBeatPeriodMs = 491.8
 
     var body: some View {
-        let shouldAnimate = isPlaying && beatPulseEnabled && renderLifecycle.isWindowVisible
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { _ in
-            let sample = shouldAnimate ? resolveBeat() : (kick: 0.0, bass: 0.0, beatIndex: 0)
-            let kick = sample.kick
-            let bass = sample.bass
-            let idx = Double(sample.beatIndex)
-            let shakeX = kick * 0.85 * sin(idx * 2.7)
-            let shakeY = kick * 0.65 * cos(idx * 3.1)
-            let tilt = kick * 0.24 * sin(idx * 1.9)
-            let pulseScale = 1.0 + kick * 0.016 + bass * 0.005
-
-            ZStack {
-                Group {
-                    if let image {
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } else {
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(.white.opacity(0.08))
-                            .overlay {
-                                Image(systemName: "music.note")
-                                    .font(.system(size: size * 0.22, weight: .light))
-                                    .foregroundStyle(.white.opacity(0.35))
-                            }
-                    }
+        ZStack {
+            Group {
+                if let image {
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(.white.opacity(0.08))
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .font(.system(size: size * 0.22, weight: .light))
+                                .foregroundStyle(.white.opacity(0.35))
+                        }
                 }
-                .id(artKey ?? "empty")
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
-            .frame(width: size, height: size)
-            .clipShape(.rect(cornerRadius: 14))
-            .animation(.easeInOut(duration: 0.55), value: artKey)
-            .brightness(kick * 0.04)
-            .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
-            .background {
-                // Keep the halo in .background so it never inflates layout height and never
-                // pushes the title, artist and progress bar downward beneath the cover art.
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            stops: [
-                                .init(color: glowColor.opacity(0.75), location: 0.0),
-                                .init(color: glowColor.opacity(0.28), location: 0.52),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: size * 0.72,
-                        ),
-                    )
-                    .frame(width: size * 1.44, height: size * 1.44)
-                    .opacity(0.42 + 0.40 * kick + 0.16 * bass)
-                    .scaleEffect(0.96 + 0.08 * kick)
-                    .allowsHitTesting(false)
-            }
-            .scaleEffect(pulseScale)
-            .offset(x: shakeX, y: shakeY)
-            .rotationEffect(.degrees(tilt))
+            .id(artKey ?? "empty")
+            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        }
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: 14))
+        .animation(.easeInOut(duration: 0.55), value: artKey)
+        .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
+        .background {
+            // Keep the halo in .background so it never inflates layout height and never
+            // pushes the title, artist and progress bar downward beneath the cover art.
+            Circle()
+                .fill(
+                    RadialGradient(
+                        stops: [
+                            .init(color: glowColor.opacity(0.75), location: 0.0),
+                            .init(color: glowColor.opacity(0.28), location: 0.52),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.72,
+                    ),
+                )
+                .frame(width: size * 1.44, height: size * 1.44)
+                .opacity(0.46)
+                .allowsHitTesting(false)
         }
         .scaleEffect(isPlaying ? 1.0 : 0.94)
         .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
         .allowsHitTesting(false)
-    }
-
-    private func resolveBeat() -> (kick: Double, bass: Double, beatIndex: Int) {
-        if let live = AudioBeatMonitor.shared.sampleLiveBeat() {
-            return live
-        }
-        // Fallback when audio tap is unavailable or playing on a remote Connect device
-        let pos = Double(playbackViewModel.interpolatedPositionMs)
-        let beatFloat = pos / Self.fallbackBeatPeriodMs
-        let phase = beatFloat - floor(beatFloat)
-        let beatNumber = Int(floor(beatFloat))
-        let isDownbeat = beatNumber % 4 == 0
-        let kick = pow(max(0, 1.0 - phase), 3.8) * (isDownbeat ? 0.45 : 0.24)
-        return (kick, kick * 0.4, beatNumber)
     }
 }
 
@@ -885,28 +840,6 @@ private struct FullScreenBottomRow: View {
 }
 
 // MARK: - Interactive Hover/Press Button Style
-
-private struct DualSubtitlesToggleButton: View {
-    private let lyricsPrefs = LyricsPreferences.shared
-
-    var body: some View {
-        let enabled = lyricsPrefs.dualSubtitlesEnabled
-        Button {
-            lyricsPrefs.dualSubtitlesEnabled.toggle()
-        } label: {
-            Image(systemName: enabled ? "captions.bubble.fill" : "captions.bubble")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.85)))
-        }
-        .buttonStyle(PlayerControlButtonStyle(
-            size: 34,
-            baseFillOpacity: enabled ? 0.22 : 0.12,
-            hoverFillOpacity: 0.28,
-        ))
-        .help("lyrics.dual_subtitles")
-        .accessibilityLabel("lyrics.dual_subtitles")
-    }
-}
 
 private struct PlayerControlButtonStyle: ButtonStyle {
     let size: CGFloat

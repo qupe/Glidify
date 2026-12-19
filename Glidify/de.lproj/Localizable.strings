@@ -102,7 +102,14 @@
 "full_screen_player.exit" = "Vollbild-Player beenden";
 "full_screen_player.native_fullscreen" = "Mac-Vollbild umschalten";
 "full_screen_player.lyrics" = "Liedtext";
-"full_screen_player.beat_pulse" = "Cover-Puls im Takt";
+"sleep_timer.title" = "Sleep-Timer";
+"sleep_timer.minutes %lld" = "%lld Minuten";
+"sleep_timer.end_of_track" = "Nach diesem Titel";
+"sleep_timer.end_of_track_short" = "Ende";
+"sleep_timer.add_five" = "5 Minuten hinzufügen";
+"sleep_timer.cancel" = "Timer abbrechen";
+"sleep_timer.status_end_of_track" = "Stoppt nach diesem Titel";
+"sleep_timer.status_remaining %@" = "Stoppt in %@";
 "lyrics.loading" = "Liedtext wird geladen …";
 "lyrics.unavailable" = "Kein Liedtext für diesen Titel verfügbar";
 "lyrics.load_failed" = "Liedtext konnte nicht geladen werden";

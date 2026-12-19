@@ -182,7 +182,12 @@ final class PlaybackViewModel {
     }
 
     /// Moves the active device's volume, which is what the slider shows.
-    func setVolumeFromSlider(_ newVolume: Double) {
+    /// Pass `force: true` when restoring after a sleep-timer fade so Soloist always receives the command.
+    /// Pass `remoteSync: false` during smooth high-frequency local fade ticks to avoid flooding cloud PUTs.
+    func setVolumeFromSlider(_ newVolume: Double, force: Bool = false, remoteSync: Bool = true, isSleepFade: Bool = false) {
+        if !isSleepFade && !force {
+            SleepTimerController.shared.clearPendingVolumeRestore()
+        }
         let clamped = min(1, max(0, newVolume))
         guard !sliderRefused else { return }
         let targetId = effectiveVolumeDeviceId
@@ -196,11 +201,15 @@ final class PlaybackViewModel {
         draggedVolumeLockUntil = Date().addingTimeInterval(isUserDraggingVolume ? 2.5 : 1.6)
 
         let percent = Int((clamped * 100).rounded())
-        if targetId == SoloistEngine.shared.readyDeviceId || targetId == "soloist-pending" {
-            SoloistEngine.shared.setVolume(percent)
+        let isLocalSoloist = (targetId == SoloistEngine.shared.readyDeviceId || targetId == "soloist-pending")
+        if isLocalSoloist {
+            SoloistEngine.shared.setVolume(percent, force: force)
         }
         if let remoteId = effectiveVolumeDevice?.id ?? player.activeDeviceId, !remoteId.isEmpty {
-            if isUserDraggingVolume {
+            if !remoteSync && isLocalSoloist {
+                return
+            }
+            if isUserDraggingVolume || !remoteSync {
                 volumeSubject.send((remoteId, clamped))
             } else {
                 sendRemoteVolumeImmediately(deviceId: remoteId, volume: clamped)
@@ -495,6 +504,7 @@ final class PlaybackViewModel {
     /// Plays a track or a context, wherever `playbackDevice` says. A row in a list passes its
     /// index and its track, which the device starts at.
     func play(uri: String, trackIndex: Int? = nil, startingAtUri: String? = nil) async {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         // A track or a context alike: `ConnectCommand.Context` tells them apart.
         let directFallback = (trackIndex == nil && startingAtUri == nil) ? uri : nil
         await start(.play(uri: uri, trackIndex: trackIndex, trackUri: startingAtUri), directFallbackUri: directFallback)
@@ -782,6 +792,7 @@ final class PlaybackViewModel {
     }
 
     func next() {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         skip(.next)
     }
 
@@ -792,6 +803,7 @@ final class PlaybackViewModel {
     /// doing nothing while an error banner blamed Spotify. So the refusal is answered with the
     /// seek it stood for.
     func previous() {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         skip(.previous) { [weak self] error in
             guard error.isNoPreviousTrack else { return }
             self?.seek(to: 0)
@@ -810,6 +822,7 @@ final class PlaybackViewModel {
     /// `skip_next` naming the row. Connect has no way back to a named track, so there a
     /// previous row starts the context from it.
     func play(queueRow row: QueueRow) {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         switch row {
         case .current:
             seek(to: 0)
@@ -866,6 +879,7 @@ final class PlaybackViewModel {
     /// the bar mirrors: a transfer moves that state to Soloist and plays it there. If Soloist
     /// is still starting on app launch, waits cleanly and retries rather than dropping the press.
     func resume() {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
 

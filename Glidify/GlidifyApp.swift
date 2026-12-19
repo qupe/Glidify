@@ -313,6 +313,8 @@ struct GlidifyCommands: Commands {
 
             VolumeMenuItems(playbackViewModel: playbackViewModel)
 
+            SleepTimerMenuItems()
+
             Divider()
 
             Button("menu.like_track") {
@@ -420,6 +422,44 @@ private struct VolumeMenuItems: View {
 ///
 /// A view of its own, so its body follows the coordinator as it moves: the menu's own body is
 /// drawn again only when a focused value changes, and the coordinator stays the same object.
+private struct SleepTimerMenuItems: View {
+    private let sleepTimer = SleepTimerController.shared
+
+    var body: some View {
+        Menu(sleepTimer.isActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title")) {
+            if sleepTimer.isActive {
+                Text(sleepTimer.statusLabel)
+                Divider()
+            }
+            ForEach(SleepTimerController.minutePresets, id: \.self) { minutes in
+                Button(String(localized: "sleep_timer.minutes \(minutes)")) {
+                    sleepTimer.start(minutes: minutes)
+                }
+            }
+            Button {
+                sleepTimer.startEndOfTrack()
+            } label: {
+                if sleepTimer.isEndOfTrack {
+                    Label(String(localized: "sleep_timer.end_of_track"), systemImage: "checkmark")
+                } else {
+                    Text(String(localized: "sleep_timer.end_of_track"))
+                }
+            }
+            if sleepTimer.isActive {
+                Divider()
+                if !sleepTimer.isEndOfTrack {
+                    Button(String(localized: "sleep_timer.add_five")) {
+                        sleepTimer.addMinutes(5)
+                    }
+                }
+                Button(String(localized: "sleep_timer.cancel")) {
+                    sleepTimer.cancel()
+                }
+            }
+        }
+    }
+}
+
 private struct NavigationHistoryMenuItems: View {
     let coordinator: NavigationCoordinator?
 

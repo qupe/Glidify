@@ -102,7 +102,14 @@
 "full_screen_player.exit" = "Quitter le lecteur plein écran";
 "full_screen_player.native_fullscreen" = "Plein écran Mac";
 "full_screen_player.lyrics" = "Paroles";
-"full_screen_player.beat_pulse" = "Pochette réactive au rythme";
+"sleep_timer.title" = "Minuteur de veille";
+"sleep_timer.minutes %lld" = "%lld minutes";
+"sleep_timer.end_of_track" = "Après ce titre";
+"sleep_timer.end_of_track_short" = "Fin";
+"sleep_timer.add_five" = "Ajouter 5 minutes";
+"sleep_timer.cancel" = "Annuler le minuteur";
+"sleep_timer.status_end_of_track" = "Arrêt après ce titre";
+"sleep_timer.status_remaining %@" = "Arrêt dans %@";
 "lyrics.loading" = "Chargement des paroles…";
 "lyrics.unavailable" = "Aucune parole disponible pour ce titre";
 "lyrics.load_failed" = "Impossible de charger les paroles";

@@ -574,11 +574,11 @@ final class SoloistEngine {
     }
 
     /// Applies volume immediately over Soloist's local loopback WebSocket while cloud sync catches up.
-    func setVolume(_ percent: Int) {
+    func setVolume(_ percent: Int, force: Bool = false) {
         let clamped = min(max(percent, 0), 100)
         currentVolumePercent = clamped
         UserDefaults.standard.set(clamped, forKey: Self.lastVolumeKey)
-        guard clamped != lastSentVolumePercent, let socket, status == .ready else { return }
+        guard (force || clamped != lastSentVolumePercent), let socket, status == .ready else { return }
         lastSentVolumePercent = clamped
         Task {
             try? await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))

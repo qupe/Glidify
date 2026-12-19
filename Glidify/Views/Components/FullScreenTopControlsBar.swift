@@ -1,0 +1,587 @@
+//
+//  FullScreenTopControlsBar.swift
+//  Glidify
+//
+//  Pure-AppKit top-right control bar for FullScreenPlayerView split into three
+//  distinct native Liquid Glass capsules: contextual toggles (dual lyrics) that
+//  slide out smoothly beside the switcher, exclusive mode switcher (Artwork /
+//  Lyrics / Sleep Timer) with a soft translucent glass highlight pill, and
+//  window utility actions (native full screen / exit).
+//
+
+import AppKit
+import SwiftUI
+
+enum FullScreenPlayerMode: Int, CaseIterable {
+    case artwork
+    case lyrics
+    case sleepTimer
+}
+
+struct FullScreenTopControlsBar: NSViewRepresentable {
+    let mode: FullScreenPlayerMode
+    let hasLyrics: Bool
+    let dualLyricsEnabled: Bool
+    let isSleepTimerActive: Bool
+    let isNativeFullScreen: Bool
+    let sleepTimerTooltip: String
+    let onSelectMode: (FullScreenPlayerMode) -> Void
+    let onToggleDualLyrics: () -> Void
+    let onToggleNativeFullScreen: () -> Void
+    let onExit: () -> Void
+
+    func makeNSView(context _: Context) -> FullScreenTopControlsNSView {
+        FullScreenTopControlsNSView()
+    }
+
+    func updateNSView(_ view: FullScreenTopControlsNSView, context _: Context) {
+        view.onSelectMode = onSelectMode
+        view.onToggleDualLyrics = onToggleDualLyrics
+        view.onToggleNativeFullScreen = onToggleNativeFullScreen
+        view.onExit = onExit
+        view.applyState(
+            mode: mode,
+            hasLyrics: hasLyrics,
+            dualLyricsEnabled: dualLyricsEnabled,
+            isSleepTimerActive: isSleepTimerActive,
+            isNativeFullScreen: isNativeFullScreen,
+            sleepTimerTooltip: sleepTimerTooltip,
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FullScreenTopControlsNSView, context _: Context) -> CGSize? {
+        nsView.intrinsicBarSize
+    }
+}
+
+final class FullScreenTopControlsNSView: NSView {
+    override var isFlipped: Bool { true }
+
+    var onSelectMode: ((FullScreenPlayerMode) -> Void)?
+    var onToggleDualLyrics: (() -> Void)?
+    var onToggleNativeFullScreen: (() -> Void)?
+    var onExit: (() -> Void)?
+
+    private let height: CGFloat = 42
+    private let groupGap: CGFloat = 10
+    private let itemWidth: CGFloat = 42
+    private let itemHeight: CGFloat = 34
+    private let capsulePad: CGFloat = 4
+
+    // Capsule 1: Contextual toggle(s) (Dual Lyrics)
+    private let togglesCapsule = GlassCapsuleContainer()
+    private let dualLyricsBtn = CapsuleSymbolButton()
+
+    // Capsule 2: Exclusive mode switcher (Artwork / Lyrics / Sleep Timer)
+    private let modesCapsule = GlassCapsuleContainer()
+    private let modePillLayer = CALayer()
+    private let artworkBtn = CapsuleSymbolButton()
+    private let lyricsBtn = CapsuleSymbolButton()
+    private let sleepBtn = CapsuleSymbolButton()
+
+    // Capsule 3: Window controls (Native Full Screen / Close)
+    private let windowCapsule = GlassCapsuleContainer()
+    private let nativeFSBtn = CapsuleSymbolButton()
+    private let exitBtn = CapsuleSymbolButton()
+
+    private var currentMode: FullScreenPlayerMode = .lyrics
+    private var showTogglesCapsule = false
+    private var hasInitialized = false
+
+    private static let symPhoto = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+    private static let symLyrics = NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: nil)
+    private static let symLyricsFill = NSImage(systemSymbolName: "quote.bubble.fill", accessibilityDescription: nil)
+    private static let symMoon = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
+    private static let symMoonFill = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)
+    private static let symMoonZzz = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
+    private static let symCaptions = NSImage(systemSymbolName: "captions.bubble", accessibilityDescription: nil)
+    private static let symCaptionsFill = NSImage(systemSymbolName: "captions.bubble.fill", accessibilityDescription: nil)
+    private static let symExpand = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
+    private static let symCollapse = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)
+    private static let symClose = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+
+    // Constant total width prevents SwiftUI overlay jumps while the contextual toggle slides out.
+    var intrinsicBarSize: CGSize {
+        let toggleW = capsulePad * 2 + itemWidth
+        let modeW = capsulePad * 2 + itemWidth * 3
+        let winW = capsulePad * 2 + itemWidth * 2
+        return CGSize(width: toggleW + groupGap + modeW + groupGap + winW, height: height)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+        setupCapsules()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupCapsules() {
+        // Capsule 1: contextual toggles (placed beneath modesCapsule so it slides smoothly out from behind it)
+        dualLyricsBtn.toolTip = String(localized: "lyrics.dual_subtitles")
+        dualLyricsBtn.setAccessibilityLabel(String(localized: "lyrics.dual_subtitles"))
+        dualLyricsBtn.onClick = { [weak self] in self?.onToggleDualLyrics?() }
+        togglesCapsule.contentView.addSubview(dualLyricsBtn)
+        addSubview(togglesCapsule)
+
+        // Capsule 2: exclusive mode switcher with soft translucent grey glass highlight
+        modePillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        modePillLayer.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        modePillLayer.borderWidth = 0.75
+        modePillLayer.cornerCurve = .continuous
+        modePillLayer.cornerRadius = itemHeight * 0.5
+        modesCapsule.contentView.layer?.addSublayer(modePillLayer)
+
+        artworkBtn.toolTip = "Artwork"
+        artworkBtn.setAccessibilityLabel("Artwork")
+        artworkBtn.onClick = { [weak self] in self?.onSelectMode?(.artwork) }
+
+        lyricsBtn.toolTip = String(localized: "full_screen_player.lyrics")
+        lyricsBtn.setAccessibilityLabel(String(localized: "full_screen_player.lyrics"))
+        lyricsBtn.onClick = { [weak self] in self?.onSelectMode?(.lyrics) }
+
+        sleepBtn.toolTip = String(localized: "sleep_timer.title")
+        sleepBtn.setAccessibilityLabel(String(localized: "sleep_timer.title"))
+        sleepBtn.onClick = { [weak self] in self?.onSelectMode?(.sleepTimer) }
+
+        for btn in [artworkBtn, lyricsBtn, sleepBtn] {
+            modesCapsule.contentView.addSubview(btn)
+        }
+        addSubview(modesCapsule)
+
+        // Capsule 3: window actions
+        nativeFSBtn.toolTip = String(localized: "full_screen_player.native_fullscreen")
+        nativeFSBtn.setAccessibilityLabel(String(localized: "full_screen_player.native_fullscreen"))
+        nativeFSBtn.onClick = { [weak self] in self?.onToggleNativeFullScreen?() }
+
+        exitBtn.toolTip = String(localized: "full_screen_player.exit")
+        exitBtn.setAccessibilityLabel(String(localized: "full_screen_player.exit"))
+        exitBtn.onClick = { [weak self] in self?.onExit?() }
+
+        for btn in [nativeFSBtn, exitBtn] {
+            windowCapsule.contentView.addSubview(btn)
+        }
+        addSubview(windowCapsule)
+    }
+
+    func applyState(
+        mode: FullScreenPlayerMode,
+        hasLyrics: Bool,
+        dualLyricsEnabled: Bool,
+        isSleepTimerActive: Bool,
+        isNativeFullScreen: Bool,
+        sleepTimerTooltip: String,
+    ) {
+        let modeChanged = (mode != currentMode)
+        currentMode = mode
+        let nextShowToggles = (mode == .lyrics && hasLyrics)
+        let toggleVisibilityChanged = (nextShowToggles != showTogglesCapsule)
+        showTogglesCapsule = nextShowToggles
+
+        let activeInk = NSColor.white
+        let inactiveInk = NSColor.white.withAlphaComponent(0.60)
+        let disabledInk = NSColor.white.withAlphaComponent(0.28)
+        let activeFill = NSColor.white.withAlphaComponent(0.22)
+        let activeBorder = NSColor.white.withAlphaComponent(0.24)
+
+        dualLyricsBtn.configure(
+            symbol: dualLyricsEnabled ? Self.symCaptionsFill : Self.symCaptions,
+            tint: dualLyricsEnabled ? activeInk : NSColor.white.withAlphaComponent(0.76),
+            fillColor: dualLyricsEnabled ? activeFill : .clear,
+            borderColor: dualLyricsEnabled ? activeBorder : .clear,
+            isEnabled: showTogglesCapsule,
+            animated: hasInitialized,
+        )
+
+        artworkBtn.configure(
+            symbol: Self.symPhoto,
+            tint: mode == .artwork ? activeInk : inactiveInk,
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: true,
+            animated: hasInitialized && modeChanged,
+        )
+
+        lyricsBtn.configure(
+            symbol: mode == .lyrics ? Self.symLyricsFill : Self.symLyrics,
+            tint: !hasLyrics ? disabledInk : (mode == .lyrics ? activeInk : inactiveInk),
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: hasLyrics,
+            animated: hasInitialized && modeChanged,
+        )
+        lyricsBtn.toolTip = String(localized: hasLyrics ? "full_screen_player.lyrics" : "lyrics.unavailable")
+
+        let sleepSymbol = isSleepTimerActive ? Self.symMoonZzz : (mode == .sleepTimer ? Self.symMoonFill : Self.symMoon)
+        sleepBtn.configure(
+            symbol: sleepSymbol,
+            tint: mode == .sleepTimer ? activeInk : (isSleepTimerActive ? NSColor.white.withAlphaComponent(0.92) : inactiveInk),
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: true,
+            animated: hasInitialized && modeChanged,
+        )
+        sleepBtn.toolTip = sleepTimerTooltip
+
+        nativeFSBtn.configure(
+            symbol: isNativeFullScreen ? Self.symCollapse : Self.symExpand,
+            tint: NSColor.white.withAlphaComponent(0.84),
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: true,
+            animated: false,
+        )
+        exitBtn.configure(
+            symbol: Self.symClose,
+            tint: NSColor.white.withAlphaComponent(0.84),
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: true,
+            animated: false,
+        )
+
+        positionModePill(animated: hasInitialized && modeChanged)
+        updateTogglesCapsuleVisibility(animated: hasInitialized && toggleVisibilityChanged)
+        hasInitialized = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        intrinsicBarSize
+    }
+
+    override func layout() {
+        super.layout()
+        let modeW = capsulePad * 2 + itemWidth * 3
+        let winW = capsulePad * 2 + itemWidth * 2
+        let toggleW = capsulePad * 2 + itemWidth
+
+        var x = bounds.width - winW
+        windowCapsule.frame = NSRect(x: x, y: 0, width: winW, height: height)
+        nativeFSBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
+        exitBtn.frame = NSRect(x: capsulePad + itemWidth, y: capsulePad, width: itemWidth, height: itemHeight)
+
+        x -= groupGap + modeW
+        modesCapsule.frame = NSRect(x: x, y: 0, width: modeW, height: height)
+        artworkBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
+        lyricsBtn.frame = NSRect(x: capsulePad + itemWidth, y: capsulePad, width: itemWidth, height: itemHeight)
+        sleepBtn.frame = NSRect(x: capsulePad + itemWidth * 2, y: capsulePad, width: itemWidth, height: itemHeight)
+
+        let shownToggleX = x - groupGap - toggleW
+        togglesCapsule.frame = NSRect(x: shownToggleX, y: 0, width: toggleW, height: height)
+        dualLyricsBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
+
+        if !hasInitialized {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            togglesCapsule.layer?.transform = showTogglesCapsule ? CATransform3DIdentity : CATransform3DMakeTranslation(36, 0, 0)
+            togglesCapsule.layer?.opacity = showTogglesCapsule ? 1 : 0
+            togglesCapsule.isHidden = !showTogglesCapsule
+            CATransaction.commit()
+        }
+
+        positionModePill(animated: false)
+    }
+
+    private func updateTogglesCapsuleVisibility(animated: Bool) {
+        let toggleW = capsulePad * 2 + itemWidth
+        let modeW = capsulePad * 2 + itemWidth * 3
+        let winW = capsulePad * 2 + itemWidth * 2
+        let modesX = bounds.width - winW - groupGap - modeW
+        let shownX = modesX - groupGap - toggleW
+        togglesCapsule.frame = NSRect(x: shownX, y: 0, width: toggleW, height: height)
+
+        let targetTransform = showTogglesCapsule ? CATransform3DIdentity : CATransform3DMakeTranslation(36, 0, 0)
+        let targetAlpha: Float = showTogglesCapsule ? 1.0 : 0.0
+
+        guard let layer = togglesCapsule.layer else { return }
+        if showTogglesCapsule {
+            togglesCapsule.isHidden = false
+        }
+
+        if animated {
+            let fromTx = (layer.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat)
+                ?? (layer.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0)
+            let fromAlpha = layer.presentation()?.opacity ?? layer.opacity
+
+            let slide = CASpringAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = fromTx
+            slide.toValue = showTogglesCapsule ? 0.0 : 36.0
+            slide.mass = 1.0
+            slide.stiffness = 380.0
+            slide.damping = 30.0
+            slide.duration = slide.settlingDuration
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = fromAlpha
+            fade.toValue = targetAlpha
+            fade.duration = showTogglesCapsule ? 0.22 : 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = targetTransform
+            layer.opacity = targetAlpha
+            if !showTogglesCapsule {
+                let hideToken = currentMode
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                    guard let self, !self.showTogglesCapsule, self.currentMode == hideToken else { return }
+                    self.togglesCapsule.isHidden = true
+                }
+            }
+            CATransaction.commit()
+
+            layer.add(slide, forKey: "toggleSlide")
+            layer.add(fade, forKey: "toggleFade")
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAllAnimations()
+            layer.transform = targetTransform
+            layer.opacity = targetAlpha
+            togglesCapsule.isHidden = !showTogglesCapsule
+            CATransaction.commit()
+        }
+    }
+
+    private func positionModePill(animated: Bool) {
+        let index: CGFloat = switch currentMode {
+        case .artwork: 0
+        case .lyrics: 1
+        case .sleepTimer: 2
+        }
+        let target = CGRect(
+            x: capsulePad + index * itemWidth,
+            y: capsulePad,
+            width: itemWidth,
+            height: itemHeight,
+        )
+        if animated {
+            let spring = CASpringAnimation(keyPath: "position.x")
+            let fromPos = modePillLayer.presentation()?.position.x ?? modePillLayer.position.x
+            spring.fromValue = fromPos
+            spring.toValue = target.midX
+            spring.mass = 1.0
+            spring.stiffness = 440.0
+            spring.damping = 32.0
+            spring.duration = spring.settlingDuration
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            modePillLayer.frame = target
+            CATransaction.commit()
+            modePillLayer.add(spring, forKey: "pillSlide")
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            modePillLayer.removeAnimation(forKey: "pillSlide")
+            modePillLayer.frame = target
+            CATransaction.commit()
+        }
+    }
+}
+
+private final class GlassCapsuleContainer: NSView {
+    private let bgView: NSView
+    let contentView = NSView()
+
+    override init(frame frameRect: NSRect) {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            // Clear Liquid Glass refracts the active track gradient cleanly without turning muddy black.
+            glass.tintColor = nil
+            glass.appearance = NSAppearance(named: .darkAqua)
+            glass.wantsLayer = true
+            bgView = glass
+        } else {
+            let vev = NSVisualEffectView()
+            vev.material = .hudWindow
+            vev.blendingMode = .withinWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.masksToBounds = true
+            bgView = vev
+        }
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+        addSubview(bgView)
+
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(contentView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        let r = bounds.height * 0.5
+        bgView.frame = bounds
+        if #available(macOS 26.0, *), let g = bgView as? NSGlassEffectView {
+            g.cornerRadius = r
+        } else {
+            bgView.layer?.cornerRadius = r
+            bgView.layer?.cornerCurve = .continuous
+        }
+        contentView.frame = bounds
+    }
+}
+
+private final class CapsuleSymbolButton: NSView {
+    private let fillLayer = CALayer()
+    private let hoverLayer = CALayer()
+    private let iconLayer = CALayer()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+    private var isEnabled = true
+    var onClick: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        fillLayer.cornerCurve = .continuous
+        layer?.addSublayer(fillLayer)
+
+        hoverLayer.backgroundColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        hoverLayer.cornerCurve = .continuous
+        hoverLayer.opacity = 0
+        layer?.addSublayer(hoverLayer)
+
+        iconLayer.contentsGravity = .center
+        iconLayer.contentsScale = 2.0
+        iconLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        layer?.addSublayer(iconLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(
+        symbol: NSImage?,
+        tint: NSColor,
+        fillColor: NSColor,
+        borderColor: NSColor,
+        isEnabled: Bool,
+        animated: Bool,
+    ) {
+        self.isEnabled = isEnabled
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.18)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        fillLayer.backgroundColor = fillColor.cgColor
+        fillLayer.borderColor = borderColor.cgColor
+        fillLayer.borderWidth = borderColor.alphaComponent > 0 ? 0.75 : 0
+        if let symbol {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+            if let tinted = symbol.withSymbolConfiguration(cfg) {
+                var r = NSRect(origin: .zero, size: tinted.size)
+                iconLayer.contents = tinted.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? tinted
+            }
+        } else {
+            iconLayer.contents = nil
+        }
+        if !isEnabled {
+            isHovered = false
+            isPressed = false
+            hoverLayer.opacity = 0
+            applyIconScale()
+        }
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        let scale = window?.backingScaleFactor ?? 2.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let r = bounds.height * 0.5
+        fillLayer.frame = bounds
+        fillLayer.cornerRadius = r
+        hoverLayer.frame = bounds
+        hoverLayer.cornerRadius = r
+        iconLayer.bounds = bounds
+        iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        iconLayer.contentsScale = scale
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = true
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.14)
+        hoverLayer.opacity = 1
+        CATransaction.commit()
+        applyIconScale()
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        isHovered = false
+        isPressed = false
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.16)
+        hoverLayer.opacity = 0
+        CATransaction.commit()
+        applyIconScale()
+    }
+
+    override func mouseDown(with _: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        applyIconScale()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = false
+        applyIconScale()
+        let loc = convert(event.locationInWindow, from: nil)
+        if bounds.contains(loc) {
+            onClick?()
+        }
+    }
+
+    private func applyIconScale() {
+        let targetScale: CGFloat = isPressed ? 0.90 : (isHovered ? 1.12 : 1.0)
+        let target = CATransform3DMakeScale(targetScale, targetScale, 1)
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = iconLayer.presentation()?.transform ?? iconLayer.transform
+        spring.toValue = target
+        spring.mass = 1.0
+        spring.stiffness = 560.0
+        spring.damping = 28.0
+        spring.duration = spring.settlingDuration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.transform = target
+        CATransaction.commit()
+        iconLayer.add(spring, forKey: "iconHoverScale")
+    }
+}

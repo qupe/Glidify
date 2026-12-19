@@ -68,6 +68,7 @@ final class AppKitNowPlayingBarView: NSView {
     private let favoriteBtn = DockIconButton(size: 34)
     private let moreBtn = DockIconButton(size: 34)
     private let speakersBtn = DockIconButton(size: 34)
+    private let sleepTimerBtn = DockIconButton(size: 34)
     private let volumeGroup = FlippedView()
     private let volumeIcon = NSImageView()
     private let volumeSlider = NativeLiquidGlassSliderHost(controlSize: .small)
@@ -87,6 +88,8 @@ final class AppKitNowPlayingBarView: NSView {
     private static let symEllipsis = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
     private static let symCheckmark = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
     private static let symSpeakers = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: nil)
+    private static let symMoon = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
+    private static let symMoonFill = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
     private static let symVolMute = NSImage(systemSymbolName: "speaker.fill", accessibilityDescription: nil)
     private static let symVolLow = NSImage(systemSymbolName: "speaker.wave.1.fill", accessibilityDescription: nil)
     private static let symVolHigh = NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: nil)
@@ -120,6 +123,9 @@ final class AppKitNowPlayingBarView: NSView {
     private weak var hoveredDockButton: DockIconButton?
     private var windowResignObserver: NSObjectProtocol?
     private var errorPopover: NSPopover?
+    private var sleepTimerPanel: NSPanel?
+    private var sleepTimerOutsideMonitor: Any?
+    private var sleepTimerLocalMonitor: Any?
     private var currentErrorText: String?
 
     override var isFlipped: Bool { true }
@@ -185,7 +191,7 @@ final class AppKitNowPlayingBarView: NSView {
     private func setupControls() {
         let allButtons: [DockIconButton] = [
             shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn,
-            favoriteBtn, moreBtn, speakersBtn, fullscreenBtn, inspectorBtn,
+            favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn, fullscreenBtn, inspectorBtn,
         ]
         for btn in allButtons {
             btn.onHoverStateChanged = { [weak self, weak btn] hovering in
@@ -293,6 +299,9 @@ final class AppKitNowPlayingBarView: NSView {
         speakersBtn.setAccessibilityIdentifier("now_playing.playing_on")
         speakersBtn.toolTip = String(localized: "playing_on.title")
         speakersBtn.onClick = { [weak self] in self?.navigationCoordinator.selectNavigationItem(.speakers) }
+        sleepTimerBtn.setAccessibilityIdentifier("sleep_timer.title")
+        sleepTimerBtn.toolTip = String(localized: "sleep_timer.title")
+        sleepTimerBtn.onClick = { [weak self] in self?.presentSleepTimerMenu() }
 
         volumeIcon.imageScaling = .scaleProportionallyDown
         volumeIcon.contentTintColor = .secondaryLabelColor
@@ -324,7 +333,7 @@ final class AppKitNowPlayingBarView: NSView {
         inspectorBtn.toolTip = String(localized: "inspector.title")
         inspectorBtn.onClick = { [weak self] in self?.windowState.toggleInspector() }
 
-        for v: NSView in [favoriteBtn, moreBtn, speakersBtn, volumeGroup, fullscreenBtn, inspectorBtn] {
+        for v: NSView in [favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn, volumeGroup, fullscreenBtn, inspectorBtn] {
             trailingGroup.addSubview(v)
         }
     }
@@ -345,6 +354,7 @@ final class AppKitNowPlayingBarView: NSView {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.clearAllButtonHovers()
+                        self?.dismissSleepTimerPanel(animated: true)
                     }
                 }
             }
@@ -408,7 +418,7 @@ final class AppKitNowPlayingBarView: NSView {
     private func clearAllButtonHovers() {
         hoveredDockButton?.clearHover()
         hoveredDockButton = nil
-        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, speakersBtn, fullscreenBtn, inspectorBtn] {
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn, fullscreenBtn, inspectorBtn] {
             btn.clearHover()
         }
         artButton.clearHover()
@@ -469,6 +479,7 @@ final class AppKitNowPlayingBarView: NSView {
             repeatBtn.isHidden = hideOuterTransport
             let ultra = (fit == .ultraCompact)
             speakersBtn.isHidden = ultra
+            sleepTimerBtn.isHidden = ultra
             fullscreenBtn.isHidden = ultra
         }
 
@@ -497,7 +508,7 @@ final class AppKitNowPlayingBarView: NSView {
         let iconSz: CGFloat = fit == .ultraCompact ? 28 : 34
         let volW: CGFloat = 18 + 6 + 84 + 8
         var rx: CGFloat = 0
-        for btn in [favoriteBtn, moreBtn, speakersBtn] where !btn.isHidden {
+        for btn in [favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn] where !btn.isHidden {
             let f = NSRect(x: rx, y: 0, width: iconSz, height: iconSz)
             if btn.frame != f { btn.frame = f }
             rx += iconSz + rGap
@@ -577,6 +588,7 @@ final class AppKitNowPlayingBarView: NSView {
         metadataTask?.cancel()
         favoriteTask?.cancel()
         dismissErrorPopover()
+        dismissSleepTimerPanel(animated: false)
     }
 
     private func observeNext(generation: UInt64) {
@@ -606,6 +618,8 @@ final class AppKitNowPlayingBarView: NSView {
             _ = UIScaleState.shared.scale
             _ = AccentColorState.shared.option
             _ = NetworkMonitor.shared.isOnline
+            _ = SleepTimerController.shared.mode
+            _ = SleepTimerController.shared.remainingSeconds
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
@@ -780,6 +794,19 @@ final class AppKitNowPlayingBarView: NSView {
             accentColor: accent,
             isEnabled: true,
         )
+
+        let sleepTimer = SleepTimerController.shared
+        let sleepActive = sleepTimer.isActive
+        sleepTimerBtn.configure(
+            symbol: sleepActive ? Self.symMoonFill : Self.symMoon,
+            pointSize: 14.5,
+            weight: .medium,
+            tint: sleepActive ? accent : .labelColor,
+            isActive: sleepActive,
+            accentColor: accent,
+            isEnabled: true,
+        )
+        sleepTimerBtn.toolTip = sleepActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title")
 
         let liveVol = vm.sliderVolume * 100
         let vol = isDraggingVolume ? dragVolume : liveVol
@@ -1036,9 +1063,171 @@ final class AppKitNowPlayingBarView: NSView {
         shareItem.isEnabled = (shareURL != nil)
         menu.addItem(shareItem)
 
+        menu.addItem(.separator())
+
+        let sleepTimer = SleepTimerController.shared
+        let sleepItem = NSMenuItem(
+            title: sleepTimer.isActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title"),
+            action: nil,
+            keyEquivalent: "",
+        )
+        sleepItem.image = NSImage(systemSymbolName: sleepTimer.isActive ? "moon.zzz.fill" : "moon", accessibilityDescription: nil)
+        sleepItem.submenu = sleepTimer.buildAppKitMenu()
+        menu.addItem(sleepItem)
+
         clearAllButtonHovers()
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreBtn)
         clearAllButtonHovers()
+    }
+
+    private func presentSleepTimerMenu() {
+        clearAllButtonHovers()
+        if sleepTimerPanel != nil {
+            dismissSleepTimerPanel(animated: true)
+            return
+        }
+        guard let parentWindow = window else { return }
+
+        let panelSize = NSSize(width: 268, height: 186)
+        let btnInWindow = sleepTimerBtn.convert(sleepTimerBtn.bounds, to: nil)
+        let btnScreen = parentWindow.convertToScreen(btnInWindow)
+        let barInWindow = pillShadowView.convert(pillShadowView.bounds, to: nil)
+        let barScreen = parentWindow.convertToScreen(barInWindow)
+
+        var originX = (btnScreen.midX - panelSize.width * 0.5).rounded()
+        var originY = (max(btnScreen.maxY, barScreen.maxY) + 12).rounded()
+
+        let clampFrame = (parentWindow.screen?.visibleFrame ?? parentWindow.frame).insetBy(dx: 12, dy: 12)
+        originX = max(clampFrame.minX, min(originX, clampFrame.maxX - panelSize.width))
+        originY = max(clampFrame.minY, min(originY, clampFrame.maxY - panelSize.height))
+
+        let targetFrame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
+        let startFrame = targetFrame.offsetBy(dx: 0, dy: -8)
+
+        let panel = NSPanel(
+            contentRect: startFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false,
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.level = .floating
+        panel.hidesOnDeactivate = true
+        panel.collectionBehavior = [.transient, .moveToActiveSpace]
+
+        let root = NSView(frame: NSRect(origin: .zero, size: panelSize))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let corner: CGFloat = 22
+        let bgView: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: root.bounds)
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.cornerRadius = corner
+            glass.autoresizingMask = [.width, .height]
+            bgView = glass
+        } else {
+            let vev = NSVisualEffectView(frame: root.bounds)
+            vev.material = .hudWindow
+            vev.blendingMode = .behindWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.cornerRadius = corner
+            vev.layer?.cornerCurve = .continuous
+            vev.layer?.masksToBounds = true
+            vev.autoresizingMask = [.width, .height]
+            bgView = vev
+        }
+        root.addSubview(bgView)
+
+        let host = NSHostingView(
+            rootView: SleepTimerBarPopoverView(
+                sleepTimer: SleepTimerController.shared,
+                onDismiss: { [weak self] in
+                    self?.dismissSleepTimerPanel(animated: true)
+                },
+            ),
+        )
+        host.sizingOptions = []
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        host.frame = root.bounds
+        host.autoresizingMask = [.width, .height]
+        root.addSubview(host)
+
+        panel.contentView = root
+        panel.alphaValue = 0
+        parentWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+        sleepTimerPanel = panel
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+
+        sleepTimerLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let panel = self.sleepTimerPanel else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { // Escape
+                    self.dismissSleepTimerPanel(animated: true)
+                    return nil
+                }
+                return event
+            }
+            if event.window === panel {
+                return event
+            }
+            let locInBtn = self.sleepTimerBtn.convert(event.locationInWindow, from: nil)
+            if event.window === self.window, self.sleepTimerBtn.bounds.contains(locInBtn) {
+                return event
+            }
+            self.dismissSleepTimerPanel(animated: true)
+            return event
+        }
+        sleepTimerOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                self?.dismissSleepTimerPanel(animated: true)
+            }
+        }
+    }
+
+    private func dismissSleepTimerPanel(animated: Bool) {
+        if let sleepTimerLocalMonitor {
+            NSEvent.removeMonitor(sleepTimerLocalMonitor)
+            self.sleepTimerLocalMonitor = nil
+        }
+        if let sleepTimerOutsideMonitor {
+            NSEvent.removeMonitor(sleepTimerOutsideMonitor)
+            self.sleepTimerOutsideMonitor = nil
+        }
+        guard let panel = sleepTimerPanel else { return }
+        sleepTimerPanel = nil
+        let parent = panel.parent
+        if animated {
+            let exitFrame = panel.frame.offsetBy(dx: 0, dy: -6)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.animator().alphaValue = 0
+                panel.animator().setFrame(exitFrame, display: true)
+            }, completionHandler: {
+                MainActor.assumeIsolated {
+                    parent?.removeChildWindow(panel)
+                    panel.orderOut(nil)
+                }
+            })
+        } else {
+            parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
     }
 
     private func presentNewPlaylistAlert(trackId: String) {

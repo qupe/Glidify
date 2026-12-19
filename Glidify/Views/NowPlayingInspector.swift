@@ -397,9 +397,12 @@ private struct InspectorShimmerBackdrop: View {
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
+    @State private var isTransitioning = false
+    @State private var transitionEndTask: Task<Void, Never>?
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isPlaying)) { context in
+        let running = isPlaying || isTransitioning
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !running)) { context in
             let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
             let blended = transition.sample(at: context.date)
             let c0 = blended.base[0]
@@ -453,11 +456,19 @@ private struct InspectorShimmerBackdrop: View {
             transition.snap(palette: palette, image: artImage)
         }
         .onChange(of: artKey) { _, _ in
-            if isPlaying {
-                transition.begin(toPalette: palette, toImage: artImage, duration: 0.70)
-            } else {
-                transition.snap(palette: palette, image: artImage)
+            transition.begin(toPalette: palette, toImage: artImage, duration: 0.70)
+            isTransitioning = true
+            transitionEndTask?.cancel()
+            transitionEndTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled else { return }
+                isTransitioning = false
             }
+        }
+        .onDisappear {
+            transitionEndTask?.cancel()
+            transitionEndTask = nil
+            isTransitioning = false
         }
         .allowsHitTesting(false)
     }

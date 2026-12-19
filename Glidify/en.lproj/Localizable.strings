@@ -102,7 +102,14 @@
 "full_screen_player.exit" = "Exit Full-Screen Player";
 "full_screen_player.native_fullscreen" = "Toggle Mac Full Screen";
 "full_screen_player.lyrics" = "Lyrics";
-"full_screen_player.beat_pulse" = "Beat-Reactive Cover";
+"sleep_timer.title" = "Sleep Timer";
+"sleep_timer.minutes %lld" = "%lld Minutes";
+"sleep_timer.end_of_track" = "After Current Track";
+"sleep_timer.end_of_track_short" = "End";
+"sleep_timer.add_five" = "Add 5 Minutes";
+"sleep_timer.cancel" = "Cancel Timer";
+"sleep_timer.status_end_of_track" = "Stops after this track";
+"sleep_timer.status_remaining %@" = "Stops in %@";
 "lyrics.loading" = "Loading lyrics…";
 "lyrics.unavailable" = "No lyrics available for this track";
 "lyrics.load_failed" = "Could not load lyrics";
