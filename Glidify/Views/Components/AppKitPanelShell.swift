@@ -962,30 +962,30 @@ final class AppKitPanelShellView: NSView {
         CATransaction.commit()
 
         if switchedPane {
-            // Staggered overlapping Core Animation dissolve (zero Task.sleep, zero blink to black,
-            // zero 100%-on-100% text clash) + subtle proportional library rail glide on 3-col entry.
+            // Staggered overlapping Core Animation dissolve (zero blink to black, zero 100%-on-100%
+            // text clash). Keep libraryHost flush against libraryDivider with zero horizontal gap.
             let outgoing: NSView = isThreeColumn ? twoColHost : threeColGroupView
             let incoming: NSView = isThreeColumn ? threeColGroupView : twoColHost
             let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
-            let slideTx = -min(20, libraryW * 0.16)
             let now = CACurrentMediaTime()
 
             outgoing.layer?.removeAnimation(forKey: "panelAlpha")
             incoming.layer?.removeAnimation(forKey: "panelAlpha")
             libraryHost.layer?.removeAnimation(forKey: "panelTransform")
+            libraryHost.layer?.removeAnimation(forKey: "panelAlpha")
             libraryDivider.layer?.removeAnimation(forKey: "panelAlpha")
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             outgoing.isHidden = false
             incoming.isHidden = false
-            // Keep outgoing visually below incoming when fading 2-col -> 3-col and above on 3-col -> 2-col;
-            // fillMode = .backwards holds incoming strictly at 0 during the 40ms lead-out delay.
             outgoing.alphaValue = 0
             outgoing.layer?.opacity = 0
             incoming.alphaValue = 1
             incoming.layer?.opacity = 1
-            libraryHost.layer?.transform = isThreeColumn ? CATransform3DIdentity : CATransform3DMakeTranslation(slideTx, 0, 0)
+            libraryHost.layer?.transform = CATransform3DIdentity
+            libraryHost.alphaValue = 1
+            libraryHost.layer?.opacity = 1
             libraryDivider.alphaValue = 1
             libraryDivider.layer?.opacity = 1
             CATransaction.commit()
@@ -1007,34 +1007,18 @@ final class AppKitPanelShellView: NSView {
             incoming.layer?.add(inAnim, forKey: "panelAlpha")
 
             if isThreeColumn {
-                let slideAnim = makeSpring(
-                    keyPath: "transform",
-                    from: NSValue(caTransform3D: CATransform3DMakeTranslation(slideTx, 0, 0)),
-                    to: NSValue(caTransform3D: CATransform3DIdentity),
-                    spec: .library,
-                )
-                slideAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
-                slideAnim.fillMode = .backwards
-                libraryHost.layer?.add(slideAnim, forKey: "panelTransform")
-
-                let divAnim = CABasicAnimation(keyPath: "opacity")
-                divAnim.fromValue = Float(0)
-                divAnim.toValue = Float(1)
-                divAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
-                divAnim.duration = fadeInDuration + 0.04
-                divAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
-                divAnim.fillMode = .backwards
-                libraryDivider.layer?.add(divAnim, forKey: "panelAlpha")
-            } else {
-                let tuckAnim = CABasicAnimation(keyPath: "transform")
-                tuckAnim.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
-                tuckAnim.toValue = NSValue(caTransform3D: CATransform3DMakeTranslation(slideTx, 0, 0))
-                tuckAnim.duration = fadeOutDuration
-                tuckAnim.timingFunction = fadeTiming
-                libraryHost.layer?.add(tuckAnim, forKey: "panelTransform")
+                // Softly settle the library rail content inside its fixed slot (zero gap next to divider).
+                let railAnim = CABasicAnimation(keyPath: "opacity")
+                railAnim.fromValue = Float(0.35)
+                railAnim.toValue = Float(1)
+                railAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay + 0.02
+                railAnim.duration = fadeInDuration + 0.04
+                railAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
+                railAnim.fillMode = .backwards
+                libraryHost.layer?.add(railAnim, forKey: "panelAlpha")
             }
 
-            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.05) * 1000)
+            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.06) * 1000)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(settleMs))
                 guard let self, self.animationGeneration == gen else { return }
@@ -1044,6 +1028,8 @@ final class AppKitPanelShellView: NSView {
                 outgoing.alphaValue = 1
                 outgoing.layer?.opacity = 1
                 self.libraryHost.layer?.transform = CATransform3DIdentity
+                self.libraryHost.alphaValue = 1
+                self.libraryHost.layer?.opacity = 1
                 self.libraryDivider.alphaValue = 1
                 self.libraryDivider.layer?.opacity = 1
                 CATransaction.commit()
