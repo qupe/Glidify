@@ -355,7 +355,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
                 isHovering = false
             }
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.74), value: isHovering)
+        .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHovering)
         .animation(.easeOut(duration: 0.20), value: isSelected)
     }
 
@@ -392,10 +392,12 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
             .background(
                 isSelected
                     ? accentColor.opacity(isHovering ? 0.22 : 0.16)
-                    : Color.primary.opacity(isHovering ? 0.09 : 0),
+                    : Color.primary.opacity(isHovering ? 0.075 : 0),
                 in: .rect(cornerRadius: 10),
             )
             .contentShape(.rect)
+            .scaleEffect(isHovering ? 1.016 : 1.0)
+            .offset(x: isHovering ? 3 : 0)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -411,7 +413,8 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
                 isHovering = false
             }
         }
-        .animation(.easeOut(duration: 0.18), value: isHovering)
+        .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isHovering)
+        .animation(.easeOut(duration: 0.20), value: isSelected)
     }
 }
 

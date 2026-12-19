@@ -974,8 +974,7 @@ final class TrackTableRowCellView: NSTableCellView {
     private var lastPlayingState = false
     private var lastFavoriteState = false
     private var lastHeartHovered = false
-    private var lastPlayHovered = false
-    private var lastMoreHovered = false
+    private var lastPillFrame: NSRect = .zero
     private var currentArtworkKey: String?
     private var artworkTask: Task<Void, Never>?
     private var waveformAnimating = false
@@ -1080,6 +1079,7 @@ final class TrackTableRowCellView: NSTableCellView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pillView.layer?.removeAllAnimations()
+        pillView.layer?.transform = CATransform3DIdentity
         playButton.layer?.removeAllAnimations()
         waveformView.layer?.removeAllAnimations()
         numberLabel.layer?.removeAllAnimations()
@@ -1099,8 +1099,6 @@ final class TrackTableRowCellView: NSTableCellView {
         lastPlayingState = false
         lastFavoriteState = false
         lastHeartHovered = false
-        lastPlayHovered = false
-        lastMoreHovered = false
         artworkTask?.cancel()
         artworkTask = nil
         currentArtworkKey = nil
@@ -1215,7 +1213,7 @@ final class TrackTableRowCellView: NSTableCellView {
         } else if isPlaying {
             accentColor.withAlphaComponent(0.08)
         } else if isHovered {
-            (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.065)
+            (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.075)
         } else {
             clearTint
         }
@@ -1223,12 +1221,27 @@ final class TrackTableRowCellView: NSTableCellView {
         let targetBorderWidth: CGFloat = isSelected ? 0.75 : 0
         let borderRaw = accentColor.withAlphaComponent(isSelected ? 0.22 : 0.0)
         let targetBorderColor: CGColor = (borderRaw.usingColorSpace(.sRGB) ?? borderRaw).cgColor
+        // Match StartpageView.TopTrackRow: scale 1.016 (capped on wide rows so it fits outerX = 12pt) + x shift +3pt.
+        let hoverScale: CGFloat = isHovered
+            ? min(1.016, 1.0 + 11.0 / max(1.0, pillView.bounds.width))
+            : 1.0
+        let hoverOffsetX: CGFloat = isHovered ? 3.0 : 0.0
 
-        // main: .animation(.easeOut(duration: 0.14), value: isHovering)
+        // StartpageView.TopTrackRow: .spring(response: 0.24, dampingFraction: 0.76) -> stiffness 685.4, damping 39.8.
         if hoverChanged || selectionChanged || playingChanged {
-            animateLayerColor(pillView.layer, keyPath: "backgroundColor", to: bg.cgColor, duration: 0.14, timing: .easeOut)
-            animateLayerFloat(pillView.layer, keyPath: "borderWidth", to: targetBorderWidth, duration: 0.14, timing: .easeOut)
-            animateLayerColor(pillView.layer, keyPath: "borderColor", to: targetBorderColor, duration: 0.14, timing: .easeOut)
+            animateLayerColor(pillView.layer, keyPath: "backgroundColor", to: bg.cgColor, duration: 0.18, timing: .easeOut)
+            animateLayerFloat(pillView.layer, keyPath: "borderWidth", to: targetBorderWidth, duration: 0.18, timing: .easeOut)
+            animateLayerColor(pillView.layer, keyPath: "borderColor", to: targetBorderColor, duration: 0.18, timing: .easeOut)
+            if hoverChanged {
+                animateCenteredScale(
+                    pillView.layer,
+                    to: hoverScale,
+                    offsetX: hoverOffsetX,
+                    spring: true,
+                    stiffness: 685.4,
+                    damping: 39.8,
+                )
+            }
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1238,6 +1251,14 @@ final class TrackTableRowCellView: NSTableCellView {
             pillView.layer?.backgroundColor = bg.cgColor
             pillView.layer?.borderWidth = targetBorderWidth
             pillView.layer?.borderColor = targetBorderColor
+            if !sameRow {
+                pillView.layer?.removeAnimation(forKey: "hoverScale")
+                pillView.layer?.transform = centeredScaleTransform(
+                    for: pillView.layer,
+                    scale: hoverScale,
+                    offsetX: hoverOffsetX,
+                )
+            }
             CATransaction.commit()
         }
 
@@ -1463,7 +1484,26 @@ final class TrackTableRowCellView: NSTableCellView {
         let contentW = max(0, bounds.width - leadingInset)
         let pillW = max(100, contentW - outerX * 2)
         let pillH = max(24, bounds.height - 2)
-        pillView.frame = NSRect(x: pillX, y: 0, width: pillW, height: pillH)
+        let targetPillFrame = NSRect(x: pillX, y: 0, width: pillW, height: pillH)
+        if lastPillFrame != targetPillFrame {
+            // Assigning frame while a CALayer transform is active corrupts bounds in AppKit.
+            let savedTransform = pillView.layer?.transform ?? CATransform3DIdentity
+            let hasTransform = !CATransform3DIsIdentity(savedTransform)
+            if hasTransform {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                pillView.layer?.transform = CATransform3DIdentity
+                CATransaction.commit()
+            }
+            pillView.frame = targetPillFrame
+            lastPillFrame = targetPillFrame
+            if hasTransform {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                pillView.layer?.transform = savedTransform
+                CATransaction.commit()
+            }
+        }
 
         let padX = 10 * s
         let gap = 12 * s
@@ -1596,12 +1636,12 @@ final class TrackTableRowCellView: NSTableCellView {
         }
     }
 
-    private func centeredScaleTransform(for layer: CALayer?, scale: CGFloat) -> CATransform3D {
+    private func centeredScaleTransform(for layer: CALayer?, scale: CGFloat, offsetX: CGFloat = 0) -> CATransform3D {
         guard let layer else { return CATransform3DIdentity }
         let cx = layer.bounds.width * 0.5
         let cy = layer.bounds.height * 0.5
         var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx, cy, 0)
+        t = CATransform3DTranslate(t, cx + offsetX, cy, 0)
         t = CATransform3DScale(t, scale, scale, 1)
         t = CATransform3DTranslate(t, -cx, -cy, 0)
         return t
@@ -1690,6 +1730,7 @@ final class TrackTableRowCellView: NSTableCellView {
     private func animateCenteredScale(
         _ layer: CALayer?,
         to scale: CGFloat,
+        offsetX: CGFloat = 0,
         spring: Bool,
         stiffness: CGFloat = 685.4,
         damping: CGFloat = 39.8,
@@ -1697,7 +1738,7 @@ final class TrackTableRowCellView: NSTableCellView {
         timing: CAMediaTimingFunctionName = .easeOut,
     ) {
         guard let layer else { return }
-        let target = centeredScaleTransform(for: layer, scale: scale)
+        let target = centeredScaleTransform(for: layer, scale: scale, offsetX: offsetX)
         let current = layer.presentation()?.transform ?? layer.transform
         layer.removeAnimation(forKey: "hoverScale")
         if spring {
