@@ -633,10 +633,9 @@ final class AppKitPanelShellView: NSView {
 
     let backdropHost = NonHitTestingHostingView(rootView: AnyView(EmptyView()))
     let twoColHost = NSHostingView(rootView: AnyView(EmptyView()))
-    // Plain group container so libraryHost + divider + threeColHost crossfade as ONE seamless surface
-    // with zero vertical guillotine seam cutting across twoColHost.
-    let threeColGroupView = FlippedPanelGroupView()
     let threeColHost = NSHostingView(rootView: AnyView(EmptyView()))
+    // Unified drawer locking libraryHost + libraryDivider together with zero gap as it slides in/out.
+    let libraryDrawerView = FlippedPanelGroupView()
     let libraryHost = NSHostingView(rootView: AnyView(EmptyView()))
     let libraryDivider = AppKitResizeDividerView()
     let sidebarHost = NSHostingView(rootView: AnyView(EmptyView()))
@@ -722,10 +721,9 @@ final class AppKitPanelShellView: NSView {
         compactNavHost.safeAreaRegions = []
         toggleButtonHost.safeAreaRegions = []
 
-        threeColGroupView.wantsLayer = true
-        threeColGroupView.layer?.backgroundColor = NSColor.clear.cgColor
-        threeColGroupView.layer?.masksToBounds = true
-        threeColGroupView.layer?.allowsGroupOpacity = true
+        libraryDrawerView.wantsLayer = true
+        libraryDrawerView.layer?.backgroundColor = NSColor.clear.cgColor
+        libraryDrawerView.layer?.masksToBounds = true
 
         // Clip sliding panels; keep floating glass buttons/pills unclipped for hover/focus scale.
         backdropHost.layer?.masksToBounds = true
@@ -739,16 +737,16 @@ final class AppKitPanelShellView: NSView {
         compactNavHost.layer?.masksToBounds = false
         toggleButtonHost.layer?.masksToBounds = false
 
-        // Composite libraryHost + libraryDivider + threeColHost inside threeColGroupView.
-        threeColGroupView.addSubview(threeColHost)
-        threeColGroupView.addSubview(libraryHost)
-        threeColGroupView.addSubview(libraryDivider)
+        // Lock libraryHost + libraryDivider inside libraryDrawerView so they slide as one solid piece.
+        libraryDrawerView.addSubview(libraryHost)
+        libraryDrawerView.addSubview(libraryDivider)
 
-        // Z-order bottom -> top. backdropHost sits persistently underneath both panes so gradients
-        // morph smoothly across Startpage / Favorites / Albums / Playlists / Artists with zero blink.
+        // Z-order bottom -> top. backdropHost stays underneath both panes for continuous gradient morphs;
+        // libraryDrawerView sits below sidebarHost so it slides cleanly out from under the sidebar.
         addSubview(backdropHost)
         addSubview(twoColHost)
-        addSubview(threeColGroupView)
+        addSubview(threeColHost)
+        addSubview(libraryDrawerView)
         addSubview(compactNavHost)
         addSubview(sidebarHost)
         addSubview(sidebarDivider)
@@ -856,12 +854,13 @@ final class AppKitPanelShellView: NSView {
         let groupW = max(120, W - sidebarEndX - inspVisibleW)
         let backdropFrame = NSRect(x: sidebarEndX, y: 0, width: groupW, height: 315)
         let twoColFrame = NSRect(x: sidebarEndX, y: 0, width: groupW, height: H)
-        let threeColGroupFrame = twoColFrame
+        let threeColFrame = NSRect(x: sidebarEndX + libraryTotalW, y: 0, width: max(120, groupW - libraryTotalW), height: H)
+        let libraryDrawerX: CGFloat = isThreeColumn ? sidebarEndX : (sidebarEndX - libraryTotalW)
+        let libraryDrawerFrame = NSRect(x: libraryDrawerX, y: 0, width: libraryTotalW, height: H)
 
-        // Coordinates local to threeColGroupView.
+        // Coordinates local to libraryDrawerView.
         let libraryFrame = NSRect(x: 0, y: 0, width: libraryW, height: H)
         let libraryDivFrame = NSRect(x: libraryW, y: 0, width: divW, height: H)
-        let threeColFrame = NSRect(x: libraryTotalW, y: 0, width: max(120, groupW - libraryTotalW), height: H)
 
         let sidebarFrame = NSRect(x: sidebarLeadX, y: 0, width: sidebarW, height: H)
         let sidebarDivFrame = NSRect(x: sidebarLeadX + sidebarW, y: 0, width: divW, height: H)
@@ -922,7 +921,7 @@ final class AppKitPanelShellView: NSView {
             lastLayoutThreeColumn = isThreeColumn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v: NSView in [sidebarHost, sidebarDivider, threeColGroupView, libraryHost, libraryDivider, inspectorHost, twoColHost, nowPlayingBarHost, searchHost, compactNavHost, toggleButtonHost] {
+            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarHost, searchHost, compactNavHost, toggleButtonHost] {
                 v.layer?.removeAnimation(forKey: "panelPos")
                 v.layer?.removeAnimation(forKey: "panelAlpha")
                 v.layer?.removeAnimation(forKey: "panelTransform")
@@ -944,19 +943,19 @@ final class AppKitPanelShellView: NSView {
             twoColHost.alphaValue = 1
             twoColHost.isHidden = isThreeColumn
 
-            threeColGroupView.frame = threeColGroupFrame
-            libraryHost.isHidden = false
-            libraryDivider.isHidden = false
-            threeColHost.isHidden = false
-            libraryHost.alphaValue = 1
-            libraryDivider.alphaValue = 1
+            threeColHost.frame = threeColFrame
             threeColHost.alphaValue = 1
+            threeColHost.isHidden = !isThreeColumn
+
+            libraryDrawerView.frame = libraryDrawerFrame
             libraryHost.frame = libraryFrame
             libraryDivider.frame = libraryDivFrame
-            libraryHost.layer?.transform = isThreeColumn ? CATransform3DIdentity : leadingScaleTransform(scale: 0.97, width: libraryW)
-            threeColHost.frame = threeColFrame
-            threeColGroupView.alphaValue = isThreeColumn ? 1 : 0
-            threeColGroupView.isHidden = !isThreeColumn
+            libraryHost.isHidden = false
+            libraryDivider.isHidden = false
+            libraryHost.alphaValue = 1
+            libraryDivider.alphaValue = 1
+            libraryDrawerView.alphaValue = 1
+            libraryDrawerView.isHidden = !isThreeColumn
 
             nowPlayingBarHost.frame = barFrame
             searchHost.frame = searchFrame
@@ -988,6 +987,9 @@ final class AppKitPanelShellView: NSView {
         if !isSidebarVisible {
             compactNavHost.isHidden = false
         }
+        if switchedPane || isThreeColumn {
+            libraryDrawerView.isHidden = false
+        }
 
         let lockKey = ObjectIdentifier(cursorLockKey)
         ScrollCursorLock.shared.setScrolling(true, key: lockKey, window: window)
@@ -1000,9 +1002,10 @@ final class AppKitPanelShellView: NSView {
                 self.sidebarDivider.isHidden = !self.isSidebarVisible
                 self.inspectorHost.isHidden = !self.isInspectorPresented
                 self.compactNavHost.isHidden = self.isSidebarVisible
+                self.libraryDrawerView.isHidden = !self.isThreeColumn
                 if !switchedPane {
                     self.twoColHost.isHidden = self.isThreeColumn
-                    self.threeColGroupView.isHidden = !self.isThreeColumn
+                    self.threeColHost.isHidden = !self.isThreeColumn
                     ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
                 }
             }
@@ -1010,8 +1013,9 @@ final class AppKitPanelShellView: NSView {
 
         animateSpringPosition(sidebarHost, toFrame: sidebarFrame, spec: .sidebar)
         animateSpringPosition(sidebarDivider, toFrame: sidebarDivFrame, spec: .sidebar)
+        animateSpringPosition(libraryDrawerView, toFrame: libraryDrawerFrame, spec: switchedPane ? .library : .sidebar)
         animateSpringPosition(inspectorHost, toFrame: inspectorFrame, spec: .inspector)
-        animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .sidebar)
+        animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: switchedPane ? .library : .sidebar)
         animateSpringPosition(nowPlayingBarHost, toFrame: barFrame, spec: .inspector)
         if searchHost.frame != searchFrame {
             CATransaction.begin()
@@ -1024,7 +1028,7 @@ final class AppKitPanelShellView: NSView {
             toFrame: compactFrame,
             toAlpha: isSidebarVisible ? 0 : 1,
             toScale: isSidebarVisible ? 0.86 : 1.0,
-            posSpec: .sidebar,
+            posSpec: switchedPane ? .library : .sidebar,
             fadeDuration: AppKitPanelMetrics.compactNavFadeDuration,
             fadeTiming: fadeTiming,
         )
@@ -1033,31 +1037,25 @@ final class AppKitPanelShellView: NSView {
         CATransaction.setDisableActions(true)
         libraryHost.isHidden = false
         libraryDivider.isHidden = false
-        threeColHost.isHidden = false
-        libraryHost.layer?.removeAnimation(forKey: "panelTransform")
-        libraryHost.layer?.transform = CATransform3DIdentity
+        libraryHost.alphaValue = 1
+        libraryDivider.alphaValue = 1
         if libraryHost.frame != libraryFrame { libraryHost.frame = libraryFrame }
         if libraryDivider.frame != libraryDivFrame { libraryDivider.frame = libraryDivFrame }
         if threeColHost.frame != threeColFrame { threeColHost.frame = threeColFrame }
         if backdropHost.frame != backdropFrame { backdropHost.frame = backdropFrame }
         if twoColHost.frame != twoColFrame { twoColHost.frame = twoColFrame }
-        if threeColGroupView.frame != threeColGroupFrame { threeColGroupView.frame = threeColGroupFrame }
         CATransaction.commit()
 
         if switchedPane {
-            // Sequential fade over the continuous backdropHost (0.09s out -> 0.18s in):
-            // outgoing content clears completely BEFORE incoming content appears (zero row bleed-through,
-            // zero horizontal rail gap) while the single-layer gradient glows & morphs continuously behind.
-            let outgoing: NSView = isThreeColumn ? twoColHost : threeColGroupView
-            let incoming: NSView = isThreeColumn ? threeColGroupView : twoColHost
+            // Sequential content fade over continuous backdropHost while libraryDrawerView glides
+            // smoothly in/out from the left edge (or from underneath sidebarHost) as one solid piece.
+            let outgoing: NSView = isThreeColumn ? twoColHost : threeColHost
+            let incoming: NSView = isThreeColumn ? threeColHost : twoColHost
             let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
             let now = CACurrentMediaTime()
 
             outgoing.layer?.removeAnimation(forKey: "panelAlpha")
             incoming.layer?.removeAnimation(forKey: "panelAlpha")
-            libraryHost.layer?.removeAnimation(forKey: "panelTransform")
-            libraryHost.layer?.removeAnimation(forKey: "panelAlpha")
-            libraryDivider.layer?.removeAnimation(forKey: "panelAlpha")
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1067,11 +1065,6 @@ final class AppKitPanelShellView: NSView {
             outgoing.layer?.opacity = 0
             incoming.alphaValue = 1
             incoming.layer?.opacity = 1
-            libraryHost.layer?.transform = CATransform3DIdentity
-            libraryHost.alphaValue = 1
-            libraryHost.layer?.opacity = 1
-            libraryDivider.alphaValue = 1
-            libraryDivider.layer?.opacity = 1
             CATransaction.commit()
 
             let outAnim = CABasicAnimation(keyPath: "opacity")
@@ -1106,18 +1099,13 @@ final class AppKitPanelShellView: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             twoColHost.layer?.removeAnimation(forKey: "panelAlpha")
-            threeColGroupView.layer?.removeAnimation(forKey: "panelAlpha")
-            libraryDivider.layer?.removeAnimation(forKey: "panelAlpha")
-            libraryHost.layer?.removeAnimation(forKey: "panelTransform")
-            libraryHost.layer?.transform = CATransform3DIdentity
-            libraryDivider.alphaValue = 1
-            libraryDivider.layer?.opacity = 1
+            threeColHost.layer?.removeAnimation(forKey: "panelAlpha")
             twoColHost.alphaValue = 1
             twoColHost.layer?.opacity = 1
-            threeColGroupView.alphaValue = 1
-            threeColGroupView.layer?.opacity = 1
+            threeColHost.alphaValue = 1
+            threeColHost.layer?.opacity = 1
             twoColHost.isHidden = isThreeColumn
-            threeColGroupView.isHidden = !isThreeColumn
+            threeColHost.isHidden = !isThreeColumn
             CATransaction.commit()
         }
 
