@@ -30,7 +30,9 @@ struct LoggedInContentRouterView: View {
     @State private var hasMountedStartpage = false
     @State private var hasMountedFavorites = false
     @State private var displayedSlot: ContentSlot?
-    @State private var contentOpacity: Double = 1.0
+    @State private var outgoingSlot: ContentSlot?
+    @State private var incomingOpacity: Double = 1.0
+    @State private var outgoingOpacity: Double = 0.0
     @State private var transitionToken: UInt64 = 0
 
     private var resolvedStartpagePalette: [Color]? {
@@ -81,8 +83,8 @@ struct LoggedInContentRouterView: View {
                 .ignoresSafeArea(.all, edges: .top)
                 .allowsHitTesting(false)
 
-            // Two-phase sequential fade without .scaleEffect so Startpage's Liquid Glass QuickPickTiles
-            // never re-rasterize under a live transform and text layers never overlap.
+            // Staggered overlapping dissolve without .scaleEffect: no blink to black, no 100%-on-100%
+            // text clash, and Startpage's Liquid Glass QuickPickTiles never re-rasterize under scale.
             let activeRoute = routeIdentity
             let isSearching = store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil
             let isTargetStartpage = !isSearching && navigationCoordinator.selectedNavigationItem == .startpage
@@ -90,17 +92,25 @@ struct LoggedInContentRouterView: View {
             let targetSlot: ContentSlot = isTargetStartpage ? .startpage : (isTargetFavorites ? .favorites : .other(activeRoute))
             let shownSlot = displayedSlot ?? targetSlot
             let isStartpageShown = shownSlot == .startpage
+            let isStartpageOutgoing = !isStartpageShown && outgoingSlot == .startpage
             let isFavoritesShown = shownSlot == .favorites
-            let showOther: Bool = {
+            let isFavoritesOutgoing = !isFavoritesShown && outgoingSlot == .favorites
+            let isOtherShown: Bool = {
                 if case .other = shownSlot { return true }
                 return false
             }()
+            let isOtherOutgoing: Bool = {
+                if !isOtherShown, case .other = outgoingSlot { return true }
+                return false
+            }()
+            let showOther = isOtherShown || isOtherOutgoing
 
             ZStack {
                 if hasMountedStartpage {
                     StartpageView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isStartpageShown ? 1 : 0)
+                        .opacity(isStartpageShown ? incomingOpacity : (isStartpageOutgoing ? outgoingOpacity : 0))
+                        .zIndex(isStartpageShown ? 2 : (isStartpageOutgoing ? 1 : 0))
                         .allowsHitTesting(isStartpageShown)
                         .accessibilityHidden(!isStartpageShown)
                 }
@@ -108,7 +118,8 @@ struct LoggedInContentRouterView: View {
                 if hasMountedFavorites {
                     FavoritesListView(filter: favoritesFilter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isFavoritesShown ? 1 : 0)
+                        .opacity(isFavoritesShown ? incomingOpacity : (isFavoritesOutgoing ? outgoingOpacity : 0))
+                        .zIndex(isFavoritesShown ? 2 : (isFavoritesOutgoing ? 1 : 0))
                         .allowsHitTesting(isFavoritesShown)
                         .accessibilityHidden(!isFavoritesShown)
                 }
@@ -131,10 +142,11 @@ struct LoggedInContentRouterView: View {
                         }
                     }
                     .id(activeRoute)
+                    .opacity(isOtherShown ? incomingOpacity : outgoingOpacity)
+                    .zIndex(isOtherShown ? 2 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .opacity(contentOpacity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: targetSlot, initial: true) { _, next in
                 guard navigationCoordinator.selectedNavigationItem != .albums,
@@ -149,24 +161,38 @@ struct LoggedInContentRouterView: View {
                     var tx = Transaction()
                     tx.animation = nil
                     withTransaction(tx) {
+                        outgoingSlot = nil
                         displayedSlot = next
-                        contentOpacity = 1.0
+                        outgoingOpacity = 0.0
+                        incomingOpacity = 1.0
                     }
                     return
                 }
-                withAnimation(.easeOut(duration: 0.08)) {
-                    contentOpacity = 0.0
+                var tx = Transaction()
+                tx.animation = nil
+                withTransaction(tx) {
+                    outgoingSlot = current
+                    outgoingOpacity = 1.0
+                    displayedSlot = next
+                    incomingOpacity = 0.0
+                }
+                DispatchQueue.main.async {
+                    guard transitionToken == token else { return }
+                    withAnimation(.easeOut(duration: 0.13)) {
+                        outgoingOpacity = 0.0
+                    }
+                    withAnimation(.easeInOut(duration: 0.24).delay(0.03)) {
+                        incomingOpacity = 1.0
+                    }
                 }
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(80))
+                    try? await Task.sleep(for: .milliseconds(300))
                     guard transitionToken == token else { return }
-                    var tx = Transaction()
-                    tx.animation = nil
-                    withTransaction(tx) {
-                        displayedSlot = next
-                    }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        contentOpacity = 1.0
+                    var cleanup = Transaction()
+                    cleanup.animation = nil
+                    withTransaction(cleanup) {
+                        outgoingSlot = nil
+                        outgoingOpacity = 0.0
                     }
                 }
             }

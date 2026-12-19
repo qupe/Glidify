@@ -23,10 +23,12 @@ enum AppKitPanelMetrics {
     static let libraryMinWidth: CGFloat = 84
     static let libraryMaxWidth: CGFloat = 420
     static let dividerWidth: CGFloat = 7
-    static let paneFadeOutDuration: CFTimeInterval = 0.08
-    static let paneFadeInDuration: CFTimeInterval = 0.16
+    static let paneFadeOutDuration: CFTimeInterval = 0.14
+    static let paneFadeInDuration: CFTimeInterval = 0.22
+    static let paneFadeInDelay: CFTimeInterval = 0.04
     static let compactNavFadeDuration: CFTimeInterval = 0.20
     static let crossfadeCurve = CAMediaTimingFunction(name: .easeOut)
+    static let fadeInCurve = CAMediaTimingFunction(name: .easeInEaseOut)
     static let floatingBleed: CGFloat = 4
 
     struct SpringSpec {
@@ -838,7 +840,7 @@ final class AppKitPanelShellView: NSView {
             lastLayoutThreeColumn = isThreeColumn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v: NSView in [sidebarHost, sidebarDivider, threeColGroupView, libraryHost, inspectorHost, twoColHost, nowPlayingBarHost, searchHost, compactNavHost, toggleButtonHost] {
+            for v: NSView in [sidebarHost, sidebarDivider, threeColGroupView, libraryHost, libraryDivider, inspectorHost, twoColHost, nowPlayingBarHost, searchHost, compactNavHost, toggleButtonHost] {
                 v.layer?.removeAnimation(forKey: "panelPos")
                 v.layer?.removeAnimation(forKey: "panelAlpha")
                 v.layer?.removeAnimation(forKey: "panelTransform")
@@ -960,22 +962,32 @@ final class AppKitPanelShellView: NSView {
         CATransaction.commit()
 
         if switchedPane {
-            // Crisp two-phase pane dissolve (0.08s out -> 0.16s in): never overlaps two track tables
-            // and never composites both panes simultaneously on GPU.
+            // Staggered overlapping Core Animation dissolve (zero Task.sleep, zero blink to black,
+            // zero 100%-on-100% text clash) + subtle proportional library rail glide on 3-col entry.
             let outgoing: NSView = isThreeColumn ? twoColHost : threeColGroupView
             let incoming: NSView = isThreeColumn ? threeColGroupView : twoColHost
             let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
+            let slideTx = -min(20, libraryW * 0.16)
+            let now = CACurrentMediaTime()
+
             outgoing.layer?.removeAnimation(forKey: "panelAlpha")
             incoming.layer?.removeAnimation(forKey: "panelAlpha")
+            libraryHost.layer?.removeAnimation(forKey: "panelTransform")
+            libraryDivider.layer?.removeAnimation(forKey: "panelAlpha")
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             outgoing.isHidden = false
-            incoming.isHidden = true
-            incoming.alphaValue = 0
-            incoming.layer?.opacity = 0
+            incoming.isHidden = false
+            // Keep outgoing visually below incoming when fading 2-col -> 3-col and above on 3-col -> 2-col;
+            // fillMode = .backwards holds incoming strictly at 0 during the 40ms lead-out delay.
             outgoing.alphaValue = 0
             outgoing.layer?.opacity = 0
+            incoming.alphaValue = 1
+            incoming.layer?.opacity = 1
+            libraryHost.layer?.transform = isThreeColumn ? CATransform3DIdentity : CATransform3DMakeTranslation(slideTx, 0, 0)
+            libraryDivider.alphaValue = 1
+            libraryDivider.layer?.opacity = 1
             CATransaction.commit()
 
             let outAnim = CABasicAnimation(keyPath: "opacity")
@@ -985,28 +997,56 @@ final class AppKitPanelShellView: NSView {
             outAnim.timingFunction = fadeTiming
             outgoing.layer?.add(outAnim, forKey: "panelAlpha")
 
+            let inAnim = CABasicAnimation(keyPath: "opacity")
+            inAnim.fromValue = Float(0)
+            inAnim.toValue = Float(1)
+            inAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
+            inAnim.duration = fadeInDuration
+            inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
+            inAnim.fillMode = .backwards
+            incoming.layer?.add(inAnim, forKey: "panelAlpha")
+
+            if isThreeColumn {
+                let slideAnim = makeSpring(
+                    keyPath: "transform",
+                    from: NSValue(caTransform3D: CATransform3DMakeTranslation(slideTx, 0, 0)),
+                    to: NSValue(caTransform3D: CATransform3DIdentity),
+                    spec: .library,
+                )
+                slideAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
+                slideAnim.fillMode = .backwards
+                libraryHost.layer?.add(slideAnim, forKey: "panelTransform")
+
+                let divAnim = CABasicAnimation(keyPath: "opacity")
+                divAnim.fromValue = Float(0)
+                divAnim.toValue = Float(1)
+                divAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
+                divAnim.duration = fadeInDuration + 0.04
+                divAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
+                divAnim.fillMode = .backwards
+                libraryDivider.layer?.add(divAnim, forKey: "panelAlpha")
+            } else {
+                let tuckAnim = CABasicAnimation(keyPath: "transform")
+                tuckAnim.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                tuckAnim.toValue = NSValue(caTransform3D: CATransform3DMakeTranslation(slideTx, 0, 0))
+                tuckAnim.duration = fadeOutDuration
+                tuckAnim.timingFunction = fadeTiming
+                libraryHost.layer?.add(tuckAnim, forKey: "panelTransform")
+            }
+
+            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.05) * 1000)
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(Int(fadeOutDuration * 1000)))
+                try? await Task.sleep(for: .milliseconds(settleMs))
                 guard let self, self.animationGeneration == gen else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 outgoing.isHidden = true
                 outgoing.alphaValue = 1
                 outgoing.layer?.opacity = 1
-                incoming.isHidden = false
-                incoming.alphaValue = 1
-                incoming.layer?.opacity = 1
+                self.libraryHost.layer?.transform = CATransform3DIdentity
+                self.libraryDivider.alphaValue = 1
+                self.libraryDivider.layer?.opacity = 1
                 CATransaction.commit()
-
-                let inAnim = CABasicAnimation(keyPath: "opacity")
-                inAnim.fromValue = Float(0)
-                inAnim.toValue = Float(1)
-                inAnim.duration = fadeInDuration
-                inAnim.timingFunction = fadeTiming
-                incoming.layer?.add(inAnim, forKey: "panelAlpha")
-
-                try? await Task.sleep(for: .milliseconds(Int(fadeInDuration * 1000)))
-                guard self.animationGeneration == gen else { return }
                 ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
             }
         } else {
@@ -1014,6 +1054,11 @@ final class AppKitPanelShellView: NSView {
             CATransaction.setDisableActions(true)
             twoColHost.layer?.removeAnimation(forKey: "panelAlpha")
             threeColGroupView.layer?.removeAnimation(forKey: "panelAlpha")
+            libraryDivider.layer?.removeAnimation(forKey: "panelAlpha")
+            libraryHost.layer?.removeAnimation(forKey: "panelTransform")
+            libraryHost.layer?.transform = CATransform3DIdentity
+            libraryDivider.alphaValue = 1
+            libraryDivider.layer?.opacity = 1
             twoColHost.alphaValue = 1
             twoColHost.layer?.opacity = 1
             threeColGroupView.alphaValue = 1
@@ -1251,7 +1296,9 @@ private struct AppKitLibraryColumnRouterView: View {
     var animateTransitions = true
 
     @State private var displayedSection: NavigationItem?
-    @State private var listOpacity: Double = 1.0
+    @State private var outgoingSection: NavigationItem?
+    @State private var incomingOpacity: Double = 1.0
+    @State private var outgoingOpacity: Double = 0.0
     @State private var transitionToken: UInt64 = 0
 
     var body: some View {
@@ -1259,27 +1306,32 @@ private struct AppKitLibraryColumnRouterView: View {
         ZStack {
             if mountedSections.contains(.playlists) {
                 let isActive = shown == .playlists
+                let isOutgoing = !isActive && outgoingSection == .playlists
                 PlaylistsListView(isActive: isActive)
-                    .opacity(isActive ? 1 : 0)
+                    .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                    .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                     .allowsHitTesting(isActive)
                     .accessibilityHidden(!isActive)
             }
             if mountedSections.contains(.albums) {
                 let isActive = shown == .albums
+                let isOutgoing = !isActive && outgoingSection == .albums
                 AlbumsListView(isActive: isActive)
-                    .opacity(isActive ? 1 : 0)
+                    .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                    .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                     .allowsHitTesting(isActive)
                     .accessibilityHidden(!isActive)
             }
             if mountedSections.contains(.artists) {
                 let isActive = shown == .artists
+                let isOutgoing = !isActive && outgoingSection == .artists
                 ArtistsListView(isActive: isActive)
-                    .opacity(isActive ? 1 : 0)
+                    .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                    .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                     .allowsHitTesting(isActive)
                     .accessibilityHidden(!isActive)
             }
         }
-        .opacity(listOpacity)
         .onChange(of: activeSection, initial: true) { _, next in
             guard let next else { return }
             transitionToken &+= 1
@@ -1288,24 +1340,38 @@ private struct AppKitLibraryColumnRouterView: View {
                 var tx = Transaction()
                 tx.animation = nil
                 withTransaction(tx) {
+                    outgoingSection = nil
                     displayedSection = next
-                    listOpacity = 1.0
+                    outgoingOpacity = 0.0
+                    incomingOpacity = 1.0
                 }
                 return
             }
-            withAnimation(.easeOut(duration: 0.07)) {
-                listOpacity = 0.0
+            var tx = Transaction()
+            tx.animation = nil
+            withTransaction(tx) {
+                outgoingSection = current
+                outgoingOpacity = 1.0
+                displayedSection = next
+                incomingOpacity = 0.0
+            }
+            DispatchQueue.main.async {
+                guard transitionToken == token else { return }
+                withAnimation(.easeOut(duration: 0.12)) {
+                    outgoingOpacity = 0.0
+                }
+                withAnimation(.easeInOut(duration: 0.22).delay(0.03)) {
+                    incomingOpacity = 1.0
+                }
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(70))
+                try? await Task.sleep(for: .milliseconds(270))
                 guard transitionToken == token else { return }
-                var tx = Transaction()
-                tx.animation = nil
-                withTransaction(tx) {
-                    displayedSection = next
-                }
-                withAnimation(.easeOut(duration: 0.14)) {
-                    listOpacity = 1.0
+                var cleanup = Transaction()
+                cleanup.animation = nil
+                withTransaction(cleanup) {
+                    outgoingSection = nil
+                    outgoingOpacity = 0.0
                 }
             }
         }

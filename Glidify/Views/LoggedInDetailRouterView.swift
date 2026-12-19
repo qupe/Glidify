@@ -21,7 +21,9 @@ struct LoggedInDetailRouterView: View {
     @State private var lastArtistId: String?
     @State private var lastPlaylistId: String?
     @State private var displayedSection: NavigationItem?
-    @State private var contentOpacity: Double = 1.0
+    @State private var outgoingSection: NavigationItem?
+    @State private var incomingOpacity: Double = 1.0
+    @State private var outgoingOpacity: Double = 0.0
     @State private var transitionToken: UInt64 = 0
 
     private func entityImages(for section: NavigationItem?) -> ImageSet? {
@@ -71,52 +73,63 @@ struct LoggedInDetailRouterView: View {
                     .allowsHitTesting(false)
             }
 
-            // Two-phase sequential fade (0.08s out -> swap -> 0.16s in): only one table is ever
-            // composited on GPU at a time and transparent text layers never overlap.
+            // Staggered overlapping dissolve: outgoing eases out quickly (0.13s) while incoming
+            // flows in smoothly (0.24s, +0.03s delay) — no blink to black and no 100%-on-100% text clash.
             ZStack {
                 if let albumId = lastAlbumId {
                     let isActive = shownSection == .albums
+                    let isOutgoing = !isActive && outgoingSection == .albums
                     AlbumDetailView(albumId: albumId)
                         .id("album:\(albumId)")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isActive ? 1 : 0)
+                        .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                        .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                 } else if shownSection == .albums {
                     Text("empty.select_album")
                         .foregroundStyle(.secondary)
                         .padding(.leading, libraryLeadingInset)
+                        .opacity(incomingOpacity)
+                        .zIndex(2)
                 }
 
                 if let artistId = lastArtistId {
                     let isActive = shownSection == .artists
+                    let isOutgoing = !isActive && outgoingSection == .artists
                     ArtistDetailView(artistId: artistId)
                         .id("artist:\(artistId)")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isActive ? 1 : 0)
+                        .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                        .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                 } else if shownSection == .artists {
                     Text("empty.select_artist")
                         .foregroundStyle(.secondary)
                         .padding(.leading, libraryLeadingInset)
+                        .opacity(incomingOpacity)
+                        .zIndex(2)
                 }
 
                 if let playlistId = lastPlaylistId {
                     let isActive = shownSection == .playlists
+                    let isOutgoing = !isActive && outgoingSection == .playlists
                     PlaylistDetailView(playlistId: playlistId)
                         .id("playlist:\(playlistId)")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isActive ? 1 : 0)
+                        .opacity(isActive ? incomingOpacity : (isOutgoing ? outgoingOpacity : 0))
+                        .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                 } else if shownSection == .playlists {
                     Text("empty.select_playlist")
                         .foregroundStyle(.secondary)
                         .padding(.leading, libraryLeadingInset)
+                        .opacity(incomingOpacity)
+                        .zIndex(2)
                 }
             }
-            .opacity(contentOpacity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -128,24 +141,38 @@ struct LoggedInDetailRouterView: View {
                 var tx = Transaction()
                 tx.animation = nil
                 withTransaction(tx) {
+                    outgoingSection = nil
                     displayedSection = item
-                    contentOpacity = 1.0
+                    outgoingOpacity = 0.0
+                    incomingOpacity = 1.0
                 }
                 return
             }
-            withAnimation(.easeOut(duration: 0.08)) {
-                contentOpacity = 0.0
+            var tx = Transaction()
+            tx.animation = nil
+            withTransaction(tx) {
+                outgoingSection = current
+                outgoingOpacity = 1.0
+                displayedSection = item
+                incomingOpacity = 0.0
+            }
+            DispatchQueue.main.async {
+                guard transitionToken == token else { return }
+                withAnimation(.easeOut(duration: 0.13)) {
+                    outgoingOpacity = 0.0
+                }
+                withAnimation(.easeInOut(duration: 0.24).delay(0.03)) {
+                    incomingOpacity = 1.0
+                }
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
+                try? await Task.sleep(for: .milliseconds(300))
                 guard transitionToken == token else { return }
-                var tx = Transaction()
-                tx.animation = nil
-                withTransaction(tx) {
-                    displayedSection = item
-                }
-                withAnimation(.easeOut(duration: 0.16)) {
-                    contentOpacity = 1.0
+                var cleanup = Transaction()
+                cleanup.animation = nil
+                withTransaction(cleanup) {
+                    outgoingSection = nil
+                    outgoingOpacity = 0.0
                 }
             }
         }
