@@ -1,0 +1,1604 @@
+//
+//  AppKitNowPlayingBarView.swift
+//  Glidify
+//
+//  Pure-AppKit floating Now Playing bar capsule using native NSGlassEffectView (macOS 26+),
+//  cached shadow path, direct frame layout on live resize, and a lightweight progress timer
+//  so window resize and playback ticks never re-run SwiftUI layout or Liquid Glass graphs.
+//
+
+import AppKit
+import ObjectiveC.runtime
+import QuartzCore
+import SwiftUI
+
+@MainActor
+final class AppKitNowPlayingBarView: NSView {
+    private enum Fit: Equatable {
+        case everything
+        case noVolume
+        case noTime
+
+        init(unscaledWidth: CGFloat) {
+            if unscaledWidth >= 680 {
+                self = .everything
+            } else if unscaledWidth >= 640 {
+                self = .noVolume
+            } else {
+                self = .noTime
+            }
+        }
+    }
+
+    private let session: LoggedInSession
+    private let player: PlayerModel
+    private let playbackViewModel: PlaybackViewModel
+    private let navigationCoordinator: NavigationCoordinator
+    private let windowState: WindowState
+
+    private let pillShadowView = FlippedView()
+    private var glassBackground: NSView!
+    private let contentView = FlippedView()
+
+    // Left transport group
+    private let transportGroup = FlippedView()
+    private let shuffleBtn = DockIconButton(size: 34)
+    private let prevBtn = DockIconButton(size: 34)
+    private let playPauseBtn = DockIconButton(size: 42)
+    private let nextBtn = DockIconButton(size: 34)
+    private let repeatBtn = DockIconButton(size: 34)
+
+    // Center group
+    private let centerGroup = FlippedView()
+    private let artButton = DockArtworkButton()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let artistLabel = HoverLinkLabel()
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let timeLabel = NSTextField(labelWithString: "0:00 / 0:00")
+    private let seekSlider = NativeLiquidGlassSliderHost(controlSize: .mini)
+
+    // Right trailing group
+    private let trailingGroup = FlippedView()
+    private let favoriteBtn = DockIconButton(size: 34)
+    private let moreBtn = DockIconButton(size: 34)
+    private let speakersBtn = DockIconButton(size: 34)
+    private let volumeGroup = FlippedView()
+    private let volumeIcon = NSImageView()
+    private let volumeSlider = NativeLiquidGlassSliderHost(controlSize: .small)
+    private let fullscreenBtn = DockIconButton(size: 34)
+    private let inspectorBtn = DockIconButton(size: 34)
+
+    // Cached SF symbols
+    private static let symShuffle = NSImage(systemSymbolName: "shuffle", accessibilityDescription: nil)
+    private static let symPrev = NSImage(systemSymbolName: "backward.fill", accessibilityDescription: nil)
+    private static let symPlay = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+    private static let symPause = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: nil)
+    private static let symNext = NSImage(systemSymbolName: "forward.fill", accessibilityDescription: nil)
+    private static let symRepeat = NSImage(systemSymbolName: "repeat", accessibilityDescription: nil)
+    private static let symRepeatOne = NSImage(systemSymbolName: "repeat.1", accessibilityDescription: nil)
+    private static let symHeart = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)
+    private static let symHeartFill = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: nil)
+    private static let symEllipsis = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+    private static let symCheckmark = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+    private static let symSpeakers = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: nil)
+    private static let symVolMute = NSImage(systemSymbolName: "speaker.fill", accessibilityDescription: nil)
+    private static let symVolLow = NSImage(systemSymbolName: "speaker.wave.1.fill", accessibilityDescription: nil)
+    private static let symVolHigh = NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: nil)
+    private static let symExpand = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
+    private static let symSidebarRight = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: nil)
+
+    private var uiScale: CGFloat = 1.0
+    private var fit: Fit = .everything
+    private var isObserving = false
+    private var observationGeneration: UInt64 = 0
+    private var progressTimer: Timer?
+    private var isHoveringSeek = false
+    private var isSeeking = false
+    private var dragPositionMs: Double = 0
+    private var isDraggingVolume = false
+    private var dragVolume: Double = 0
+    private var optimisticIsPlaying: Bool?
+    private var optimisticGeneration: UInt64 = 0
+    private var showPlaylistAddedSuccess = false
+    private var currentArtworkKey: String?
+    private var artworkTask: Task<Void, Never>?
+    private var lastLoadedTrackId: String?
+    private var metadataTask: Task<Void, Never>?
+    private var favoriteTask: Task<Void, Never>?
+    private var lastShadowSize: CGSize = .zero
+    private var lastCornerRadius: CGFloat = 0
+    private var barHoverTrackingArea: NSTrackingArea?
+    private weak var hoveredDockButton: DockIconButton?
+    private var windowResignObserver: NSObjectProtocol?
+    private var errorPopover: NSPopover?
+    private var currentErrorText: String?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override var fittingSize: NSSize { bounds.size }
+
+    init(
+        session: LoggedInSession,
+        player: PlayerModel,
+        playbackViewModel: PlaybackViewModel,
+        navigationCoordinator: NavigationCoordinator,
+        windowState: WindowState,
+    ) {
+        self.session = session
+        self.player = player
+        self.playbackViewModel = playbackViewModel
+        self.navigationCoordinator = navigationCoordinator
+        self.windowState = windowState
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        pillShadowView.wantsLayer = true
+        pillShadowView.layer?.backgroundColor = NSColor.clear.cgColor
+        pillShadowView.layer?.masksToBounds = false
+        pillShadowView.layer?.shadowColor = NSColor.black.cgColor
+        pillShadowView.layer?.shadowOpacity = 0.15
+        pillShadowView.layer?.shadowRadius = 8
+        pillShadowView.layer?.shadowOffset = CGSize(width: 0, height: -4)
+        addSubview(pillShadowView)
+
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.wantsLayer = true
+            glassBackground = glass
+        } else {
+            let vev = NSVisualEffectView()
+            vev.material = .hudWindow
+            vev.blendingMode = .withinWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.masksToBounds = true
+            glassBackground = vev
+        }
+        pillShadowView.addSubview(glassBackground)
+
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView.layer?.masksToBounds = true
+        pillShadowView.addSubview(contentView)
+
+        setupControls()
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupControls() {
+        let allButtons: [DockIconButton] = [
+            shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn,
+            favoriteBtn, moreBtn, speakersBtn, fullscreenBtn, inspectorBtn,
+        ]
+        for btn in allButtons {
+            btn.onHoverStateChanged = { [weak self, weak btn] hovering in
+                guard let self, let btn else { return }
+                if hovering {
+                    if let prev = self.hoveredDockButton, prev !== btn {
+                        prev.clearHover()
+                    }
+                    self.hoveredDockButton = btn
+                } else if self.hoveredDockButton === btn {
+                    self.hoveredDockButton = nil
+                }
+            }
+        }
+
+        // Left transport group
+        contentView.addSubview(transportGroup)
+        shuffleBtn.setAccessibilityIdentifier("now_playing.shuffle")
+        shuffleBtn.onClick = { [weak self] in self?.playbackViewModel.toggleShuffle() }
+        prevBtn.setAccessibilityIdentifier("menu.previous_track")
+        prevBtn.toolTip = String(localized: "menu.previous_track")
+        prevBtn.onClick = { [weak self] in self?.playbackViewModel.previous() }
+        playPauseBtn.onClick = { [weak self] in self?.togglePlayPause() }
+        nextBtn.setAccessibilityIdentifier("menu.next_track")
+        nextBtn.toolTip = String(localized: "menu.next_track")
+        nextBtn.onClick = { [weak self] in self?.playbackViewModel.next() }
+        repeatBtn.setAccessibilityIdentifier("now_playing.repeat")
+        repeatBtn.onClick = { [weak self] in self?.playbackViewModel.cycleRepeat() }
+
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn] {
+            transportGroup.addSubview(btn)
+        }
+
+        // Center group
+        contentView.addSubview(centerGroup)
+        artButton.toolTip = String(localized: "full_screen_player.menu")
+        artButton.setAccessibilityLabel(String(localized: "full_screen_player.menu"))
+        artButton.onClick = { [weak self] in self?.windowState.enterFullScreenPlayer() }
+        centerGroup.addSubview(artButton)
+
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.textColor = .labelColor
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.cell?.truncatesLastVisibleLine = true
+        centerGroup.addSubview(titleLabel)
+
+        artistLabel.onClick = { [weak self] in
+            guard let artistId = self?.playbackViewModel.currentTrack?.artistId else { return }
+            self?.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+        }
+        centerGroup.addSubview(artistLabel)
+
+        errorLabel.font = .systemFont(ofSize: 11)
+        errorLabel.textColor = .systemRed
+        errorLabel.maximumNumberOfLines = 2
+        errorLabel.lineBreakMode = .byTruncatingTail
+        errorLabel.isHidden = true
+        centerGroup.addSubview(errorLabel)
+
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        timeLabel.textColor = .secondaryLabelColor
+        timeLabel.alignment = .right
+        timeLabel.lineBreakMode = .byClipping
+        centerGroup.addSubview(timeLabel)
+
+        seekSlider.setAccessibilityLabel(String(localized: "now_playing.position"))
+        seekSlider.onHoverChanged = { [weak self] hovering in
+            guard let self else { return }
+            self.isHoveringSeek = hovering
+            self.restartProgressTimerIfNeeded()
+        }
+        seekSlider.onEditingChanged = { [weak self] editing in
+            guard let self else { return }
+            if editing {
+                self.dragPositionMs = Double(self.playbackViewModel.interpolatedPositionMs)
+                self.isSeeking = true
+            } else {
+                let target = UInt32(max(0, self.dragPositionMs))
+                self.isSeeking = false
+                self.playbackViewModel.seek(to: target)
+            }
+            self.restartProgressTimerIfNeeded()
+            self.updateProgressUI()
+        }
+        seekSlider.onValueChanged = { [weak self] newValue in
+            guard let self else { return }
+            self.dragPositionMs = newValue
+            if !self.isSeeking {
+                self.playbackViewModel.seek(to: UInt32(max(0, newValue)))
+            }
+            self.updateProgressUI()
+        }
+        centerGroup.addSubview(seekSlider)
+
+        // Trailing group
+        contentView.addSubview(trailingGroup)
+        favoriteBtn.onClick = { [weak self] in
+            guard let self else { return }
+            Task { await self.playbackViewModel.toggleCurrentTrackFavorite() }
+        }
+        moreBtn.toolTip = String(localized: "action.more")
+        moreBtn.setAccessibilityLabel(String(localized: "action.more"))
+        moreBtn.onClick = { [weak self] in self?.presentTrackMenu() }
+        speakersBtn.setAccessibilityIdentifier("now_playing.playing_on")
+        speakersBtn.toolTip = String(localized: "playing_on.title")
+        speakersBtn.onClick = { [weak self] in self?.navigationCoordinator.selectNavigationItem(.speakers) }
+
+        volumeIcon.imageScaling = .scaleProportionallyDown
+        volumeIcon.contentTintColor = .secondaryLabelColor
+        volumeGroup.addSubview(volumeIcon)
+
+        volumeSlider.setAccessibilityLabel(String(localized: "volume.title"))
+        volumeSlider.onEditingChanged = { [weak self] editing in
+            guard let self else { return }
+            self.playbackViewModel.setVolumeDragging(editing)
+            if editing {
+                self.dragVolume = self.playbackViewModel.sliderVolume * 100
+                self.isDraggingVolume = true
+            } else {
+                self.isDraggingVolume = false
+                self.playbackViewModel.setVolumeFromSlider(self.dragVolume / 100)
+            }
+        }
+        volumeSlider.onValueChanged = { [weak self] newValue in
+            guard let self else { return }
+            self.dragVolume = newValue
+            self.playbackViewModel.setVolumeFromSlider(newValue / 100)
+        }
+        volumeGroup.addSubview(volumeSlider)
+
+        fullscreenBtn.setAccessibilityIdentifier("full_screen_player.menu")
+        fullscreenBtn.toolTip = String(localized: "full_screen_player.menu")
+        fullscreenBtn.onClick = { [weak self] in self?.windowState.enterFullScreenPlayer() }
+        inspectorBtn.setAccessibilityIdentifier("inspector.title")
+        inspectorBtn.toolTip = String(localized: "inspector.title")
+        inspectorBtn.onClick = { [weak self] in self?.windowState.isInspectorPresented.toggle() }
+
+        for v: NSView in [favoriteBtn, moreBtn, speakersBtn, volumeGroup, fullscreenBtn, inspectorBtn] {
+            trailingGroup.addSubview(v)
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            startObservingIfNeeded()
+            refreshAll()
+            restartProgressTimerIfNeeded()
+            if windowResignObserver == nil {
+                windowResignObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: window,
+                    queue: .main,
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.clearAllButtonHovers()
+                    }
+                }
+            }
+        } else {
+            stopObserving()
+            if let windowResignObserver {
+                NotificationCenter.default.removeObserver(windowResignObserver)
+                self.windowResignObserver = nil
+            }
+            clearAllButtonHovers()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAll()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let barHoverTrackingArea {
+            removeTrackingArea(barHoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        barHoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let winPt = event.locationInWindow
+        if let hovered = hoveredDockButton {
+            let local = hovered.convert(winPt, from: nil)
+            if !hovered.bounds.contains(local) {
+                hovered.clearHover()
+                hoveredDockButton = nil
+            }
+        }
+        let artLocal = artButton.convert(winPt, from: nil)
+        if !artButton.bounds.contains(artLocal) {
+            artButton.clearHover()
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let local = centerGroup.convert(event.locationInWindow, from: nil)
+        if !errorLabel.isHidden, errorLabel.frame.contains(local), let msg = currentErrorText {
+            showErrorPopover(msg)
+        }
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        dismissErrorPopover()
+        clearAllButtonHovers()
+    }
+
+    private func clearAllButtonHovers() {
+        hoveredDockButton?.clearHover()
+        hoveredDockButton = nil
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, speakersBtn, fullscreenBtn, inspectorBtn] {
+            btn.clearHover()
+        }
+        artButton.clearHover()
+    }
+
+    // MARK: - Layout (Fast Direct Frame Updates)
+
+    override func layout() {
+        super.layout()
+        let W = bounds.width
+        let H = bounds.height
+        guard W > 40, H > 20 else { return }
+
+        let s = uiScale
+        let padX = 20 * s
+        let padBottom = 14 * s
+        let pillH = (72 * s).rounded()
+        let pillW = max(120, W - padX * 2)
+        let pillY = max(0, H - padBottom - pillH)
+        let pillFrame = NSRect(x: padX, y: pillY, width: pillW, height: pillH)
+        let cornerR = pillH * 0.5
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        if pillShadowView.frame != pillFrame {
+            pillShadowView.frame = pillFrame
+        }
+        let localBounds = NSRect(origin: .zero, size: pillFrame.size)
+        if glassBackground.frame != localBounds {
+            glassBackground.frame = localBounds
+        }
+        if contentView.frame != localBounds {
+            contentView.frame = localBounds
+        }
+        if abs(lastCornerRadius - cornerR) > 0.25 {
+            lastCornerRadius = cornerR
+            if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+                g.cornerRadius = cornerR
+            } else {
+                glassBackground.layer?.cornerRadius = cornerR
+            }
+            contentView.layer?.cornerRadius = cornerR
+        }
+        if lastShadowSize != localBounds.size {
+            lastShadowSize = localBounds.size
+            let path = CGPath(roundedRect: localBounds, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
+            pillShadowView.layer?.shadowPath = path
+        }
+
+        let newFit = Fit(unscaledWidth: pillW / max(0.85, s))
+        if newFit != fit {
+            fit = newFit
+            timeLabel.isHidden = (fit == .noTime)
+            volumeGroup.isHidden = (fit != .everything)
+        }
+
+        let leadPad: CGFloat = 16
+        let trailPad: CGFloat = 18
+        let midY = pillH * 0.5
+
+        // Left transport group
+        let tGap = 4 * s
+        let smallSz = (34 * s).rounded()
+        let playSz = (42 * s).rounded()
+        let tH = max(smallSz, playSz)
+        var tx: CGFloat = 0
+        for (btn, sz) in [(shuffleBtn, smallSz), (prevBtn, smallSz), (playPauseBtn, playSz), (nextBtn, smallSz), (repeatBtn, smallSz)] {
+            let f = NSRect(x: tx, y: (tH - sz) * 0.5, width: sz, height: sz)
+            if btn.frame != f { btn.frame = f }
+            tx += sz + tGap
+        }
+        let tW = max(0, tx - tGap)
+        let tgFrame = NSRect(x: leadPad, y: midY - tH * 0.5, width: tW, height: tH)
+        if transportGroup.frame != tgFrame { transportGroup.frame = tgFrame }
+
+        // Right trailing group
+        let rGap: CGFloat = 4
+        let iconSz: CGFloat = 34
+        let volW: CGFloat = 18 + 6 + 84 + 8
+        var rx: CGFloat = 0
+        for btn in [favoriteBtn, moreBtn, speakersBtn] {
+            let f = NSRect(x: rx, y: 0, width: iconSz, height: iconSz)
+            if btn.frame != f { btn.frame = f }
+            rx += iconSz + rGap
+        }
+        if !volumeGroup.isHidden {
+            let vf = NSRect(x: rx, y: 0, width: volW, height: iconSz)
+            if volumeGroup.frame != vf { volumeGroup.frame = vf }
+            let iconF = NSRect(x: 4, y: (iconSz - 16) * 0.5, width: 18, height: 16)
+            if volumeIcon.frame != iconF { volumeIcon.frame = iconF }
+            let slF = NSRect(x: 28, y: (iconSz - 18) * 0.5, width: 84, height: 18)
+            if volumeSlider.frame != slF { volumeSlider.frame = slF }
+            rx += volW + rGap
+        }
+        for btn in [fullscreenBtn, inspectorBtn] {
+            let f = NSRect(x: rx, y: 0, width: iconSz, height: iconSz)
+            if btn.frame != f { btn.frame = f }
+            rx += iconSz + rGap
+        }
+        let rW = max(0, rx - rGap)
+        let rgFrame = NSRect(x: pillW - trailPad - rW, y: midY - iconSz * 0.5, width: rW, height: iconSz)
+        if trailingGroup.frame != rgFrame { trailingGroup.frame = rgFrame }
+
+        // Center group (artwork + track info + time + seek slider)
+        let groupGap = 6 * s
+        let centerX = tgFrame.maxX + groupGap
+        let centerW = max(60, rgFrame.minX - groupGap - centerX)
+        let artSz = (46 * s).rounded()
+        let centerH = max(artSz, 46)
+        let cgFrame = NSRect(x: centerX, y: midY - centerH * 0.5, width: centerW, height: centerH)
+        if centerGroup.frame != cgFrame { centerGroup.frame = cgFrame }
+
+        let artFrame = NSRect(x: 12, y: (centerH - artSz) * 0.5, width: artSz, height: artSz)
+        if artButton.frame != artFrame { artButton.frame = artFrame }
+
+        let textX = artFrame.maxX + 12 * s
+        let textW = max(20, centerW - 12 - textX)
+        let sliderH: CGFloat = 12
+        let sliderY = centerH - sliderH + 1
+
+        if !errorLabel.isHidden {
+            let errFrame = NSRect(x: textX, y: 1, width: textW, height: max(24, sliderY - 2))
+            if errorLabel.frame != errFrame { errorLabel.frame = errFrame }
+        } else {
+            let timeW: CGFloat = timeLabel.isHidden ? 0 : 78
+            let titleW = max(20, textW - (timeW > 0 ? timeW + 6 : 0))
+            let titleFrame = NSRect(x: textX, y: 0, width: titleW, height: 17)
+            if titleLabel.frame != titleFrame { titleLabel.frame = titleFrame }
+            let artistFrame = NSRect(x: textX, y: 17, width: titleW, height: 15)
+            if artistLabel.frame != artistFrame { artistLabel.frame = artistFrame }
+            if !timeLabel.isHidden {
+                let tmFrame = NSRect(x: textX + textW - timeW, y: 2, width: timeW, height: 15)
+                if timeLabel.frame != tmFrame { timeLabel.frame = tmFrame }
+            }
+        }
+        let seekFrame = NSRect(x: textX, y: sliderY, width: textW, height: sliderH)
+        if seekSlider.frame != seekFrame { seekSlider.frame = seekFrame }
+
+        CATransaction.commit()
+    }
+
+    // MARK: - Observation & Updates
+
+    private func startObservingIfNeeded() {
+        guard !isObserving else { return }
+        isObserving = true
+        observationGeneration &+= 1
+        observeNext(generation: observationGeneration)
+    }
+
+    private func stopObserving() {
+        isObserving = false
+        observationGeneration &+= 1
+        progressTimer?.invalidate()
+        progressTimer = nil
+        artworkTask?.cancel()
+        metadataTask?.cancel()
+        favoriteTask?.cancel()
+        dismissErrorPopover()
+    }
+
+    private func observeNext(generation: UInt64) {
+        guard isObserving, observationGeneration == generation else { return }
+        withObservationTracking {
+            let vm = self.playbackViewModel
+            let tid = vm.currentTrackId
+            _ = vm.currentTrackUri
+            if let tid {
+                _ = self.session.store.tracks[tid]
+            }
+            _ = vm.isPlaying
+            _ = vm.hasNext
+            _ = vm.isShuffleEnabled
+            _ = vm.canShuffle
+            _ = vm.repeatMode
+            _ = vm.canRepeat
+            _ = vm.errorMessage
+            _ = vm.sliderVolume
+            _ = vm.sliderRefused
+            _ = vm.displayedDurationMs
+            _ = self.session.store.favoriteTrackIds
+            _ = self.windowState.isInspectorPresented
+            _ = self.windowState.isFullScreenPlayer
+            _ = AppRenderLifecycle.shared.isWindowVisible
+            _ = AppRenderLifecycle.shared.isPanelReflowing
+            _ = UIScaleState.shared.scale
+            _ = AccentColorState.shared.option
+            _ = NetworkMonitor.shared.isOnline
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isObserving, self.observationGeneration == generation else { return }
+                self.refreshAll()
+                self.observeNext(generation: generation)
+            }
+        }
+    }
+
+    private func refreshAll() {
+        let vm = playbackViewModel
+        let s = UIScaleState.shared.scale
+        let scaleChanged = abs(uiScale - s) > 0.001
+        uiScale = s
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let colorScheme: ColorScheme = isDark ? .dark : .light
+        let accentSwiftUI = AccentColorState.shared.option.resolvedColor(for: colorScheme)
+        let accent = NSColor(accentSwiftUI)
+        seekSlider.setAccent(accentSwiftUI)
+        volumeSlider.setAccent(accentSwiftUI)
+        let hasPlayback = vm.currentTrackUri != nil
+        let isPlaying = optimisticIsPlaying ?? vm.isPlaying
+        if let opt = optimisticIsPlaying, opt == vm.isPlaying {
+            optimisticIsPlaying = nil
+        }
+
+        // Transport
+        shuffleBtn.configure(
+            symbol: Self.symShuffle,
+            pointSize: 14,
+            weight: .medium,
+            tint: vm.isShuffleEnabled ? accent : .labelColor,
+            isActive: vm.isShuffleEnabled,
+            accentColor: accent,
+            isEnabled: hasPlayback && vm.canShuffle,
+        )
+        shuffleBtn.toolTip = String(localized: vm.canShuffle ? (vm.isShuffleEnabled ? "shuffle.disable" : "shuffle.enable") : "shuffle.unavailable")
+
+        prevBtn.configure(
+            symbol: Self.symPrev,
+            pointSize: 15 * s,
+            weight: .semibold,
+            tint: .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: hasPlayback,
+        )
+
+        playPauseBtn.configure(
+            symbol: isPlaying ? Self.symPause : Self.symPlay,
+            pointSize: 23 * s,
+            weight: .semibold,
+            tint: .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: true,
+        )
+        playPauseBtn.setAccessibilityIdentifier(isPlaying ? "action.pause" : "action.play")
+        playPauseBtn.toolTip = String(localized: isPlaying ? "action.pause" : "action.play")
+
+        nextBtn.configure(
+            symbol: Self.symNext,
+            pointSize: 15 * s,
+            weight: .semibold,
+            tint: .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: vm.hasNext,
+        )
+
+        let rMode = vm.repeatMode
+        repeatBtn.configure(
+            symbol: rMode == .track ? Self.symRepeatOne : Self.symRepeat,
+            pointSize: 14,
+            weight: .medium,
+            tint: rMode == .off ? .labelColor : accent,
+            isActive: rMode != .off,
+            accentColor: accent,
+            isEnabled: hasPlayback && (rMode != .off || vm.canRepeat),
+        )
+
+        // Track metadata & error
+        let track = vm.currentTrack
+        let trackId = vm.currentTrackId
+        if trackId != lastLoadedTrackId {
+            lastLoadedTrackId = trackId
+            metadataTask?.cancel()
+            favoriteTask?.cancel()
+            if let trackId {
+                metadataTask = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.session.trackService.ensureTracksLoaded(trackIds: [trackId])
+                        self.playbackViewModel.updateNowPlayingInfo()
+                    } catch {
+                        debugLog("AppKitNowPlayingBarView", "Failed to load metadata for \(trackId): \(error)")
+                    }
+                }
+                favoriteTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.session.trackService.ensureFavoriteStatuses(trackIds: [trackId])
+                }
+            }
+        }
+
+        if let message = vm.errorMessage, !message.isEmpty {
+            currentErrorText = message
+            errorLabel.stringValue = message
+            errorLabel.isHidden = false
+            titleLabel.isHidden = true
+            artistLabel.isHidden = true
+            timeLabel.isHidden = true
+        } else {
+            currentErrorText = nil
+            dismissErrorPopover()
+            errorLabel.isHidden = true
+            titleLabel.isHidden = (track == nil)
+            artistLabel.isHidden = (track == nil)
+            timeLabel.isHidden = (fit == .noTime)
+            if let track {
+                titleLabel.stringValue = track.name
+                artistLabel.configure(text: track.artistName, isClickable: track.artistId != nil)
+            }
+        }
+
+        updateArtwork(track: track, size: (46 * s).rounded(), isDark: isDark)
+
+        // Trailing buttons
+        let isFav = trackId.map { session.store.isFavorite($0) } ?? false
+        favoriteBtn.configure(
+            symbol: isFav ? Self.symHeartFill : Self.symHeart,
+            pointSize: 15,
+            weight: .medium,
+            tint: isFav ? .systemRed : .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: track != nil,
+        )
+        favoriteBtn.setAccessibilityIdentifier(isFav ? "action.remove_favorite" : "action.add_favorite")
+
+        moreBtn.isHidden = (track == nil)
+        moreBtn.configure(
+            symbol: showPlaylistAddedSuccess ? Self.symCheckmark : Self.symEllipsis,
+            pointSize: 14.5,
+            weight: .medium,
+            tint: showPlaylistAddedSuccess ? accent : .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: !showPlaylistAddedSuccess,
+        )
+
+        speakersBtn.configure(
+            symbol: Self.symSpeakers,
+            pointSize: 14.5,
+            weight: .medium,
+            tint: .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: true,
+        )
+
+        let liveVol = vm.sliderVolume * 100
+        let vol = isDraggingVolume ? dragVolume : liveVol
+        let refused = vm.sliderRefused
+        let volSym = vol == 0 ? Self.symVolMute : (vol < 50 ? Self.symVolLow : Self.symVolHigh)
+        volumeIcon.image = volSym?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+        if !isDraggingVolume {
+            volumeSlider.setRangeAndValue(min: 0, max: 100, value: vol)
+        }
+        volumeSlider.setEnabled(!refused)
+        if refused, let dev = player.activeDevice {
+            volumeGroup.toolTip = String(localized: "volume.device_controls_itself \(dev.name)")
+        } else {
+            volumeGroup.toolTip = String(localized: "volume.title")
+        }
+
+        fullscreenBtn.configure(
+            symbol: Self.symExpand,
+            pointSize: 14,
+            weight: .medium,
+            tint: .labelColor,
+            isActive: false,
+            accentColor: accent,
+            isEnabled: true,
+        )
+
+        let inspOpen = windowState.isInspectorPresented
+        inspectorBtn.configure(
+            symbol: Self.symSidebarRight,
+            pointSize: 15,
+            weight: .medium,
+            tint: inspOpen ? accent : .labelColor,
+            isActive: inspOpen,
+            accentColor: accent,
+            isEnabled: true,
+        )
+
+        updateProgressUI()
+        restartProgressTimerIfNeeded()
+        if scaleChanged {
+            needsLayout = true
+        }
+    }
+
+    private func updateArtwork(track: Track?, size: CGFloat, isDark: Bool) {
+        let scale = window?.backingScaleFactor ?? 2.0
+        let url = track?.images.url(for: size, scale: scale)
+        let key = url.map { "\($0.absoluteString)#\(Int(size))#\(isDark ? 1 : 0)" } ?? "placeholder#\(Int(size))#\(isDark ? 1 : 0)"
+        guard key != currentArtworkKey else { return }
+        currentArtworkKey = key
+        artworkTask?.cancel()
+
+        guard let url else {
+            artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark))
+            return
+        }
+        let maxPx = max(64, Int((size * scale).rounded()))
+        if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: maxPx) {
+            artButton.setImage(hit)
+            return
+        }
+        artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark))
+        artworkTask = Task { @MainActor [weak self] in
+            guard let img = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: maxPx),
+                  !Task.isCancelled,
+                  let self,
+                  self.currentArtworkKey == key
+            else { return }
+            self.artButton.setImage(img)
+        }
+    }
+
+    private func updateProgressUI() {
+        let liveMs = Double(playbackViewModel.interpolatedPositionMs)
+        let shownMs = isSeeking ? dragPositionMs : liveMs
+        let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
+        let maxVal = max(1, durationMs)
+        if !isSeeking {
+            seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(shownMs, maxVal))
+        }
+        if !timeLabel.isHidden {
+            timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(shownMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
+        }
+    }
+
+    private func restartProgressTimerIfNeeded() {
+        let shouldRun = playbackViewModel.isPlaying
+            && !isSeeking
+            && AppRenderLifecycle.shared.isWindowVisible
+            && !AppRenderLifecycle.shared.isPanelReflowing
+            && !windowState.isFullScreenPlayer
+            && window != nil
+        guard shouldRun else {
+            progressTimer?.invalidate()
+            progressTimer = nil
+            return
+        }
+        let interval: TimeInterval = isHoveringSeek ? 0.1 : 1.0
+        if let t = progressTimer, abs(t.timeInterval - interval) < 0.01 {
+            return
+        }
+        progressTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateProgressUI()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        progressTimer = timer
+    }
+
+    // MARK: - Actions
+
+    private func togglePlayPause() {
+        let nextPlaying = !(optimisticIsPlaying ?? playbackViewModel.isPlaying)
+        optimisticGeneration &+= 1
+        let gen = optimisticGeneration
+        optimisticIsPlaying = nextPlaying
+        if nextPlaying {
+            playbackViewModel.resume()
+        } else {
+            playbackViewModel.pause()
+        }
+        refreshAll()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, self.optimisticGeneration == gen else { return }
+            self.optimisticIsPlaying = nil
+            self.refreshAll()
+        }
+    }
+
+    private func presentTrackMenu() {
+        guard let track = playbackViewModel.currentTrack else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let playNext = ClosureMenuItem(title: String(localized: "track.menu.play_next")) { [weak self] in
+            guard let vm = self?.playbackViewModel else { return }
+            Task { await vm.addToQueue(uri: track.uri) }
+        }
+        playNext.image = NSImage(systemSymbolName: "text.line.first.and.arrowtriangle.forward", accessibilityDescription: nil)
+        playNext.isEnabled = track.isPlayable
+        menu.addItem(playNext)
+
+        let startRadio = ClosureMenuItem(title: String(localized: "track.menu.start_radio")) { [weak self] in
+            guard let self else { return }
+            let vm = self.playbackViewModel
+            let nav = self.navigationCoordinator
+            Task {
+                if let radioUri = await vm.playRadio(trackUri: track.uri),
+                   let playlistId = SpotifyURI.id(from: radioUri, kind: "playlist")
+                {
+                    nav.navigateToPlaylistSection(playlistId: playlistId)
+                }
+            }
+        }
+        startRadio.image = NSImage(systemSymbolName: "antenna.radiowaves.left.and.right", accessibilityDescription: nil)
+        startRadio.isEnabled = track.isPlayable
+        menu.addItem(startRadio)
+
+        menu.addItem(.separator())
+
+        let isFav = session.store.isFavorite(track.id)
+        let favItem = ClosureMenuItem(title: String(localized: isFav ? "track.menu.remove_from_favorites" : "track.menu.add_to_favorites")) { [weak self] in
+            guard let self else { return }
+            Task { await self.playbackViewModel.toggleCurrentTrackFavorite() }
+        }
+        favItem.image = NSImage(systemSymbolName: isFav ? "heart.slash" : "heart", accessibilityDescription: nil)
+        menu.addItem(favItem)
+
+        let addPlaylistItem = NSMenuItem(title: String(localized: "track.menu.add_to_playlist"), action: nil, keyEquivalent: "")
+        addPlaylistItem.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        let delegate = PlaylistSubmenuDelegate(
+            trackId: track.id,
+            store: session.store,
+            playlistService: session.playlistService,
+            playbackViewModel: playbackViewModel,
+            onNewPlaylist: { [weak self] in self?.presentNewPlaylistAlert(trackId: track.id) },
+            onPlaylistAdded: { [weak self] in self?.showPlaylistAddedFeedback() },
+        )
+        submenu.delegate = delegate
+        objc_setAssociatedObject(submenu, &PlaylistSubmenuDelegate.assocKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        addPlaylistItem.submenu = submenu
+        menu.addItem(addPlaylistItem)
+
+        menu.addItem(.separator())
+
+        let goArtist = ClosureMenuItem(title: String(localized: "track.menu.go_to_artist")) { [weak self] in
+            guard let artistId = track.artistId else { return }
+            self?.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+        }
+        goArtist.image = NSImage(systemSymbolName: "person.circle", accessibilityDescription: nil)
+        goArtist.isEnabled = (track.artistId != nil)
+        menu.addItem(goArtist)
+
+        let goAlbum = ClosureMenuItem(title: String(localized: "track.menu.go_to_album")) { [weak self] in
+            guard let albumId = track.albumId else { return }
+            self?.navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+        }
+        goAlbum.image = NSImage(systemSymbolName: "square.stack", accessibilityDescription: nil)
+        goAlbum.isEnabled = (track.albumId != nil)
+        menu.addItem(goAlbum)
+
+        menu.addItem(.separator())
+
+        let shareURL = SpotifyURI.webURL(track.uri)
+        let shareItem = ClosureMenuItem(title: String(localized: "action.share")) {
+            if let shareURL { NSPasteboard.copy(shareURL) }
+        }
+        shareItem.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+        shareItem.isEnabled = (shareURL != nil)
+        menu.addItem(shareItem)
+
+        clearAllButtonHovers()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreBtn)
+        clearAllButtonHovers()
+    }
+
+    private func presentNewPlaylistAlert(trackId: String) {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "playlist.new.title")
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.placeholderString = String(localized: "playlist.name.placeholder")
+        alert.accessoryView = input
+        alert.addButton(withTitle: String(localized: "action.create"))
+        alert.addButton(withTitle: String(localized: "action.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let service = session.playlistService
+        let vm = playbackViewModel
+        Task { @MainActor [weak self] in
+            do {
+                let created = try await service.createPlaylist(name: name)
+                try await service.addTracksToPlaylist(playlistId: created.id, trackIds: [trackId])
+                self?.showPlaylistAddedFeedback()
+            } catch {
+                vm.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func showPlaylistAddedFeedback() {
+        showPlaylistAddedSuccess = true
+        refreshAll()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.showPlaylistAddedSuccess = false
+            self?.refreshAll()
+        }
+    }
+
+    private func showErrorPopover(_ text: String) {
+        if errorPopover == nil {
+            let pop = NSPopover()
+            pop.behavior = .transient
+            let vc = NSViewController()
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = .systemFont(ofSize: 12)
+            label.frame = NSRect(x: 12, y: 12, width: 280, height: 60)
+            let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 280, height: 400)) ?? NSSize(width: 280, height: 40)
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 304, height: ceil(size.height) + 24))
+            label.frame = NSRect(x: 12, y: 12, width: 280, height: ceil(size.height))
+            container.addSubview(label)
+            vc.view = container
+            pop.contentViewController = vc
+            errorPopover = pop
+        }
+        if errorPopover?.isShown != true {
+            errorPopover?.show(relativeTo: errorLabel.bounds, of: errorLabel, preferredEdge: .minY)
+        }
+    }
+
+    private func dismissErrorPopover() {
+        errorPopover?.performClose(nil)
+        errorPopover = nil
+    }
+}
+
+// MARK: - Helper AppKit Controls
+
+/// Pure CALayer dock-magnify icon button matching SwiftUI `BarControlButtonStyle` +
+/// `DockMagnifyModifier` 1:1. Uses plain CALayers (NOT NSViewBackingLayer) because macOS 27
+/// resets `NSView.layer.transform` back to identity on RunLoop layout flushes.
+private final class DockIconButton: NSView {
+    private static var cgImageCache: [String: CGImage] = [:]
+
+    private let scaleLayer = CALayer()
+    private let bgLayer = CALayer()
+    private let iconLayer = CALayer()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+    private var isActive = false
+    private var isControlEnabled = true
+    private var accentColor: NSColor = .controlAccentColor
+    private var lastSymKey = ""
+    var onClick: (() -> Void)?
+    var onHoverStateChanged: ((Bool) -> Void)?
+
+    init(size: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        scaleLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        scaleLayer.masksToBounds = false
+        layer?.addSublayer(scaleLayer)
+
+        bgLayer.cornerRadius = size * 0.5
+        bgLayer.backgroundColor = NSColor.clear.cgColor
+        scaleLayer.addSublayer(bgLayer)
+
+        iconLayer.contentsGravity = .center
+        iconLayer.contentsScale = 2.0
+        scaleLayer.addSublayer(iconLayer)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        iconLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+        lastSymKey = ""
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scaleLayer.bounds = bounds
+        scaleLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        bgLayer.frame = scaleLayer.bounds
+        bgLayer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        iconLayer.frame = scaleLayer.bounds
+        scaleLayer.transform = targetTransform()
+        CATransaction.commit()
+    }
+
+    private func targetTransform() -> CATransform3D {
+        // Exact match with SwiftUI DockMagnifyModifier: scale(1.15) + offset(y: -2) (unflipped +2)
+        // and BarControlButtonStyle press scale(0.88).
+        let scale: CGFloat = isPressed ? 0.88 : (isHovered ? 1.15 : 1.0)
+        let dy: CGFloat = isHovered && !isPressed ? 2.0 : 0.0
+        guard scale != 1.0 || dy != 0.0 else { return CATransform3DIdentity }
+        var t = CATransform3DMakeTranslation(0, dy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        return t
+    }
+
+    func configure(
+        symbol: NSImage?,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        tint: NSColor,
+        isActive: Bool,
+        accentColor: NSColor,
+        isEnabled: Bool,
+    ) {
+        self.isActive = isActive
+        self.accentColor = accentColor
+        isControlEnabled = isEnabled
+        let scale = window?.backingScaleFactor ?? 2.0
+        let tintRGB = tint.usingColorSpace(.sRGB) ?? tint
+        let tintHex = String(
+            format: "%02x%02x%02x%02x",
+            Int((tintRGB.redComponent * 255).rounded()),
+            Int((tintRGB.greenComponent * 255).rounded()),
+            Int((tintRGB.blueComponent * 255).rounded()),
+            Int((tintRGB.alphaComponent * 255).rounded()),
+        )
+        let key = "\(symbol.map { String(describing: ObjectIdentifier($0)) } ?? "nil")-\(Int((pointSize * 2).rounded()))-\(weight.rawValue)-\(tintHex)-\(Int(scale))"
+        if key != lastSymKey {
+            lastSymKey = key
+            iconLayer.contentsScale = scale
+            if let hit = Self.cgImageCache[key] {
+                iconLayer.contents = hit
+            } else if let symbol {
+                let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+                if let img = symbol.withSymbolConfiguration(cfg) {
+                    var proposed = NSRect(origin: .zero, size: img.size)
+                    let cg = img.cgImage(forProposedRect: &proposed, context: nil, hints: [
+                        .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
+                    ])
+                    if let cg {
+                        Self.cgImageCache[key] = cg
+                        iconLayer.contents = cg
+                    } else {
+                        iconLayer.contents = img
+                    }
+                }
+            } else {
+                iconLayer.contents = nil
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.opacity = isEnabled ? 1.0 : 0.35
+        if !isHovered && !isPressed {
+            bgLayer.backgroundColor = (isActive ? accentColor.withAlphaComponent(0.14) : .clear).cgColor
+            scaleLayer.transform = CATransform3DIdentity
+        }
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        guard isControlEnabled else { return }
+        isHovered = true
+        onHoverStateChanged?(true)
+        updateVisualState(animated: true)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        clearHover()
+    }
+
+    override func mouseDown(with _: NSEvent) {
+        guard isControlEnabled else { return }
+        isPressed = true
+        updateVisualState(animated: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        if !inside {
+            isHovered = false
+            onHoverStateChanged?(false)
+        }
+        updateVisualState(animated: true)
+        if inside, isControlEnabled {
+            onClick?()
+        }
+    }
+
+    func clearHover() {
+        guard isHovered || isPressed else {
+            // Guarantee no stale animated gray fill remains after dropped mouseExited events.
+            let restingBg = (isActive ? accentColor.withAlphaComponent(0.14) : .clear).cgColor
+            if bgLayer.backgroundColor != restingBg || bgLayer.animation(forKey: "bgColor") != nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                bgLayer.removeAnimation(forKey: "bgColor")
+                bgLayer.backgroundColor = restingBg
+                CATransaction.commit()
+            }
+            return
+        }
+        isHovered = false
+        isPressed = false
+        onHoverStateChanged?(false)
+        updateVisualState(animated: true)
+    }
+
+    private func updateVisualState(animated: Bool) {
+        let bg: NSColor = if isPressed {
+            NSColor.labelColor.withAlphaComponent(0.16)
+        } else if isHovered {
+            NSColor.labelColor.withAlphaComponent(0.10)
+        } else if isActive {
+            accentColor.withAlphaComponent(0.14)
+        } else {
+            .clear
+        }
+        let targetBg = bg.cgColor
+        let t = targetTransform()
+
+        if animated {
+            let fromBg = bgLayer.presentation()?.backgroundColor ?? bgLayer.backgroundColor ?? NSColor.clear.cgColor
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bgLayer.removeAnimation(forKey: "bgColor")
+            bgLayer.backgroundColor = targetBg
+            CATransaction.commit()
+            let bgAnim = CABasicAnimation(keyPath: "backgroundColor")
+            bgAnim.fromValue = fromBg
+            bgAnim.toValue = targetBg
+            bgAnim.duration = isPressed ? 0.09 : 0.14
+            bgAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            bgLayer.add(bgAnim, forKey: "bgColor")
+
+            // Exact match with SwiftUI .spring(response: 0.22, dampingFraction: 0.78)
+            let spring = CASpringAnimation(keyPath: "transform")
+            spring.fromValue = scaleLayer.presentation()?.transform ?? scaleLayer.transform
+            spring.toValue = t
+            spring.mass = 1
+            spring.stiffness = 815.7
+            spring.damping = 44.6
+            spring.duration = spring.settlingDuration
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            scaleLayer.transform = t
+            CATransaction.commit()
+            scaleLayer.add(spring, forKey: "dockLift")
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bgLayer.removeAnimation(forKey: "bgColor")
+            bgLayer.backgroundColor = targetBg
+            scaleLayer.transform = t
+            CATransaction.commit()
+        }
+    }
+}
+
+/// Pure CALayer artwork button matching SwiftUI NowPlayingBarView artwork hover 1:1.
+private final class DockArtworkButton: NSView {
+    private let artLayer = CALayer()
+    private let overlayLayer = CALayer()
+    private let overlayIconLayer = CALayer()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    var onClick: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        artLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        artLayer.contentsGravity = .resizeAspectFill
+        artLayer.cornerRadius = 6
+        artLayer.cornerCurve = .continuous
+        artLayer.masksToBounds = true
+        layer?.addSublayer(artLayer)
+
+        overlayLayer.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        overlayLayer.cornerRadius = 6
+        overlayLayer.cornerCurve = .continuous
+        overlayLayer.opacity = 0
+        artLayer.addSublayer(overlayLayer)
+
+        overlayIconLayer.contentsGravity = .center
+        overlayIconLayer.contentsScale = 2.0
+        let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        if let img = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        {
+            var r = NSRect(origin: .zero, size: img.size)
+            overlayIconLayer.contents = img.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? img
+        }
+        overlayLayer.addSublayer(overlayIconLayer)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let s = window?.backingScaleFactor ?? 2.0
+        artLayer.bounds = bounds
+        artLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        overlayLayer.frame = artLayer.bounds
+        overlayIconLayer.frame = overlayLayer.bounds
+        overlayIconLayer.contentsScale = s
+        artLayer.transform = targetTransform()
+        CATransaction.commit()
+    }
+
+    private func targetTransform() -> CATransform3D {
+        let scale: CGFloat = isHovered ? 1.1 : 1.0
+        let dy: CGFloat = isHovered ? 2.0 : 0.0
+        guard scale != 1.0 || dy != 0.0 else { return CATransform3DIdentity }
+        var t = CATransform3DMakeTranslation(0, dy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        return t
+    }
+
+    func setImage(_ image: NSImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let image {
+            var r = NSRect(origin: .zero, size: image.size)
+            artLayer.contents = image.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? image
+        } else {
+            artLayer.contents = nil
+        }
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        isHovered = true
+        applyHover()
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        clearHover()
+    }
+
+    func clearHover() {
+        guard isHovered else { return }
+        isHovered = false
+        applyHover()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onClick?()
+        }
+    }
+
+    private func applyHover() {
+        let t = targetTransform()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.16)
+        overlayLayer.opacity = isHovered ? 1.0 : 0.0
+        CATransaction.commit()
+
+        // Exact match with SwiftUI .spring(response: 0.22, dampingFraction: 0.72)
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = artLayer.presentation()?.transform ?? artLayer.transform
+        spring.toValue = t
+        spring.mass = 1
+        spring.stiffness = 815.7
+        spring.damping = 41.1
+        spring.duration = spring.settlingDuration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artLayer.transform = t
+        CATransaction.commit()
+        artLayer.add(spring, forKey: "artLift")
+    }
+}
+
+/// Hosts a single native SwiftUI `Slider` leaf view so macOS 26/27 Tahoe renders its real
+/// Liquid Glass thumb/knob and accent-tinted (white) track without dragging any bar chrome
+/// or `TimelineView` into SwiftUI.
+@MainActor
+private final class NativeLiquidGlassSliderHost: NSView {
+    @MainActor
+    @Observable
+    final class Model {
+        var minValue: Double = 0
+        var maxValue: Double = 100
+        var value: Double = 0
+        var accent: Color = .white
+        var isEnabled = true
+    }
+
+    private let model = Model()
+    private let host: NSHostingView<AnyView>
+    private var trackingArea: NSTrackingArea?
+    var onHoverChanged: ((Bool) -> Void)?
+    var onEditingChanged: ((Bool) -> Void)?
+    var onValueChanged: ((Double) -> Void)?
+
+    init(controlSize: ControlSize) {
+        host = NSHostingView(rootView: AnyView(EmptyView()))
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        host.layer?.masksToBounds = false
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        host.rootView = AnyView(
+            SliderHostView(
+                model: model,
+                controlSize: controlSize,
+                onEditingChanged: { [weak self] in self?.onEditingChanged?($0) },
+                onValueChanged: { [weak self] in self?.onValueChanged?($0) },
+            ),
+        )
+        addSubview(host)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        if host.frame != bounds {
+            host.frame = bounds
+        }
+    }
+
+    func setAccent(_ color: Color) {
+        if model.accent != color {
+            model.accent = color
+        }
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        if model.isEnabled != enabled {
+            model.isEnabled = enabled
+        }
+    }
+
+    func setRangeAndValue(min minVal: Double, max maxVal: Double, value val: Double) {
+        if abs(model.minValue - minVal) > 0.5 { model.minValue = minVal }
+        if abs(model.maxValue - maxVal) > 0.5 { model.maxValue = maxVal }
+        let clamped = max(minVal, min(maxVal, val))
+        if abs(model.value - clamped) > 0.25 { model.value = clamped }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        onHoverChanged?(false)
+    }
+
+    private struct SliderHostView: View {
+        let model: Model
+        let controlSize: ControlSize
+        let onEditingChanged: (Bool) -> Void
+        let onValueChanged: (Double) -> Void
+
+        var body: some View {
+            let upper = max(model.minValue + 1, model.maxValue)
+            Slider(
+                value: Binding(
+                    get: { max(model.minValue, min(upper, model.value)) },
+                    set: { next in
+                        model.value = next
+                        onValueChanged(next)
+                    },
+                ),
+                in: model.minValue ... upper,
+                onEditingChanged: onEditingChanged,
+            )
+            .controlSize(controlSize)
+            .tint(model.accent)
+            .disabled(!model.isEnabled)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private final class HoverLinkLabel: NSTextField {
+    private var trackingArea: NSTrackingArea?
+    private var isClickable = false
+    private var isHovered = false
+    private var rawText = ""
+    var onClick: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        drawsBackground = false
+        lineBreakMode = .byTruncatingTail
+        maximumNumberOfLines = 1
+        font = .systemFont(ofSize: 11.5)
+        textColor = .secondaryLabelColor
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(text: String, isClickable: Bool) {
+        self.isClickable = isClickable
+        guard rawText != text || (!isClickable && isHovered) else { return }
+        rawText = text
+        if !isClickable { isHovered = false }
+        applyTextStyle()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        guard isClickable else { return }
+        isHovered = true
+        applyTextStyle()
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        guard isHovered else { return }
+        isHovered = false
+        applyTextStyle()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isClickable, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onClick?()
+        }
+    }
+
+    private func applyTextStyle() {
+        if isHovered && isClickable {
+            attributedStringValue = NSAttributedString(
+                string: rawText,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5),
+                    .foregroundColor: NSColor.labelColor,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                ],
+            )
+        } else {
+            attributedStringValue = NSAttributedString(
+                string: rawText,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ],
+            )
+        }
+    }
+}

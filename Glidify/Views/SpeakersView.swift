@@ -113,6 +113,7 @@ struct SpeakerRow: View {
     let isThisMac: Bool
     @Environment(DeviceService.self) private var deviceService
     @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var isTransferring = false
     @State private var isHovering = false
@@ -141,7 +142,11 @@ struct SpeakerRow: View {
                 HStack(spacing: 12) {
                     Image(systemName: deviceService.deviceIcon(for: device.type))
                         .font(.system(size: 15))
-                        .foregroundStyle(device.isActive ? Color.white : Color.primary)
+                        .foregroundStyle(
+                            device.isActive
+                                ? AccentColorState.shared.option.contrastingForeground(for: colorScheme)
+                                : Color.primary,
+                        )
                         .frame(width: 28, height: 28)
                         .background(
                             device.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),

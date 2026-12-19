@@ -53,7 +53,7 @@ enum AccentColorOption: String, CaseIterable, Identifiable {
     /// Foreground color that stays legible on top of `resolvedColor` (e.g. prominent buttons).
     func contrastingForeground(for colorScheme: ColorScheme) -> Color {
         if self == .white {
-            return colorScheme == .dark ? .black : .white
+            return colorScheme == .dark ? Color(white: 0.24) : .white
         }
         return .white
     }

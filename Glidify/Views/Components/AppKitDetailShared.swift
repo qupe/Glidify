@@ -13,6 +13,18 @@ import SwiftUI
 
 // MARK: - Hosted Scroll Page Protocol & Favorites-Matched Scroll Container
 
+extension NSView {
+    /// True if this view or any ancestor in the view hierarchy is hidden.
+    var isEffectivelyHidden: Bool {
+        var cur: NSView? = self
+        while let v = cur {
+            if v.isHidden { return true }
+            cur = v.superview
+        }
+        return false
+    }
+}
+
 @MainActor
 protocol AppKitScrollHostedPage: NSView {
     var onHeightInvalidated: (() -> Void)? { get set }
@@ -192,8 +204,11 @@ final class AppKitNativeSegmentedControl: NSView {
                     || abs(rounded.height - self.cachedSize.height) > 0.5
                 else { return }
                 self.cachedSize = rounded
-                self.invalidateIntrinsicContentSize()
-                self.onSizeChanged?()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.invalidateIntrinsicContentSize()
+                    self.onSizeChanged?()
+                }
             },
         ))
         addSubview(host)
@@ -745,6 +760,9 @@ final class AppKitDetailHeaderView: NSView {
         var metadata: String?
         let images: ImageSet
         let placeholderSymbol: String
+        var customArtwork: NSImage?
+        var customArtworkKey: String?
+        var customShadowColor: NSColor?
         var circularArtwork = false
         var showPlay = true
         var playEnabled = true
@@ -954,37 +972,58 @@ final class AppKitDetailHeaderView: NSView {
             )
         }
 
-        let url = config.images.url(for: artSize, scale: 2.0)
-        let key = "\(url?.absoluteString ?? "placeholder")#\(config.circularArtwork ? "c" : "r")#\(config.placeholderSymbol)"
-        if currentArtworkKey != key {
-            currentArtworkKey = key
-            artworkTask?.cancel()
-            let ph = AppKitArtworkCache.placeholder(
-                size: artSize,
-                cornerRadius: cornerRadius,
-                isDark: config.isDark,
-                symbolName: config.placeholderSymbol,
-                circular: config.circularArtwork,
-            )
-            if let url {
-                if let cached = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: Int(artSize * 2)) {
-                    artView.image = cached
+        if let customShadow = config.customShadowColor {
+            artShadowView.layer?.shadowColor = customShadow.cgColor
+            artShadowView.layer?.shadowOpacity = 0.42
+            artShadowView.layer?.shadowRadius = 18
+            artShadowView.layer?.shadowOffset = CGSize(width: 0, height: -6)
+        } else {
+            artShadowView.layer?.shadowColor = NSColor.black.cgColor
+            artShadowView.layer?.shadowOpacity = 0.26
+            artShadowView.layer?.shadowRadius = 10
+            artShadowView.layer?.shadowOffset = CGSize(width: 0, height: -4)
+        }
+
+        if let customArt = config.customArtwork {
+            let key = config.customArtworkKey ?? "custom"
+            if currentArtworkKey != key {
+                currentArtworkKey = key
+                artworkTask?.cancel()
+                artView.image = customArt
+            }
+        } else {
+            let url = config.images.url(for: artSize, scale: 2.0)
+            let key = "\(url?.absoluteString ?? "placeholder")#\(config.circularArtwork ? "c" : "r")#\(config.placeholderSymbol)"
+            if currentArtworkKey != key {
+                currentArtworkKey = key
+                artworkTask?.cancel()
+                let ph = AppKitArtworkCache.placeholder(
+                    size: artSize,
+                    cornerRadius: cornerRadius,
+                    isDark: config.isDark,
+                    symbolName: config.placeholderSymbol,
+                    circular: config.circularArtwork,
+                )
+                if let url {
+                    if let cached = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: Int(artSize * 2)) {
+                        artView.image = cached
+                    } else {
+                        artView.image = ph
+                        artworkTask = Task { @MainActor [weak self] in
+                            let img = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: Int(artSize * 2))
+                            guard !Task.isCancelled, let self, self.currentArtworkKey == key, let img else { return }
+                            if let layer = self.artView.layer {
+                                let fade = CATransition()
+                                fade.type = .fade
+                                fade.duration = 0.16
+                                layer.add(fade, forKey: "artFade")
+                            }
+                            self.artView.image = img
+                        }
+                    }
                 } else {
                     artView.image = ph
-                    artworkTask = Task { @MainActor [weak self] in
-                        let img = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: Int(artSize * 2))
-                        guard !Task.isCancelled, let self, self.currentArtworkKey == key, let img else { return }
-                        if let layer = self.artView.layer {
-                            let fade = CATransition()
-                            fade.type = .fade
-                            fade.duration = 0.16
-                            layer.add(fade, forKey: "artFade")
-                        }
-                        self.artView.image = img
-                    }
                 }
-            } else {
-                artView.image = ph
             }
         }
 

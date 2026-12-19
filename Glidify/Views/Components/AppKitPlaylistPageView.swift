@@ -45,6 +45,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
     private var favoriteTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
     private var isObserving = false
+    private var needsRefreshWhenVisible = false
     private var observationGeneration: UInt64 = 0
     private var observers: [NSObjectProtocol] = []
     private var lastDocumentWidth: CGFloat = 0
@@ -354,6 +355,17 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         observers = []
     }
 
+    func flushPendingRefreshIfNeeded() {
+        guard needsRefreshWhenVisible else { return }
+        needsRefreshWhenVisible = false
+        let nextId = navigationCoordinator.selectedPlaylistId
+        if nextId != playlistId {
+            updatePlaylist(id: nextId)
+        } else {
+            refresh(forceReload: false)
+        }
+    }
+
     private func observeNext(generation: UInt64) {
         guard isObserving, observationGeneration == generation else { return }
         withObservationTracking {
@@ -373,6 +385,11 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
+                if self.isEffectivelyHidden {
+                    self.needsRefreshWhenVisible = true
+                    self.observeNext(generation: generation)
+                    return
+                }
                 let nextId = self.navigationCoordinator.selectedPlaylistId
                 if nextId != self.playlistId {
                     self.updatePlaylist(id: nextId)

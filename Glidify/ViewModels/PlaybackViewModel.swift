@@ -200,7 +200,11 @@ final class PlaybackViewModel {
             SoloistEngine.shared.setVolume(percent)
         }
         if let remoteId = effectiveVolumeDevice?.id ?? player.activeDeviceId, !remoteId.isEmpty {
-            volumeSubject.send((remoteId, clamped))
+            if isUserDraggingVolume {
+                volumeSubject.send((remoteId, clamped))
+            } else {
+                sendRemoteVolumeImmediately(deviceId: remoteId, volume: clamped)
+            }
         }
     }
 
@@ -1563,23 +1567,26 @@ final class PlaybackViewModel {
 
     // MARK: - Volume
 
-    /// Debounces cloud volume syncs and serializes them so slow HTTP PUTs never complete out of
-    /// order and jump the slider backward.
+    /// Throttles cloud volume syncs so audio tracks continuously while dragging (not only on
+    /// release), always sending the latest value at the end of a drag.
+    private func sendRemoteVolumeImmediately(deviceId: String, volume: Double) {
+        guard isInitialized, !deviceId.isEmpty, let from = commandSource else { return }
+        let percent = Int((volume * 100).rounded())
+        volumeSyncTask?.cancel()
+        volumeSyncTask = Task {
+            try? await SpclientAPI().setVolume(
+                percent: percent,
+                from: from,
+                to: deviceId,
+            )
+        }
+    }
+
     private func setupVolumeSubscription() {
         volumeSubscription = volumeSubject
-            .debounce(for: .milliseconds(160), scheduler: DispatchQueue.main)
+            .throttle(for: .milliseconds(55), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] update in
-                guard let self, isInitialized, !update.deviceId.isEmpty,
-                      let from = commandSource else { return }
-                let percent = Int((update.volume * 100).rounded())
-                volumeSyncTask?.cancel()
-                volumeSyncTask = Task {
-                    try? await SpclientAPI().setVolume(
-                        percent: percent,
-                        from: from,
-                        to: update.deviceId,
-                    )
-                }
+                self?.sendRemoteVolumeImmediately(deviceId: update.deviceId, volume: update.volume)
             }
     }
 }

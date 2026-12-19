@@ -124,6 +124,7 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     private var topContentFailed = false
     private var cachedShelves = CachedShelves()
     private var isObserving = false
+    private var needsRefreshWhenVisible = false
     private var observationGeneration: UInt64 = 0
     private var scrollObserver: NSObjectProtocol?
     private weak var observedScrollView: NSScrollView?
@@ -373,7 +374,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             focusTabBar.isHidden = false
             let fw = focusTabBar.preferredWidth(scale: s)
             let fh = (34 * s).rounded()
-            focusTabBar.frame = NSRect(x: 28 * s, y: y + 10 * s, width: fw, height: fh)
+            let ff = NSRect(x: 28 * s, y: y + 10 * s, width: fw, height: fh)
+            if focusTabBar.frame != ff || force { focusTabBar.frame = ff }
             y += 10 * s + fh + 2 * s
         } else {
             focusTabBar.isHidden = true
@@ -384,7 +386,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         if showRecent {
             recentHeader.isHidden = false
             let hh = recentHeader.preferredHeight(scale: s)
-            recentHeader.frame = NSRect(x: 0, y: y, width: W, height: hh)
+            let hf = NSRect(x: 0, y: y, width: W, height: hh)
+            if recentHeader.frame != hf || force { recentHeader.frame = hf }
             y += hh
             if useCompactRecent {
                 quickPicksGrid.isHidden = false
@@ -412,7 +415,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             topTracksHeader.isHidden = true
             topArtistsHeader.isHidden = true
             let hh = combinedTopHeader.preferredHeight(scale: s)
-            combinedTopHeader.frame = NSRect(x: 0, y: y, width: W, height: hh)
+            let hf = NSRect(x: 0, y: y, width: W, height: hh)
+            if combinedTopHeader.frame != hf || force { combinedTopHeader.frame = hf }
             y += hh
             if showTopError {
                 topTracksGrid.isHidden = true
@@ -488,7 +492,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             if showSeparateTopTracks || showTopTracksSkeleton || showTopError {
                 topTracksHeader.isHidden = false
                 let hh = topTracksHeader.preferredHeight(scale: s)
-                topTracksHeader.frame = NSRect(x: 0, y: y, width: W, height: hh)
+                let hf = NSRect(x: 0, y: y, width: W, height: hh)
+                if topTracksHeader.frame != hf || force { topTracksHeader.frame = hf }
                 y += hh
                 if showTopError {
                     topTracksGrid.isHidden = true
@@ -665,6 +670,12 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         observedScrollView = nil
     }
 
+    func flushPendingRefreshIfNeeded() {
+        guard needsRefreshWhenVisible else { return }
+        needsRefreshWhenVisible = false
+        refresh(animateTransition: false)
+    }
+
     private func observeNext(generation: UInt64) {
         guard isObserving, observationGeneration == generation else { return }
         withObservationTracking {
@@ -692,6 +703,11 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
+                if self.isEffectivelyHidden {
+                    self.needsRefreshWhenVisible = true
+                    self.observeNext(generation: generation)
+                    return
+                }
                 self.refresh(animateTransition: false)
                 self.observeNext(generation: generation)
             }
@@ -1472,7 +1488,9 @@ private final class AppKitStartpageFocusBar: NSView {
                 let w = ceil(sz.width)
                 guard abs(w - self.cachedWidth) > 0.5 else { return }
                 self.cachedWidth = w
-                self.onSizeChanged?()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onSizeChanged?()
+                }
             },
         ))
         addSubview(host)
@@ -1488,18 +1506,10 @@ private final class AppKitStartpageFocusBar: NSView {
         if model.selected != selected {
             model.selected = selected
         }
-        let fit = host.fittingSize
-        if fit.width > 10 {
-            cachedWidth = ceil(fit.width)
-        }
     }
 
     func preferredWidth(scale _: CGFloat) -> CGFloat {
-        let fit = host.fittingSize
-        if fit.width > 10 {
-            cachedWidth = ceil(fit.width)
-        }
-        return cachedWidth
+        cachedWidth
     }
 
     override func layout() {
@@ -1695,7 +1705,6 @@ private final class AppKitQuickPickGridView: NSView {
                 let f = targetRect(for: i, metrics: m)
                 if tiles[i].frame != f {
                     tiles[i].frame = f
-                    tiles[i].layoutSubtreeIfNeeded()
                 }
             } else {
                 tiles[i].isHidden = true
@@ -1707,9 +1716,9 @@ private final class AppKitQuickPickGridView: NSView {
     private func stepReflow(_: CADisplayLink) {
         let now = CACurrentMediaTime()
         var allSettled = true
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         var finished: [Int] = []
+        // Avoid nested CATransaction.begin()/commit() inside CADisplayLink: on macOS 27 Tahoe
+        // committing inside the tick triggers an eager NSDisplayCycleFlush + full _layoutViewTree.
         for (i, a) in reflowAnims where tiles.indices.contains(i) {
             let elapsed = now - a.startTime
             let sx = spring.sample(from: a.start.origin.x, to: a.target.origin.x, velocity: a.velX, elapsed: elapsed)
@@ -1720,16 +1729,23 @@ private final class AppKitQuickPickGridView: NSView {
             let alphaRaw = min(1.0, max(0.0, (now - a.alphaStartTime) / alphaDur))
             let alphaEased = CGFloat(1.0 - pow(1.0 - alphaRaw, 3.0))
             let alpha = alphaRaw >= 1.0 ? a.targetAlpha : (a.startAlpha + (a.targetAlpha - a.startAlpha) * alphaEased)
-            let f = NSRect(x: sx.value, y: sy.value, width: max(40, sw.value), height: max(20, sh.value))
-            if tiles[i].frame != f {
-                tiles[i].frame = f
-                tiles[i].layoutSubtreeIfNeeded()
+            let f = NSRect(x: sx.value.rounded(), y: sy.value.rounded(), width: max(40, sw.value.rounded()), height: max(20, sh.value.rounded()))
+            let cur = tiles[i].frame
+            if cur != f {
+                if cur.size == f.size {
+                    tiles[i].setFrameOrigin(f.origin)
+                } else {
+                    tiles[i].frame = f
+                }
             }
-            tiles[i].alphaValue = alpha
+            if abs(tiles[i].alphaValue - alpha) > 0.005 {
+                tiles[i].alphaValue = alpha
+            }
             let settled = sx.settled && sy.settled && sw.settled && sh.settled && alphaRaw >= 1.0
             if settled || elapsed > 0.72 {
-                tiles[i].frame = a.target
-                tiles[i].layoutSubtreeIfNeeded()
+                if tiles[i].frame != a.target {
+                    tiles[i].frame = a.target
+                }
                 tiles[i].alphaValue = a.hideWhenDone ? 1 : a.targetAlpha
                 if a.hideWhenDone {
                     tiles[i].isHidden = true
@@ -1739,7 +1755,6 @@ private final class AppKitQuickPickGridView: NSView {
                 allSettled = false
             }
         }
-        CATransaction.commit()
         for i in finished { reflowAnims.removeValue(forKey: i) }
         if allSettled || reflowAnims.isEmpty {
             stopReflow()
@@ -1890,23 +1905,27 @@ private final class AppKitQuickPickTileView: NSView {
             layer?.removeAnimation(forKey: "hoverScale")
             layer?.transform = CATransform3DIdentity
         }
-        glassHost?.frame = bounds
-        content.frame = bounds
+        if glassHost?.frame != bounds { glassHost?.frame = bounds }
+        if content.frame != bounds { content.frame = bounds }
         let s = uiScale
         let pad = 6 * s
         let artSize = (46 * s).rounded()
-        artView.frame = NSRect(x: pad, y: (bounds.height - artSize) * 0.5, width: artSize, height: artSize)
+        let artRect = NSRect(x: pad, y: (bounds.height - artSize) * 0.5, width: artSize, height: artSize)
+        if artView.frame != artRect { artView.frame = artRect }
         let textX = pad + artSize + 11 * s
         let textW = max(20, bounds.width - textX - pad)
         let tH = max(15, ceil(titleLabel.font?.boundingRectForFont.height ?? 16))
         if subtitleLabel.isHidden {
-            titleLabel.frame = NSRect(x: textX, y: (bounds.height - tH) * 0.5, width: textW, height: tH)
+            let tf = NSRect(x: textX, y: (bounds.height - tH) * 0.5, width: textW, height: tH)
+            if titleLabel.frame != tf { titleLabel.frame = tf }
         } else {
             let sH = max(13, ceil(subtitleLabel.font?.boundingRectForFont.height ?? 14))
             let total = tH + 2 * s + sH
             let top = (bounds.height - total) * 0.5
-            titleLabel.frame = NSRect(x: textX, y: top, width: textW, height: tH)
-            subtitleLabel.frame = NSRect(x: textX, y: top + tH + 2 * s, width: textW, height: sH)
+            let tf = NSRect(x: textX, y: top, width: textW, height: tH)
+            let sf = NSRect(x: textX, y: top + tH + 2 * s, width: textW, height: sH)
+            if titleLabel.frame != tf { titleLabel.frame = tf }
+            if subtitleLabel.frame != sf { subtitleLabel.frame = sf }
         }
         CATransaction.commit()
     }
@@ -2136,7 +2155,6 @@ private final class AppKitTopTracksGridView: NSView {
             let f = targetRect(for: i, metrics: m)
             if rows[i].frame != f {
                 rows[i].frame = f
-                rows[i].layoutSubtreeIfNeeded()
             }
         }
         CATransaction.commit()
@@ -2146,29 +2164,31 @@ private final class AppKitTopTracksGridView: NSView {
         let now = CACurrentMediaTime()
         var allSettled = true
         var finished: [Int] = []
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         for (i, a) in reflowAnims where rows.indices.contains(i) {
             let elapsed = now - a.startTime
             let sx = spring.sample(from: a.start.origin.x, to: a.target.origin.x, velocity: a.velX, elapsed: elapsed)
             let sy = spring.sample(from: a.start.origin.y, to: a.target.origin.y, velocity: a.velY, elapsed: elapsed)
             let sw = spring.sample(from: a.start.size.width, to: a.target.size.width, velocity: a.velW, elapsed: elapsed)
             let sh = spring.sample(from: a.start.size.height, to: a.target.size.height, velocity: a.velH, elapsed: elapsed)
-            let f = NSRect(x: sx.value, y: sy.value, width: max(80, sw.value), height: max(20, sh.value))
-            if rows[i].frame != f {
-                rows[i].frame = f
-                rows[i].layoutSubtreeIfNeeded()
+            let f = NSRect(x: sx.value.rounded(), y: sy.value.rounded(), width: max(80, sw.value.rounded()), height: max(20, sh.value.rounded()))
+            let cur = rows[i].frame
+            if cur != f {
+                if cur.size == f.size {
+                    rows[i].setFrameOrigin(f.origin)
+                } else {
+                    rows[i].frame = f
+                }
             }
             let settled = sx.settled && sy.settled && sw.settled && sh.settled
             if settled || elapsed > 0.72 {
-                rows[i].frame = a.target
-                rows[i].layoutSubtreeIfNeeded()
+                if rows[i].frame != a.target {
+                    rows[i].frame = a.target
+                }
                 finished.append(i)
             } else {
                 allSettled = false
             }
         }
-        CATransaction.commit()
         for i in finished { reflowAnims.removeValue(forKey: i) }
         if allSettled || reflowAnims.isEmpty {
             stopReflow()
@@ -2432,17 +2452,21 @@ private final class AppKitStartpageTrackRow: NSView {
         let gap = 10 * s
         let artSide = (36 * s).rounded()
         var x: CGFloat = 8
-        rankLabel.frame = NSRect(x: x, y: (bounds.height - cachedRankH) * 0.5, width: rankW, height: cachedRankH)
+        let rf = NSRect(x: x, y: (bounds.height - cachedRankH) * 0.5, width: rankW, height: cachedRankH)
+        if rankLabel.frame != rf { rankLabel.frame = rf }
         x += rankW + gap
-        artView.frame = NSRect(x: x, y: (bounds.height - artSide) * 0.5, width: artSide, height: artSide)
-        playOverlay.frame = artView.frame
+        let af = NSRect(x: x, y: (bounds.height - artSide) * 0.5, width: artSide, height: artSide)
+        if artView.frame != af { artView.frame = af }
+        if playOverlay.frame != af { playOverlay.frame = af }
         x += artSide + gap
         let textW = max(20, bounds.width - x - 8)
         let totalH = cachedTitleH + 1 + cachedArtistH
         let top = (bounds.height - totalH) * 0.5
-        titleLabel.frame = NSRect(x: x, y: top, width: textW, height: cachedTitleH)
-        artistLabel.frame = NSRect(x: x, y: top + cachedTitleH + 1, width: textW, height: cachedArtistH)
-        artistHitRect = artistLabel.frame
+        let tf = NSRect(x: x, y: top, width: textW, height: cachedTitleH)
+        let arf = NSRect(x: x, y: top + cachedTitleH + 1, width: textW, height: cachedArtistH)
+        if titleLabel.frame != tf { titleLabel.frame = tf }
+        if artistLabel.frame != arf { artistLabel.frame = arf }
+        artistHitRect = arf
     }
 
     override func mouseUp(with event: NSEvent) {

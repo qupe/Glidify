@@ -194,9 +194,16 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         {
             initialMounted.insert(activeNavigationItem)
         }
-        let initialUseNativeStartpage = !isThreeColumn
-            && activeNavigationItem == .startpage
-            && navigationCoordinator.displayedSearchQuery == nil
+        let initialNativeTwoCol: AppKitPanelShellView.NativeTwoColKind? = if !isThreeColumn, navigationCoordinator.displayedSearchQuery == nil {
+            switch activeNavigationItem {
+            case .startpage: .startpage
+            case .favorites: .favorites
+            case .queue: .queue
+            default: nil
+            }
+        } else {
+            nil
+        }
         let shellState = AppKitPanelShellState(
             isSidebarVisible: isSidebarVisible,
             isThreeColumn: isThreeColumn,
@@ -206,7 +213,7 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             uiScale: uiScale,
             isFilteringFavorites: isFilteringFavorites,
         )
-        shellState.hasMountedTwoCol = !isThreeColumn && !initialUseNativeStartpage
+        shellState.hasMountedTwoCol = !isThreeColumn && initialNativeTwoCol == nil
         shellState.hasMountedThreeCol = false
         shellState.favoritesFilter = isFilteringFavorites ? searchText : ""
 
@@ -245,25 +252,22 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
 
         // Disable inner router crossfades when entering from the opposite pane so the previous
         // section (e.g. Playlists) never ghosts inside threeColGroupView while fading in over Favorites.
-        if switchedPane {
-            state.animateThreeColSwitch = false
-            state.animateTwoColSwitch = false
-        } else if old.activeNavigationItem != activeNavigationItem {
-            state.animateThreeColSwitch = isThreeColumn
-            state.animateTwoColSwitch = !isThreeColumn
-        }
+        let nextAnimateThreeCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? isThreeColumn : nil)
+        let nextAnimateTwoCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? !isThreeColumn : nil)
 
-        // Update @Observable shellState in place so NO NSHostingView.rootView is ever replaced.
-        if state.isSidebarVisible != isSidebarVisible { state.isSidebarVisible = isSidebarVisible }
-        if state.isThreeColumn != isThreeColumn { state.isThreeColumn = isThreeColumn }
-        let useNativeStartpage = !isThreeColumn
-            && activeNavigationItem == .startpage
-            && navigationCoordinator.displayedSearchQuery == nil
-        let oldNativeStartpage = shell.isNativeStartpageActive
-        let nativeStartpageChanged = oldNativeStartpage != useNativeStartpage
-        shell.isNativeStartpageActive = useNativeStartpage
-        if !isThreeColumn && !useNativeStartpage && !state.hasMountedTwoCol { state.hasMountedTwoCol = true }
-        if state.isInspectorPresented != isInspectorPresented { state.isInspectorPresented = isInspectorPresented }
+        let nextNativeTwoCol: AppKitPanelShellView.NativeTwoColKind? = if !isThreeColumn, navigationCoordinator.displayedSearchQuery == nil {
+            switch activeNavigationItem {
+            case .startpage: .startpage
+            case .favorites: .favorites
+            case .queue: .queue
+            default: nil
+            }
+        } else {
+            nil
+        }
+        let oldNativeTwoCol = shell.activeNativeTwoCol
+        let nativeTwoColChanged = oldNativeTwoCol != nextNativeTwoCol
+        shell.activeNativeTwoCol = nextNativeTwoCol
         var effectiveMounted = mountedLibrarySections
         if isThreeColumn,
            let activeNavigationItem,
@@ -272,15 +276,8 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             // Insert synchronously so libraryHost never slides out blank on first visit to a section.
             effectiveMounted.insert(activeNavigationItem)
         }
-        if state.mountedLibrarySections != effectiveMounted { state.mountedLibrarySections = effectiveMounted }
-        if state.activeNavigationItem != activeNavigationItem { state.activeNavigationItem = activeNavigationItem }
-        if isThreeColumn, let activeNavigationItem, state.lastLibrarySection != activeNavigationItem {
-            state.lastLibrarySection = activeNavigationItem
-        }
-        if abs(state.uiScale - uiScale) > 0.001 { state.uiScale = uiScale }
-        if state.isFilteringFavorites != isFilteringFavorites { state.isFilteringFavorites = isFilteringFavorites }
         let nextFavFilter = isFilteringFavorites ? searchText : ""
-        if state.favoritesFilter != nextFavFilter { state.favoritesFilter = nextFavFilter }
+        shell.nativeFavoritesPageView?.updateFilter(nextFavFilter)
 
         let selectedAlbumId = navigationCoordinator.selectedAlbumId
         let selectedPlaylistId = navigationCoordinator.selectedPlaylistId
@@ -310,19 +307,48 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             }
         }
 
-        // Only push state mutations to the currently visible hosting pane so hidden warm views
-        // (e.g. StartpageView's GlassEffectContainer) never burn CPU during panel toggles.
-        if !isThreeColumn {
-            if useNativeStartpage {
-                coordinator.nativeStartpageState?.sync(from: state)
-            } else {
-                coordinator.twoColState?.sync(from: state)
+        // Defer all @Observable state writes out of updateNSView / NSDisplayCycle to avoid
+        // AppKit's `_postWindowNeedsUpdateConstraints` SIGTRAP when NSHostingView.layout() runs.
+        coordinator.syncGeneration &+= 1
+        let syncGen = coordinator.syncGeneration
+        let targetSidebarVisible = isSidebarVisible
+        let targetThreeColumn = isThreeColumn
+        let targetInspectorPresented = isInspectorPresented
+        let targetActiveNav = activeNavigationItem
+        let targetUiScale = uiScale
+        let targetIsFilteringFav = isFilteringFavorites
+        let targetMounted = effectiveMounted
+        let targetNeedsTwoColMount = !isThreeColumn && nextNativeTwoCol == nil
+        let targetNeedsThreeColMount = isThreeColumn && nextNativeDetail == nil
+        DispatchQueue.main.async { [weak coordinator, weak state] in
+            guard let coordinator, let state, coordinator.syncGeneration == syncGen else { return }
+            if let nextAnimateThreeCol { state.animateThreeColSwitch = nextAnimateThreeCol }
+            if let nextAnimateTwoCol { state.animateTwoColSwitch = nextAnimateTwoCol }
+            if state.isSidebarVisible != targetSidebarVisible { state.isSidebarVisible = targetSidebarVisible }
+            if state.isThreeColumn != targetThreeColumn { state.isThreeColumn = targetThreeColumn }
+            if targetNeedsTwoColMount && !state.hasMountedTwoCol { state.hasMountedTwoCol = true }
+            if state.isInspectorPresented != targetInspectorPresented { state.isInspectorPresented = targetInspectorPresented }
+            if state.mountedLibrarySections != targetMounted { state.mountedLibrarySections = targetMounted }
+            if state.activeNavigationItem != targetActiveNav { state.activeNavigationItem = targetActiveNav }
+            if targetThreeColumn, let targetActiveNav, state.lastLibrarySection != targetActiveNav {
+                state.lastLibrarySection = targetActiveNav
             }
-        } else if nextNativeDetail != nil {
-            coordinator.nativeDetailState?.sync(from: state)
-        } else {
-            if !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
-            coordinator.threeColState?.sync(from: state)
+            if abs(state.uiScale - targetUiScale) > 0.001 { state.uiScale = targetUiScale }
+            if state.isFilteringFavorites != targetIsFilteringFav { state.isFilteringFavorites = targetIsFilteringFav }
+            if state.favoritesFilter != nextFavFilter { state.favoritesFilter = nextFavFilter }
+
+            if !targetThreeColumn {
+                if nextNativeTwoCol != nil {
+                    coordinator.nativeStartpageState?.sync(from: state)
+                } else {
+                    coordinator.twoColState?.sync(from: state)
+                }
+            } else if targetNeedsThreeColMount {
+                if !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
+                coordinator.threeColState?.sync(from: state)
+            } else {
+                coordinator.nativeDetailState?.sync(from: state)
+            }
         }
 
         shell.uiScale = uiScale
@@ -340,8 +366,8 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             } else {
                 shell.layoutPanels(animated: false)
             }
-        } else if nativeStartpageChanged && !isThreeColumn {
-            shell.transitionTwoColMode(toNativeStartpage: useNativeStartpage)
+        } else if nativeTwoColChanged && !isThreeColumn {
+            shell.transitionTwoColMode(from: oldNativeTwoCol, to: nextNativeTwoCol)
         }
     }
 
@@ -356,6 +382,7 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         var threeColState: AppKitPanelShellState?
         var nativeStartpageState: AppKitPanelShellState?
         var nativeDetailState: AppKitPanelShellState?
+        var syncGeneration: UInt64 = 0
 
         init(parent: AppKitPanelShellRepresentable) {
             self.parent = parent
@@ -411,7 +438,7 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 guard let state, let shell, state.inspectorTier != newTier else { return }
                 state.inspectorTier = newTier
                 if !shell.isThreeColumn {
-                    if shell.isNativeStartpageActive {
+                    if shell.activeNativeTwoCol != nil {
                         startState?.inspectorTier = newTier
                     } else {
                         twoState?.inspectorTier = newTier
@@ -429,7 +456,7 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 }
                 guard let shell else { return }
                 let activePaneState: AppKitPanelShellState? = if !shell.isThreeColumn {
-                    shell.isNativeStartpageActive ? startState : twoState
+                    shell.activeNativeTwoCol != nil ? startState : twoState
                 } else if shell.activeNativeDetail != nil {
                     detailState
                 } else {
@@ -623,10 +650,49 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             nativeStartpage.onHeightInvalidated = { [weak startHeight] in
                 Task { @MainActor in startHeight?.version &+= 1 }
             }
+            let favoritesPrompt = AppKitPagePromptState()
+            let favoritesHeight = AppKitPageHeightState()
+            let nativeFavorites = AppKitFavoritesPageView(
+                session: parent.session,
+                playbackViewModel: parent.playbackViewModel,
+                navigationCoordinator: parent.navigationCoordinator,
+            )
+            nativeFavorites.onHeightInvalidated = { [weak favoritesHeight] in
+                Task { @MainActor in favoritesHeight?.version &+= 1 }
+            }
+            nativeFavorites.onNewPlaylist = { [weak favoritesPrompt] trackId in
+                favoritesPrompt?.trackId = trackId
+            }
+            nativeFavorites.updateFilter(state.favoritesFilter)
+
+            let queuePrompt = AppKitPagePromptState()
+            let queueHeight = AppKitPageHeightState()
+            let nativeQueue = AppKitQueuePageView(
+                session: parent.session,
+                player: parent.player,
+                playbackViewModel: parent.playbackViewModel,
+                navigationCoordinator: parent.navigationCoordinator,
+            )
+            nativeQueue.onHeightInvalidated = { [weak queueHeight] in
+                Task { @MainActor in queueHeight?.version &+= 1 }
+            }
+            nativeQueue.onNewPlaylist = { [weak queuePrompt] trackId in
+                queuePrompt?.trackId = trackId
+            }
+
             shell.nativeStartpageView = nativeStartpage
-            shell.isNativeStartpageActive = !parent.isThreeColumn
-                && parent.activeNavigationItem == .startpage
-                && parent.navigationCoordinator.displayedSearchQuery == nil
+            shell.nativeFavoritesPageView = nativeFavorites
+            shell.nativeQueuePageView = nativeQueue
+            shell.activeNativeTwoCol = if !parent.isThreeColumn, parent.navigationCoordinator.displayedSearchQuery == nil {
+                switch parent.activeNavigationItem {
+                case .startpage: .startpage
+                case .favorites: .favorites
+                case .queue: .queue
+                default: nil
+                }
+            } else {
+                nil
+            }
             shell.nativeStartpageHost.rootView = inject(
                 AppKitFavoritesMatchedScrollHost(
                     page: nativeStartpage,
@@ -637,6 +703,30 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                     searchText: searchBinding,
                     onSubmitSearch: onSubmit,
                     newPlaylistTrackId: Binding(get: { startPrompt.trackId }, set: { startPrompt.trackId = $0 }),
+                ),
+            )
+            shell.nativeFavoritesHost.rootView = inject(
+                AppKitFavoritesMatchedScrollHost(
+                    page: nativeFavorites,
+                    heightState: favoritesHeight,
+                    state: startState,
+                    paneScope: .twoColumn,
+                    accessibilityId: "scroll.trackTable.favorites",
+                    searchText: searchBinding,
+                    onSubmitSearch: onSubmit,
+                    newPlaylistTrackId: Binding(get: { favoritesPrompt.trackId }, set: { favoritesPrompt.trackId = $0 }),
+                ),
+            )
+            shell.nativeQueueHost.rootView = inject(
+                AppKitFavoritesMatchedScrollHost(
+                    page: nativeQueue,
+                    heightState: queueHeight,
+                    state: startState,
+                    paneScope: .twoColumn,
+                    accessibilityId: "scroll.trackTable.queue",
+                    searchText: searchBinding,
+                    onSubmitSearch: onSubmit,
+                    newPlaylistTrackId: Binding(get: { queuePrompt.trackId }, set: { queuePrompt.trackId = $0 }),
                 ),
             )
             shell.libraryHost.rootView = inject(
@@ -652,10 +742,19 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             shell.inspectorHost.rootView = inject(
                 AppKitInspectorPaneView(state: state),
             )
-            shell.nowPlayingBarHost.rootView = inject(
-                NowPlayingBarView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom),
+            let nativeBar = AppKitNowPlayingBarView(
+                session: parent.session,
+                player: parent.player,
+                playbackViewModel: parent.playbackViewModel,
+                navigationCoordinator: parent.navigationCoordinator,
+                windowState: parent.windowState,
             )
+            shell.installNowPlayingBar(nativeBar)
+            // Warm the shared TrackTableRowCellView pool smoothly after startup so first visit
+            // to Albums/Playlists/Artists/Favorites/Queue avoids ~16ms synchronous cell creation.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                TrackTableRowCellPool.schedulePrewarm(targetCount: 48)
+            }
             shell.searchHost.rootView = inject(
                 AppKitFloatingSearchView(
                     state: state,
@@ -867,9 +966,22 @@ private struct AppKitThreeColPaneView: View {
 
         Group {
             if state.hasMountedThreeCol {
-                LoggedInDetailRouterView(animateTransitions: state.animateThreeColSwitch, rendersBackdrop: false)
-                    .layoutFirewall()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Non-nil album/artist/playlist selections always render in native AppKit hosts;
+                // never mount legacy SwiftUI detail views (TrackTable/Button churn) inside threeColHost.
+                Group {
+                    switch state.activeNavigationItem {
+                    case .albums:
+                        Text("empty.select_album")
+                    case .artists:
+                        Text("empty.select_artist")
+                    case .playlists:
+                        Text("empty.select_playlist")
+                    default:
+                        Color.clear
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Color.clear
             }
@@ -1066,36 +1178,48 @@ final class AppKitPanelShellView: NSView {
     let backdropClipView = NonHitTestingFlippedClipView()
     let backdropHost = NonHitTestingHostingView(rootView: AnyView(EmptyView()))
     private var backdropBaseW: CGFloat = 0
-    let twoColHost = NSHostingView(rootView: AnyView(EmptyView()))
-    let threeColHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let twoColHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
+    let threeColHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var nativeAlbumPageView: AppKitAlbumPageView?
-    let nativeAlbumHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let nativeAlbumHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     enum NativeDetailKind: Equatable {
         case album
         case playlist
         case artist
     }
 
+    enum NativeTwoColKind: Equatable {
+        case startpage
+        case favorites
+        case queue
+    }
+
     var nativePlaylistPageView: AppKitPlaylistPageView?
-    let nativePlaylistHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let nativePlaylistHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var nativeArtistPageView: AppKitArtistPageView?
-    let nativeArtistHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let nativeArtistHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var nativeStartpageView: AppKitStartpageView?
-    let nativeStartpageHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let nativeStartpageHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
+    var nativeFavoritesPageView: AppKitFavoritesPageView?
+    let nativeFavoritesHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
+    var nativeQueuePageView: AppKitQueuePageView?
+    let nativeQueueHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var activeNativeDetail: NativeDetailKind?
-    var isNativeStartpageActive = false
+    var activeNativeTwoCol: NativeTwoColKind?
+    private let liveResizeLockKey = NSObject()
+    private var liveResizeObservers: [NSObjectProtocol] = []
     private var nativeFadeGeneration: UInt64 = 0
     // Unified drawer locking libraryHost + libraryDivider together with zero gap as it slides in/out.
     let libraryDrawerView = FlippedPanelGroupView()
-    let libraryHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let libraryHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     let libraryDivider = AppKitResizeDividerView()
-    let sidebarHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let sidebarHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     let sidebarDivider = AppKitResizeDividerView()
-    let inspectorHost = NSHostingView(rootView: AnyView(EmptyView()))
-    let nowPlayingBarHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let inspectorHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
+    var nowPlayingBarView = NSView()
     let searchHost = TrailingPassThroughHostingView(rootView: AnyView(EmptyView()))
-    let compactNavHost = NSHostingView(rootView: AnyView(EmptyView()))
-    let toggleButtonHost = NSHostingView(rootView: AnyView(EmptyView()))
+    let compactNavHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
+    let toggleButtonHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
 
     var sidebarWidth: CGFloat
     var libraryWidth: CGFloat
@@ -1113,6 +1237,10 @@ final class AppKitPanelShellView: NSView {
     var onUpdateReflowTopBar: ((CGFloat?, CGFloat?) -> Void)?
     private var lastReflowReservedW: CGFloat?
     private var lastReflowSearchW: CGFloat?
+    private var pendingTopBarUpdate: (reserved: CGFloat?, searchW: CGFloat?)?
+    private var topBarUpdateScheduled = false
+    private var pendingReflowFlag: Bool?
+    private var reflowFlagScheduled = false
 
     private var animationGeneration: UInt64 = 0
     private var lastReportedTier: InspectorTier = .regular
@@ -1184,10 +1312,22 @@ final class AppKitPanelShellView: NSView {
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         layer?.masksToBounds = true
 
+        let profileNames: [(ProfiledHostingView, String)] = [
+            (backdropHost, "backdrop"), (twoColHost, "twoCol"), (threeColHost, "threeCol"),
+            (nativeStartpageHost, "start"), (nativeFavoritesHost, "fav"), (nativeQueueHost, "queue"),
+            (nativeAlbumHost, "album"), (nativePlaylistHost, "playlist"), (nativeArtistHost, "artist"),
+            (libraryHost, "library"), (sidebarHost, "sidebar"), (inspectorHost, "inspector"),
+            (searchHost, "search"), (compactNavHost, "compactNav"),
+            (toggleButtonHost, "toggle"),
+        ]
+        for (h, n) in profileNames { h.profileName = n }
+
         let hosts: [NSHostingView<AnyView>] = [
             backdropHost,
             twoColHost,
             nativeStartpageHost,
+            nativeFavoritesHost,
+            nativeQueueHost,
             threeColHost,
             nativeAlbumHost,
             nativePlaylistHost,
@@ -1195,7 +1335,6 @@ final class AppKitPanelShellView: NSView {
             libraryHost,
             sidebarHost,
             inspectorHost,
-            nowPlayingBarHost,
             searchHost,
             compactNavHost,
             toggleButtonHost,
@@ -1213,7 +1352,6 @@ final class AppKitPanelShellView: NSView {
         sidebarHost.safeAreaRegions = []
         libraryHost.safeAreaRegions = []
         inspectorHost.safeAreaRegions = []
-        nowPlayingBarHost.safeAreaRegions = []
         searchHost.safeAreaRegions = []
         compactNavHost.safeAreaRegions = []
         toggleButtonHost.safeAreaRegions = []
@@ -1229,14 +1367,20 @@ final class AppKitPanelShellView: NSView {
         backdropHost.layer?.masksToBounds = false
         twoColHost.layer?.masksToBounds = true
         nativeStartpageHost.layer?.masksToBounds = true
+        nativeFavoritesHost.layer?.masksToBounds = true
+        nativeQueueHost.layer?.masksToBounds = true
         threeColHost.layer?.masksToBounds = true
         nativeAlbumHost.layer?.masksToBounds = true
         nativePlaylistHost.layer?.masksToBounds = true
         nativeArtistHost.layer?.masksToBounds = true
+        // Avoid allocating full-window group-opacity offscreen Metal surfaces during 0.11–0.22s
+        // crossfades (stops RB::SharedSurfaceGroup::wait_for_allocations / wait_for_synchronize).
+        for v: NSView in [twoColHost, nativeStartpageHost, nativeFavoritesHost, nativeQueueHost, threeColHost, nativeAlbumHost, nativePlaylistHost, nativeArtistHost] {
+            v.layer?.allowsGroupOpacity = false
+        }
         libraryHost.layer?.masksToBounds = true
         sidebarHost.layer?.masksToBounds = true
         inspectorHost.layer?.masksToBounds = true
-        nowPlayingBarHost.layer?.masksToBounds = false
         searchHost.layer?.masksToBounds = false
         compactNavHost.layer?.masksToBounds = false
         toggleButtonHost.layer?.masksToBounds = false
@@ -1252,6 +1396,8 @@ final class AppKitPanelShellView: NSView {
         addSubview(backdropClipView)
         addSubview(twoColHost)
         addSubview(nativeStartpageHost)
+        addSubview(nativeFavoritesHost)
+        addSubview(nativeQueueHost)
         addSubview(threeColHost)
         addSubview(nativeAlbumHost)
         addSubview(nativePlaylistHost)
@@ -1261,7 +1407,7 @@ final class AppKitPanelShellView: NSView {
         addSubview(sidebarHost)
         addSubview(sidebarDivider)
         addSubview(inspectorHost)
-        addSubview(nowPlayingBarHost)
+        addSubview(nowPlayingBarView)
         addSubview(searchHost)
         addSubview(toggleButtonHost)
 
@@ -1290,12 +1436,25 @@ final class AppKitPanelShellView: NSView {
         activeNativeView != nil
     }
 
-    private var activeTwoColContentView: NSView {
-        isNativeStartpageActive ? nativeStartpageHost : twoColHost
+    private var allNativeTwoColViews: [NSView] {
+        [nativeStartpageHost, nativeFavoritesHost, nativeQueueHost]
     }
 
-    private var showNativeStartpage: Bool {
-        !isThreeColumn && isNativeStartpageActive
+    private func nativeTwoColView(for kind: NativeTwoColKind?) -> NSView? {
+        switch kind {
+        case .startpage: nativeStartpageHost
+        case .favorites: nativeFavoritesHost
+        case .queue: nativeQueueHost
+        case nil: nil
+        }
+    }
+
+    private var activeNativeTwoColView: NSView? {
+        isThreeColumn ? nil : nativeTwoColView(for: activeNativeTwoCol)
+    }
+
+    private var activeTwoColContentView: NSView {
+        nativeTwoColView(for: activeNativeTwoCol) ?? twoColHost
     }
 
     private func setNativeInsets(barHeight: CGFloat, dockClearance: CGFloat, uiScale: CGFloat) {
@@ -1303,13 +1462,45 @@ final class AppKitPanelShellView: NSView {
         nativePlaylistPageView?.setInsets(barHeight: barHeight, dockClearance: dockClearance, uiScale: uiScale)
         nativeArtistPageView?.setInsets(barHeight: barHeight, dockClearance: dockClearance, uiScale: uiScale)
         nativeStartpageView?.setInsets(barHeight: barHeight, dockClearance: dockClearance, uiScale: uiScale)
+        nativeFavoritesPageView?.setInsets(barHeight: barHeight, dockClearance: dockClearance, uiScale: uiScale)
+        nativeQueuePageView?.setInsets(barHeight: barHeight, dockClearance: dockClearance, uiScale: uiScale)
+    }
+
+    func installNowPlayingBar(_ bar: AppKitNowPlayingBarView) {
+        let oldFrame = nowPlayingBarView.frame
+        nowPlayingBarView.removeFromSuperview()
+        bar.frame = oldFrame
+        addSubview(bar, positioned: .below, relativeTo: searchHost)
+        nowPlayingBarView = bar
+    }
+
+    private func flushPendingRefresh(for view: NSView) {
+        if view === nativeAlbumHost {
+            nativeAlbumPageView?.flushPendingRefreshIfNeeded()
+        } else if view === nativePlaylistHost {
+            nativePlaylistPageView?.flushPendingRefreshIfNeeded()
+        } else if view === nativeArtistHost {
+            nativeArtistPageView?.flushPendingRefreshIfNeeded()
+        } else if view === nativeStartpageHost {
+            nativeStartpageView?.flushPendingRefreshIfNeeded()
+        } else if view === nativeFavoritesHost {
+            nativeFavoritesPageView?.flushPendingRefreshIfNeeded()
+        } else if view === nativeQueueHost {
+            nativeQueuePageView?.flushPendingRefreshIfNeeded()
+        }
     }
 
     private func syncContentVisibility() {
         let activeThree = activeNativeView
-        let showStart = showNativeStartpage
-        if twoColHost.isHidden != (isThreeColumn || showStart) { twoColHost.isHidden = (isThreeColumn || showStart) }
-        if nativeStartpageHost.isHidden != !showStart { nativeStartpageHost.isHidden = !showStart }
+        let activeTwo = activeNativeTwoColView
+        if let activeThree { flushPendingRefresh(for: activeThree) }
+        if let activeTwo { flushPendingRefresh(for: activeTwo) }
+        let hideTwoCol = isThreeColumn || activeTwo != nil
+        if twoColHost.isHidden != hideTwoCol { twoColHost.isHidden = hideTwoCol }
+        for v in allNativeTwoColViews {
+            let hide = v !== activeTwo
+            if v.isHidden != hide { v.isHidden = hide }
+        }
         let hideThreeCol = !isThreeColumn || activeThree != nil
         if threeColHost.isHidden != hideThreeCol { threeColHost.isHidden = hideThreeCol }
         for v in allNativeDetailViews {
@@ -1318,28 +1509,40 @@ final class AppKitPanelShellView: NSView {
         }
     }
 
-    /// Pure GPU crossfade between Favorites-matched native Startpage host and SwiftUI twoColHost.
-    func transitionTwoColMode(toNativeStartpage: Bool) {
+    /// Pure GPU crossfade between native AppKit two-column pages (Startpage, Favorites, Queue) and SwiftUI twoColHost.
+    func transitionTwoColMode(from oldKind: NativeTwoColKind?, to newKind: NativeTwoColKind?) {
+        let outgoing: NSView = nativeTwoColView(for: oldKind) ?? twoColHost
+        let incoming: NSView = nativeTwoColView(for: newKind) ?? twoColHost
+        guard outgoing !== incoming else {
+            layoutPanels(animated: false)
+            return
+        }
         nativeFadeGeneration &+= 1
         let gen = nativeFadeGeneration
         let barH = DetailTopBar.height(scale: uiScale)
         let dock = NowPlayingBarView.barClearance(scale: uiScale)
-        nativeStartpageView?.setInsets(barHeight: barH, dockClearance: dock, uiScale: uiScale)
+        setNativeInsets(barHeight: barH, dockClearance: dock, uiScale: uiScale)
 
-        let refFrame = (toNativeStartpage ? twoColHost.frame : nativeStartpageHost.frame)
+        let refFrame = outgoing.frame
         let fallbackX = isSidebarVisible ? (scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth) : 0
         let fallbackW = max(120, bounds.width - fallbackX - (isInspectorPresented ? resolvedInspectorWidth() + 1 : 0))
         let targetFrame = refFrame.width > 20 ? refFrame : NSRect(x: fallbackX, y: 0, width: fallbackW, height: bounds.height)
-        let outgoing: NSView = toNativeStartpage ? twoColHost : nativeStartpageHost
-        let incoming: NSView = toNativeStartpage ? nativeStartpageHost : twoColHost
         let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
         let now = CACurrentMediaTime()
 
-        outgoing.layer?.removeAnimation(forKey: "panelAlpha")
-        incoming.layer?.removeAnimation(forKey: "panelAlpha")
+        for v in allNativeTwoColViews {
+            v.layer?.removeAnimation(forKey: "panelAlpha")
+            if v !== outgoing && v !== incoming {
+                v.isHidden = true
+                v.alphaValue = 1
+                v.layer?.opacity = 1
+            }
+        }
+        twoColHost.layer?.removeAnimation(forKey: "panelAlpha")
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        flushPendingRefresh(for: incoming)
         applyFrame(incoming, targetFrame)
         outgoing.isHidden = false
         incoming.isHidden = false
@@ -1403,6 +1606,7 @@ final class AppKitPanelShellView: NSView {
         let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        flushPendingRefresh(for: incoming)
         applyFrame(incoming, targetFrame)
         threeColHost.isHidden = true
         twoColHost.isHidden = true
@@ -1443,10 +1647,64 @@ final class AppKitPanelShellView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        for obs in liveResizeObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        liveResizeObservers.removeAll()
+        if let prevWin = window {
+            ScrollCursorLock.shared.setScrolling(false, key: ObjectIdentifier(liveResizeLockKey), window: prevWin)
+        }
         if newWindow == nil {
             stopContentReflow()
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        let nc = NotificationCenter.default
+        let key = ObjectIdentifier(liveResizeLockKey)
+        liveResizeObservers = [
+            nc.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    ScrollCursorLock.shared.setScrolling(true, key: key, window: window)
+                }
+            },
+            nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    ScrollCursorLock.shared.setScrolling(false, key: key, window: window)
+                }
+            },
+        ]
+    }
+
+    private func scheduleTopBarUpdate(reserved: CGFloat?, searchW: CGFloat?) {
+        pendingTopBarUpdate = (reserved, searchW)
+        guard !topBarUpdateScheduled else { return }
+        topBarUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.topBarUpdateScheduled = false
+            guard let next = self.pendingTopBarUpdate else { return }
+            self.pendingTopBarUpdate = nil
+            self.onUpdateReflowTopBar?(next.reserved, next.searchW)
+        }
+    }
+
+    private func scheduleReflowFlag(_ reflowing: Bool) {
+        pendingReflowFlag = reflowing
+        guard !reflowFlagScheduled else { return }
+        reflowFlagScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reflowFlagScheduled = false
+            guard let next = self.pendingReflowFlag else { return }
+            self.pendingReflowFlag = nil
+            if AppRenderLifecycle.shared.isPanelReflowing != next {
+                AppRenderLifecycle.shared.isPanelReflowing = next
+            }
+        }
     }
 
     private func stopContentReflow() {
@@ -1457,10 +1715,10 @@ final class AppKitPanelShellView: NSView {
         if lastReflowReservedW != nil || lastReflowSearchW != nil {
             lastReflowReservedW = nil
             lastReflowSearchW = nil
-            onUpdateReflowTopBar?(nil, nil)
+            scheduleTopBarUpdate(reserved: nil, searchW: nil)
         }
-        if AppRenderLifecycle.shared.isPanelReflowing {
-            AppRenderLifecycle.shared.isPanelReflowing = false
+        if AppRenderLifecycle.shared.isPanelReflowing || pendingReflowFlag == true {
+            scheduleReflowFlag(false)
         }
     }
 
@@ -1475,7 +1733,7 @@ final class AppKitPanelShellView: NSView {
         if reservedChanged || searchChanged {
             lastReflowReservedW = reservedW
             lastReflowSearchW = searchW
-            onUpdateReflowTopBar?(reservedW, searchW)
+            scheduleTopBarUpdate(reserved: reservedW, searchW: searchW)
         }
     }
 
@@ -1504,15 +1762,15 @@ final class AppKitPanelShellView: NSView {
             applyFrame(sidebarDivider, reflowTargetSidebarDivFrame)
             applyFrame(libraryDrawerView, reflowTargetLibraryDrawerFrame)
             applyFrame(inspectorHost, reflowTargetInspectorFrame)
-            applyFrame(nowPlayingBarHost, reflowTargetBarFrame)
+            applyFrame(nowPlayingBarView, reflowTargetBarFrame)
             applyFrame(toggleButtonHost, reflowTargetToggleFrame)
             applyBackdropFrame(reflowTargetBackdropFrame)
             if let native = activeNativeView {
                 applyFrame(native, reflowTargetThreeColFrame)
             } else if isThreeColumn {
                 applyFrame(threeColHost, reflowTargetThreeColFrame)
-            } else if showNativeStartpage {
-                applyFrame(nativeStartpageHost, reflowTargetTwoColFrame)
+            } else if let nativeTwo = activeNativeTwoColView {
+                applyFrame(nativeTwo, reflowTargetTwoColFrame)
             } else {
                 applyFrame(twoColHost, reflowTargetTwoColFrame)
             }
@@ -1541,7 +1799,7 @@ final class AppKitPanelShellView: NSView {
             }
             applyFrame(inspectorHost, NSRect(x: rightX, y: 0, width: reflowInspTotalW, height: H))
             applyBackdropFrame(NSRect(x: groupX, y: 0, width: groupW, height: 315))
-            applyFrame(nowPlayingBarHost, NSRect(x: groupX + (barRegionW - barHostW) * 0.5, y: H - barHostH, width: barHostW, height: barHostH))
+            applyFrame(nowPlayingBarView, NSRect(x: groupX + (barRegionW - barHostW) * 0.5, y: H - barHostH, width: barHostW, height: barHostH))
             pushReflowTopBarWidths(rightX: rightX)
 
             if reflowContentIsThreeColumn {
@@ -1553,8 +1811,8 @@ final class AppKitPanelShellView: NSView {
                 }
             } else {
                 let twoFrame = NSRect(x: groupX, y: 0, width: groupW, height: H)
-                if showNativeStartpage {
-                    applyFrame(nativeStartpageHost, twoFrame)
+                if let nativeTwo = activeNativeTwoColView {
+                    applyFrame(nativeTwo, twoFrame)
                 } else {
                     applyFrame(twoColHost, twoFrame)
                 }
@@ -1612,8 +1870,8 @@ final class AppKitPanelShellView: NSView {
                 applyFrame(native, targetThreeColFrame)
             } else if isThreeColumn {
                 applyFrame(threeColHost, targetThreeColFrame)
-            } else if showNativeStartpage {
-                applyFrame(nativeStartpageHost, targetTwoColFrame)
+            } else if let nativeTwo = activeNativeTwoColView {
+                applyFrame(nativeTwo, targetTwoColFrame)
             } else {
                 applyFrame(twoColHost, targetTwoColFrame)
             }
@@ -1634,7 +1892,7 @@ final class AppKitPanelShellView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Clear any leftover GPU position springs so stepContentReflow owns every panel frame cleanly.
-        for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, inspectorHost, nowPlayingBarHost] {
+        for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, inspectorHost, nowPlayingBarView] {
             v.layer?.removeAnimation(forKey: "panelPos")
             v.layer?.removeAnimation(forKey: "panelAlpha")
             v.alphaValue = 1
@@ -1646,9 +1904,7 @@ final class AppKitPanelShellView: NSView {
         if rightMoved {
             pushReflowTopBarWidths(rightX: curRight)
         }
-        if !AppRenderLifecycle.shared.isPanelReflowing {
-            AppRenderLifecycle.shared.isPanelReflowing = true
-        }
+        scheduleReflowFlag(true)
         if contentDisplayLink == nil {
             let link = displayLink(target: edgeSpringProxy, selector: #selector(EdgeSpringProxy.tick(_:)))
             link.add(to: .main, forMode: .common)
@@ -1722,7 +1978,9 @@ final class AppKitPanelShellView: NSView {
 
     private func applyBackdropFrame(_ target: NSRect) {
         let baseW = max(120, bounds.width)
-        if abs(backdropBaseW - baseW) > 0.5 || abs(backdropHost.bounds.height - 315) > 0.5 {
+        // Grow backdropHost only when window gets wider than ever seen so live resize drags
+        // scale strictly on the GPU with zero SwiftUI layout or Metal mask reallocations.
+        if backdropBaseW < baseW - 0.5 || abs(backdropHost.bounds.height - 315) > 0.5 {
             backdropBaseW = baseW
             backdropHost.layer?.transform = CATransform3DIdentity
             backdropHost.frame = NSRect(x: 0, y: 0, width: baseW, height: 315)
@@ -1851,7 +2109,7 @@ final class AppKitPanelShellView: NSView {
             lastLayoutThreeColumn = isThreeColumn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarHost, searchHost, compactNavHost, toggleButtonHost] {
+            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarView, searchHost, compactNavHost, toggleButtonHost] {
                 if v.layer?.animationKeys()?.isEmpty == false {
                     v.layer?.removeAnimation(forKey: "panelPos")
                     v.layer?.removeAnimation(forKey: "panelAlpha")
@@ -1899,10 +2157,10 @@ final class AppKitPanelShellView: NSView {
                 applyFrame(libraryHost, libraryFrame)
                 applyFrame(libraryDivider, libraryDivFrame)
             } else {
-                if showNativeStartpage {
-                    if nativeStartpageHost.alphaValue != 1 { nativeStartpageHost.alphaValue = 1 }
-                    if nativeStartpageHost.layer?.opacity != 1 { nativeStartpageHost.layer?.opacity = 1 }
-                    applyFrame(nativeStartpageHost, twoColFrame)
+                if let nativeTwo = activeNativeTwoColView {
+                    if nativeTwo.alphaValue != 1 { nativeTwo.alphaValue = 1 }
+                    if nativeTwo.layer?.opacity != 1 { nativeTwo.layer?.opacity = 1 }
+                    applyFrame(nativeTwo, twoColFrame)
                 } else {
                     if twoColHost.alphaValue != 1 { twoColHost.alphaValue = 1 }
                     applyFrame(twoColHost, twoColFrame)
@@ -1910,7 +2168,7 @@ final class AppKitPanelShellView: NSView {
                 if !libraryDrawerView.isHidden { libraryDrawerView.isHidden = true }
             }
 
-            applyFrame(nowPlayingBarHost, barFrame)
+            applyFrame(nowPlayingBarView, barFrame)
             applyFrame(searchHost, searchFrame)
             if compactNavHost.isHidden != isSidebarVisible { compactNavHost.isHidden = isSidebarVisible }
             if !isSidebarVisible {
@@ -1986,7 +2244,7 @@ final class AppKitPanelShellView: NSView {
             animateSpringPosition(libraryDrawerView, toFrame: libraryDrawerFrame, spec: .library)
             animateSpringPosition(inspectorHost, toFrame: inspectorFrame, spec: .inspector)
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .library)
-            animateSpringPosition(nowPlayingBarHost, toFrame: barFrame, spec: barMovedBySidebar ? .sidebar : .inspector)
+            animateSpringPosition(nowPlayingBarView, toFrame: barFrame, spec: barMovedBySidebar ? .sidebar : .inspector)
         } else {
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .sidebar)
         }
@@ -2020,7 +2278,8 @@ final class AppKitPanelShellView: NSView {
         if switchedPane {
             let activeNative = activeNativeView
             let showNative = activeNative != nil
-            let showStart = showNativeStartpage
+            let activeTwo = activeNativeTwoColView
+            let showNativeTwo = activeTwo != nil
             setNativeInsets(barHeight: barH, dockClearance: NowPlayingBarView.barClearance(scale: s), uiScale: s)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -2031,8 +2290,8 @@ final class AppKitPanelShellView: NSView {
                     applyFrame(native, threeColFrame)
                 }
             } else {
-                if showStart {
-                    applyFrame(nativeStartpageHost, twoColFrame)
+                if let nativeTwo = activeTwo {
+                    applyFrame(nativeTwo, twoColFrame)
                 } else {
                     applyFrame(twoColHost, twoColFrame)
                 }
@@ -2043,16 +2302,16 @@ final class AppKitPanelShellView: NSView {
             // Sequential content fade over continuous backdropHost while libraryDrawerView glides
             // smoothly in/out from the left edge (or from underneath sidebarHost) as one solid piece.
             let prevVisibleNative = allNativeDetailViews.first(where: { !$0.isHidden })
-            let prevWasStartpage = !nativeStartpageHost.isHidden
-            let outgoing: NSView = isThreeColumn ? (prevWasStartpage ? nativeStartpageHost : twoColHost) : (prevVisibleNative ?? threeColHost)
-            let incoming: NSView = isThreeColumn ? (activeNative ?? threeColHost) : (showStart ? nativeStartpageHost : twoColHost)
+            let prevVisibleTwo = allNativeTwoColViews.first(where: { !$0.isHidden })
+            let outgoing: NSView = isThreeColumn ? (prevVisibleTwo ?? twoColHost) : (prevVisibleNative ?? threeColHost)
+            let incoming: NSView = isThreeColumn ? (activeNative ?? threeColHost) : (activeTwo ?? twoColHost)
             let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
             let now = CACurrentMediaTime()
 
             outgoing.layer?.removeAnimation(forKey: "panelAlpha")
             incoming.layer?.removeAnimation(forKey: "panelAlpha")
             for v in allNativeDetailViews { v.layer?.removeAnimation(forKey: "panelAlpha") }
-            nativeStartpageHost.layer?.removeAnimation(forKey: "panelAlpha")
+            for v in allNativeTwoColViews { v.layer?.removeAnimation(forKey: "panelAlpha") }
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -2061,15 +2320,21 @@ final class AppKitPanelShellView: NSView {
                 v.alphaValue = 1
                 v.layer?.opacity = 1
             }
+            for v in allNativeTwoColViews where v !== outgoing && v !== incoming {
+                v.isHidden = true
+                v.alphaValue = 1
+                v.layer?.opacity = 1
+            }
             outgoing.isHidden = false
+            flushPendingRefresh(for: incoming)
             incoming.isHidden = false
             if isThreeColumn {
                 threeColHost.isHidden = showNative
-                if prevWasStartpage {
+                if prevVisibleTwo != nil {
                     twoColHost.isHidden = true
                 }
             } else {
-                twoColHost.isHidden = showStart
+                twoColHost.isHidden = showNativeTwo
                 if prevVisibleNative != nil {
                     threeColHost.isHidden = true
                 }
@@ -2115,9 +2380,11 @@ final class AppKitPanelShellView: NSView {
             CATransaction.setDisableActions(true)
             twoColHost.layer?.removeAnimation(forKey: "panelAlpha")
             threeColHost.layer?.removeAnimation(forKey: "panelAlpha")
-            nativeStartpageHost.layer?.removeAnimation(forKey: "panelAlpha")
-            nativeStartpageHost.alphaValue = 1
-            nativeStartpageHost.layer?.opacity = 1
+            for v in allNativeTwoColViews {
+                v.layer?.removeAnimation(forKey: "panelAlpha")
+                v.alphaValue = 1
+                v.layer?.opacity = 1
+            }
             for v in allNativeDetailViews {
                 v.layer?.removeAnimation(forKey: "panelAlpha")
                 v.alphaValue = 1
@@ -2262,7 +2529,47 @@ final class FlippedPanelGroupView: NSView {
     override var fittingSize: NSSize { bounds.size }
 }
 
-final class NonHitTestingHostingView: NSHostingView<AnyView> {
+/// Bench-only per-host layout() timing (enabled by PerfBenchRunner during measured phases).
+@MainActor
+enum HostLayoutProfiler {
+    static var enabled = false
+    private static var totals: [String: (count: Int, ms: Double, maxMs: Double)] = [:]
+
+    static func reset() { totals.removeAll() }
+
+    static func record(_ name: String, _ ms: Double) {
+        var e = totals[name] ?? (0, 0, 0)
+        e.count += 1
+        e.ms += ms
+        e.maxMs = max(e.maxMs, ms)
+        totals[name] = e
+    }
+
+    static func summary() -> String {
+        totals.sorted { $0.value.ms > $1.value.ms }
+            .map { String(format: "%@:n=%d,sum=%.0f,max=%.1f", $0.key, $0.value.count, $0.value.ms, $0.value.maxMs) }
+            .joined(separator: " ")
+    }
+}
+
+class ProfiledHostingView: NSHostingView<AnyView> {
+    var profileName = "host"
+
+    override func layout() {
+        guard HostLayoutProfiler.enabled else {
+            super.layout()
+            return
+        }
+        let t0 = CACurrentMediaTime()
+        super.layout()
+        let ms = (CACurrentMediaTime() - t0) * 1000
+        if ms >= 0.5 {
+            HostLayoutProfiler.record(isHidden ? profileName + "(hidden)" : profileName, ms)
+        }
+    }
+}
+
+final class NonHitTestingHostingView: ProfiledHostingView {
     override func hitTest(_: NSPoint) -> NSView? { nil }
 }
 
@@ -2273,7 +2580,7 @@ final class NonHitTestingFlippedClipView: NSView {
     override func hitTest(_: NSPoint) -> NSView? { nil }
 }
 
-final class TrailingPassThroughHostingView: NSHostingView<AnyView> {
+final class TrailingPassThroughHostingView: ProfiledHostingView {
     var activeTrailingWidth: CGFloat = 240
 
     override func hitTest(_ point: NSPoint) -> NSView? {

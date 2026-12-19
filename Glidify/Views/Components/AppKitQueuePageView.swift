@@ -1,0 +1,638 @@
+//
+//  AppKitQueuePageView.swift
+//  Glidify
+//
+//  Pure-AppKit Queue page hosted inside AppKitFavoritesMatchedScrollHost,
+//  eliminating SwiftUI QueueListView/TrackTable cold-mount spikes during tab switches.
+//
+
+import AppKit
+import Observation
+import QuartzCore
+import SwiftUI
+
+@MainActor
+final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
+    private let session: LoggedInSession
+    private let player: PlayerModel
+    private let playbackViewModel: PlaybackViewModel
+    private let navigationCoordinator: NavigationCoordinator
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private let contextPrefixLabel = NSTextField(labelWithString: "")
+    private let contextButton = NSButton()
+    private let contextLabel = NSTextField(labelWithString: "")
+    private let contextSuffixLabel = NSTextField(labelWithString: "")
+    private let deviceIcon = NSImageView()
+    private let deviceLabel = NSTextField(labelWithString: "")
+    private let columnHeaderView = AppKitTrackColumnHeaderBar()
+    private let tableDivider = NSView()
+    private let tableView = TrackNSTableView()
+    private let emptyIcon = NSImageView()
+    private let emptyTitle = NSTextField(labelWithString: "")
+    private let emptyDetail = NSTextField(wrappingLabelWithString: "")
+    private weak var observedScrollView: NSScrollView?
+    private var lastReportedHeight: CGFloat = 0
+    private var isInLayoutPass = false
+    var onHeightInvalidated: (() -> Void)?
+
+    private var tableCoordinator: AppKitTrackTableRepresentable.Coordinator?
+    private var rows: [TrackTableRow] = []
+    private var plays: [PlaybackViewModel.QueueRow] = []
+    private var currentRowId: String?
+    private var contextRoute: Route?
+    private var rowsRevision = 0
+    private var hasMeta = false
+    private var hasDevice = false
+    private var hasContext = false
+    private var isObserving = false
+    private var needsRefreshWhenVisible = false
+    private var observationGeneration: UInt64 = 0
+    private var scrollCurrentObserver: NSObjectProtocol?
+    private var uiScale: CGFloat = 1.0
+
+    var onNewPlaylist: ((String) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override var fittingSize: NSSize { bounds.size }
+
+    init(
+        session: LoggedInSession,
+        player: PlayerModel,
+        playbackViewModel: PlaybackViewModel,
+        navigationCoordinator: NavigationCoordinator,
+    ) {
+        self.session = session
+        self.player = player
+        self.playbackViewModel = playbackViewModel
+        self.navigationCoordinator = navigationCoordinator
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        configureAppKitTrackTableView(tableView)
+        for l in [titleLabel, metaLabel, contextPrefixLabel, contextLabel, contextSuffixLabel, deviceLabel, emptyTitle, emptyDetail] {
+            l.isEditable = false
+            l.isSelectable = false
+            l.isBezeled = false
+            l.drawsBackground = false
+            addSubview(l)
+        }
+        titleLabel.stringValue = String(localized: "queue.title")
+        titleLabel.textColor = .labelColor
+        metaLabel.textColor = .secondaryLabelColor
+        contextPrefixLabel.textColor = .secondaryLabelColor
+        contextLabel.textColor = .secondaryLabelColor
+        contextSuffixLabel.textColor = .secondaryLabelColor
+        deviceLabel.textColor = .secondaryLabelColor
+
+        contextButton.isBordered = false
+        contextButton.alignment = .left
+        contextButton.refusesFirstResponder = true
+        contextButton.target = self
+        contextButton.action = #selector(handleContextClick)
+        addSubview(contextButton)
+
+        deviceIcon.contentTintColor = .secondaryLabelColor
+        deviceIcon.imageScaling = .scaleProportionallyUpOrDown
+        addSubview(deviceIcon)
+
+        addSubview(columnHeaderView)
+        addSubview(tableDivider)
+        addSubview(tableView)
+
+        emptyIcon.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
+        emptyIcon.contentTintColor = .secondaryLabelColor
+        emptyIcon.imageScaling = .scaleProportionallyUpOrDown
+        addSubview(emptyIcon)
+
+        emptyTitle.stringValue = String(localized: "empty.queue_empty")
+        emptyTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        emptyTitle.textColor = .labelColor
+        emptyTitle.alignment = .center
+
+        emptyDetail.stringValue = String(localized: "empty.queue_empty.description")
+        emptyDetail.font = .systemFont(ofSize: 13)
+        emptyDetail.textColor = .secondaryLabelColor
+        emptyDetail.alignment = .center
+        emptyDetail.maximumNumberOfLines = 3
+
+        let dummyRep = makeRepresentable(rows: [], rowsRevision: 0)
+        let coord = AppKitTrackTableRepresentable.Coordinator(parent: dummyRep)
+        coord.tableView = tableView
+        tableCoordinator = coord
+        tableView.delegate = coord
+        tableView.dataSource = coord
+        tableView.target = coord
+        tableView.action = #selector(AppKitTrackTableRepresentable.Coordinator.handleSingleClick)
+        tableView.doubleAction = #selector(AppKitTrackTableRepresentable.Coordinator.handleDoubleClick)
+        tableView.coordinator = coord
+        updateColors()
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            startObservingIfNeeded()
+            syncEnclosingScrollViewIfNeeded()
+            refresh(forceReload: false)
+        } else {
+            stopObserving()
+        }
+    }
+
+    func syncEnclosingScrollViewIfNeeded() {
+        guard let enc = enclosingScrollView, enc !== observedScrollView else { return }
+        observedScrollView = enc
+        tableCoordinator?.attachScrollObservers(to: enc)
+    }
+
+    func setPageScale(_ uiScale: CGFloat) {
+        guard abs(self.uiScale - uiScale) > 0.001 else { return }
+        self.uiScale = uiScale
+        needsLayout = true
+        refresh(forceReload: false)
+    }
+
+    func setInsets(barHeight _: CGFloat, dockClearance _: CGFloat, uiScale: CGFloat) {
+        setPageScale(uiScale)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+        refresh(forceReload: false)
+    }
+
+    func scrollToCurrentTrack() {
+        guard let currentRowId,
+              let idx = rows.firstIndex(where: { $0.id == currentRowId })
+        else { return }
+        let rowRect = tableView.rect(ofRow: idx)
+        tableView.scrollToVisible(rowRect)
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 20 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        _ = layoutDocumentForWidth(bounds.width)
+        CATransaction.commit()
+    }
+
+    func layoutDocumentForWidth(_ W: CGFloat) -> CGFloat {
+        isInLayoutPass = true
+        defer { isInLayoutPass = false }
+        let s = uiScale
+        let padX = 28 * s
+        let maxW = max(80, W - padX * 2)
+        var y = 16 * s
+
+        titleLabel.font = .systemFont(ofSize: (26 * s).rounded(), weight: .bold)
+        let titleH = ceil(titleLabel.font?.boundingRectForFont.height ?? 30)
+        let tf = NSRect(x: padX, y: y, width: maxW, height: titleH)
+        if titleLabel.frame != tf { titleLabel.frame = tf }
+        y += titleH + 4 * s
+
+        if hasMeta {
+            metaLabel.isHidden = false
+            let mh = ceil(metaLabel.font?.boundingRectForFont.height ?? 16)
+            let mf = NSRect(x: padX, y: y, width: maxW, height: mh)
+            if metaLabel.frame != mf { metaLabel.frame = mf }
+            y += mh + 4 * s
+        } else {
+            metaLabel.isHidden = true
+        }
+
+        if hasDevice {
+            let lineH = ceil(contextPrefixLabel.font?.boundingRectForFont.height ?? 16)
+            var x = padX
+            contextPrefixLabel.isHidden = false
+            let prefW = ceil(contextPrefixLabel.fittingSize.width)
+            let pf = NSRect(x: x, y: y, width: prefW, height: lineH)
+            if contextPrefixLabel.frame != pf { contextPrefixLabel.frame = pf }
+            x += prefW + 4 * s
+
+            if hasContext {
+                if contextRoute != nil {
+                    contextButton.isHidden = false
+                    contextLabel.isHidden = true
+                    let cw = min(maxW * 0.45, ceil(contextButton.fittingSize.width))
+                    let cf = NSRect(x: x, y: y, width: cw, height: lineH)
+                    if contextButton.frame != cf { contextButton.frame = cf }
+                    x += cw + 4 * s
+                } else {
+                    contextButton.isHidden = true
+                    contextLabel.isHidden = false
+                    let cw = min(maxW * 0.45, ceil(contextLabel.fittingSize.width))
+                    let cf = NSRect(x: x, y: y, width: cw, height: lineH)
+                    if contextLabel.frame != cf { contextLabel.frame = cf }
+                    x += cw + 4 * s
+                }
+                contextSuffixLabel.isHidden = false
+                let sufW = ceil(contextSuffixLabel.fittingSize.width)
+                let sf = NSRect(x: x, y: y, width: sufW, height: lineH)
+                if contextSuffixLabel.frame != sf { contextSuffixLabel.frame = sf }
+                x += sufW + 4 * s
+            } else {
+                contextButton.isHidden = true
+                contextLabel.isHidden = true
+                contextSuffixLabel.isHidden = true
+            }
+
+            deviceIcon.isHidden = false
+            let iconSide: CGFloat = 14 * s
+            let dif = NSRect(x: x, y: y + (lineH - iconSide) * 0.5, width: iconSide, height: iconSide)
+            if deviceIcon.frame != dif { deviceIcon.frame = dif }
+            x += iconSide + 4 * s
+
+            deviceLabel.isHidden = false
+            let df = NSRect(x: x, y: y, width: max(20, W - padX - x), height: lineH)
+            if deviceLabel.frame != df { deviceLabel.frame = df }
+            y += lineH + 14 * s
+        } else {
+            contextPrefixLabel.isHidden = true
+            contextButton.isHidden = true
+            contextLabel.isHidden = true
+            contextSuffixLabel.isHidden = true
+            deviceIcon.isHidden = true
+            deviceLabel.isHidden = true
+            y += 10 * s
+        }
+
+        if rows.isEmpty {
+            columnHeaderView.isHidden = true
+            tableDivider.isHidden = true
+            tableView.isHidden = true
+            emptyIcon.isHidden = false
+            emptyTitle.isHidden = false
+            emptyDetail.isHidden = false
+
+            let viewH = max(380, enclosingScrollView?.contentSize.height ?? 500)
+            let centerY = max(y + 90, viewH * 0.45)
+            let eif = NSRect(x: (W - 40) * 0.5, y: centerY - 58, width: 40, height: 40)
+            if emptyIcon.frame != eif { emptyIcon.frame = eif }
+            let etf = NSRect(x: padX, y: centerY - 4, width: maxW, height: 22)
+            if emptyTitle.frame != etf { emptyTitle.frame = etf }
+            emptyDetail.preferredMaxLayoutWidth = min(380, maxW)
+            let df = emptyDetail.sizeThatFits(NSSize(width: emptyDetail.preferredMaxLayoutWidth, height: 80))
+            let edf = NSRect(x: (W - emptyDetail.preferredMaxLayoutWidth) * 0.5, y: centerY + 24, width: emptyDetail.preferredMaxLayoutWidth, height: ceil(df.height))
+            if emptyDetail.frame != edf { emptyDetail.frame = edf }
+            return viewH
+        }
+
+        emptyIcon.isHidden = true
+        emptyTitle.isHidden = true
+        emptyDetail.isHidden = true
+        columnHeaderView.isHidden = false
+        tableDivider.isHidden = false
+        tableView.isHidden = false
+
+        let colHeaderH = (28 * s).rounded()
+        let hairline = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
+        let rowStride = (48 * s).rounded() + 2
+        let tableH = CGFloat(rows.count) * rowStride
+
+        let chFrame = NSRect(x: 0, y: y, width: W, height: colHeaderH)
+        if columnHeaderView.frame != chFrame { columnHeaderView.frame = chFrame }
+        y += colHeaderH
+        let tdFrame = NSRect(x: 0, y: y, width: W, height: hairline)
+        if tableDivider.frame != tdFrame { tableDivider.frame = tdFrame }
+        y += hairline + 8
+        let tableFrame = NSRect(x: 0, y: y, width: W, height: tableH)
+        if tableView.frame != tableFrame { tableView.frame = tableFrame }
+        return y + tableH + 32
+    }
+
+    private func notifyHeightIfNeeded(_ height: CGFloat) {
+        guard !isInLayoutPass, abs(height - lastReportedHeight) > 0.5 else { return }
+        lastReportedHeight = height
+        onHeightInvalidated?()
+    }
+
+    private func updateColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        tableDivider.wantsLayer = true
+        tableDivider.layer?.backgroundColor = (isDark ? NSColor.white : NSColor.black)
+            .withAlphaComponent(isDark ? 0.10 : 0.08)
+            .cgColor
+    }
+
+    private func startObservingIfNeeded() {
+        guard !isObserving else { return }
+        isObserving = true
+        observationGeneration &+= 1
+        let gen = observationGeneration
+
+        scrollCurrentObserver = NotificationCenter.default.addObserver(
+            forName: .scrollToCurrentTrack,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isHidden else { return }
+                self.scrollToCurrentTrack()
+            }
+        }
+        observeNext(generation: gen)
+    }
+
+    private func stopObserving() {
+        isObserving = false
+        observationGeneration &+= 1
+        if let scrollCurrentObserver {
+            NotificationCenter.default.removeObserver(scrollCurrentObserver)
+            self.scrollCurrentObserver = nil
+        }
+    }
+
+    func flushPendingRefreshIfNeeded() {
+        guard needsRefreshWhenVisible else { return }
+        needsRefreshWhenVisible = false
+        refresh(forceReload: false)
+    }
+
+    private func observeNext(generation: UInt64) {
+        guard isObserving, observationGeneration == generation else { return }
+        withObservationTracking {
+            let q = self.player.queueEntries
+            _ = q.previousTracks.count
+            _ = q.currentTrack?.trackId
+            _ = q.currentTrack?.uid
+            _ = q.nextTracks.count
+            _ = q.length
+            _ = self.player.queue?.context
+            _ = self.player.queue?.contextName
+            _ = self.player.activeDevice?.id
+            _ = self.player.activeDevice?.name
+            _ = self.player.activeDevice?.type
+            _ = self.session.store.tracks.count
+            _ = self.session.store.favoriteTrackIds
+            _ = self.playbackViewModel.currentTrackUri
+            _ = self.playbackViewModel.isPlaying
+            _ = AccentColorState.shared.option
+            _ = UIScaleState.shared.scale
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isObserving, self.observationGeneration == generation else { return }
+                if self.isEffectivelyHidden {
+                    self.needsRefreshWhenVisible = true
+                    self.observeNext(generation: generation)
+                    return
+                }
+                self.refresh(forceReload: false)
+                self.observeNext(generation: generation)
+            }
+        }
+    }
+
+    private func buildQueueRows() -> (rows: [TrackTableRow], plays: [PlaybackViewModel.QueueRow], currentRowId: String?) {
+        let queue = player.queueEntries
+        let tracks = session.store.tracks
+        var builtRows: [TrackTableRow] = []
+        var builtPlays: [PlaybackViewModel.QueueRow] = []
+        var curRowId: String?
+        var usedIds: Set<String> = []
+
+        func tag(for provider: TrackProvider) -> String? {
+            switch provider {
+            case .queue: "Q"
+            case .context: "C"
+            case .autoplay: "A"
+            case .unavailable: nil
+            }
+        }
+
+        func append(_ entry: QueueEntry, _ track: Track, _ play: PlaybackViewModel.QueueRow) {
+            var id: String = switch play {
+            case let .previous(index, _): entry.uid ?? "p\(index)"
+            case .current: entry.uid ?? "current"
+            case let .next(index, _, _): entry.uid ?? "n\(index)"
+            }
+            if !usedIds.insert(id).inserted {
+                id += "#\(builtRows.count)"
+                usedIds.insert(id)
+            }
+            if case .current = play { curRowId = id }
+            let isPast: Bool = if case .previous = play { true } else { false }
+            builtRows.append(TrackTableRow(
+                id: id,
+                number: builtRows.count + 1,
+                track: track,
+                isDimmed: isPast || entry.provider == .unavailable,
+                tag: tag(for: entry.provider),
+            ))
+            builtPlays.append(play)
+        }
+
+        for (index, entry) in queue.previousTracks.enumerated() {
+            if let track = tracks[entry.trackId] {
+                append(entry, track, .previous(index: index, trackUri: track.uri))
+            }
+        }
+        if let entry = queue.currentTrack, let track = tracks[entry.trackId] {
+            append(entry, track, .current)
+        }
+        for next in queue.nextRows(in: tracks) {
+            append(next.entry, next.track, next.row)
+        }
+        return (builtRows, builtPlays, curRowId)
+    }
+
+    private func refresh(forceReload: Bool) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let colorScheme: ColorScheme = isDark ? .dark : .light
+        let accentOption = AccentColorState.shared.option
+        let accentNS = NSColor(accentOption.resolvedColor(for: colorScheme))
+        let scale = UIScaleState.shared.scale
+        let metaFont = NSFont.systemFont(ofSize: 13 * scale)
+
+        let queue = player.queueEntries
+        hasMeta = queue.length > 0
+        if hasMeta {
+            metaLabel.font = metaFont
+            metaLabel.stringValue = metadataLine(
+                localizedNumberString("metadata.tracks", queue.length),
+                String(localized: "queue.upcoming \(queue.nextTracks.count)"),
+            )
+        }
+
+        if let device = player.activeDevice {
+            hasDevice = true
+            contextPrefixLabel.font = metaFont
+            contextLabel.font = metaFont
+            contextSuffixLabel.font = metaFont
+            deviceLabel.font = metaFont
+            deviceLabel.stringValue = device.name
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 12 * scale, weight: .regular)
+            deviceIcon.image = NSImage(systemSymbolName: session.deviceService.deviceIcon(for: device.type), accessibilityDescription: nil)?
+                .withSymbolConfiguration(symCfg)
+
+            var resolvedRoute: Route?
+            var resolvedName: String?
+            if let q = player.queue, let uri = q.context {
+                let route = Route(contextUri: uri)
+                let ownName: String? = if let selection = route?.selection {
+                    session.store.name(of: selection)
+                } else {
+                    route?.section?.title
+                }
+                if let name = ownName ?? q.contextName {
+                    resolvedRoute = route
+                    resolvedName = name
+                }
+            }
+            contextRoute = resolvedRoute
+            if let name = resolvedName {
+                hasContext = true
+                contextPrefixLabel.stringValue = String(localized: "queue.playing_from")
+                let formatted = String(localized: "queue.context_name \(name)")
+                if resolvedRoute != nil {
+                    contextButton.attributedTitle = NSAttributedString(
+                        string: formatted,
+                        attributes: [.font: metaFont, .foregroundColor: accentNS],
+                    )
+                } else {
+                    contextLabel.stringValue = formatted
+                }
+                contextSuffixLabel.stringValue = String(localized: "queue.on_device")
+            } else {
+                hasContext = false
+                contextPrefixLabel.stringValue = String(localized: "queue.playing_on")
+            }
+        } else {
+            hasDevice = false
+            hasContext = false
+            contextRoute = nil
+        }
+
+        columnHeaderView.configure(
+            columns: [.number],
+            sortable: false,
+            sortColumn: .number,
+            sortAscending: true,
+            scale: scale,
+            isDark: isDark,
+        )
+
+        let built = buildQueueRows()
+        var hasher = Hasher()
+        hasher.combine(built.rows.count)
+        hasher.combine(built.currentRowId)
+        for r in built.rows.prefix(32) {
+            hasher.combine(r.id)
+            hasher.combine(r.number)
+            hasher.combine(r.isDimmed)
+            hasher.combine(r.tag)
+        }
+        if let last = built.rows.last {
+            hasher.combine(last.id)
+            hasher.combine(last.number)
+        }
+        let nextRev = hasher.finalize()
+        let rowsChanged = forceReload || nextRev != rowsRevision
+
+        let oldCoordParent = tableCoordinator?.parent
+        rows = built.rows
+        plays = built.plays
+        currentRowId = built.currentRowId
+        rowsRevision = nextRev
+
+        if let coord = tableCoordinator {
+            let rep = makeRepresentable(
+                rows: rows,
+                rowsRevision: nextRev,
+                accentOption: accentOption,
+                colorScheme: colorScheme,
+            )
+            let contextChanged = coord.lastContextKey != "queue#"
+            coord.lastContextKey = "queue#"
+            coord.parent = rep
+
+            if rowsChanged {
+                if contextChanged {
+                    coord.selectedRowId = nil
+                    coord.clearHover()
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                }
+                tableView.reloadData()
+                if contextChanged {
+                    CATransaction.commit()
+                }
+            } else if let old = oldCoordParent {
+                if old.accentOption != accentOption
+                    || old.colorScheme != colorScheme
+                    || old.favoriteTrackIds != rep.favoriteTrackIds
+                {
+                    coord.reconfigureVisibleRows(reloadArtwork: false)
+                } else if old.playingUri != rep.playingUri || old.isPlaybackActive != rep.isPlaybackActive || old.currentRowId != rep.currentRowId {
+                    coord.updatePlayingVisibleRows(oldCurrentRowId: old.currentRowId, oldPlayingUri: old.playingUri)
+                }
+            }
+        }
+
+        if bounds.width > 20 {
+            let h = layoutDocumentForWidth(bounds.width)
+            notifyHeightIfNeeded(h)
+        }
+    }
+
+    private func makeRepresentable(
+        rows: [TrackTableRow],
+        rowsRevision: Int,
+        accentOption: AccentColorOption = AccentColorState.shared.option,
+        colorScheme: ColorScheme = .dark,
+    ) -> AppKitTrackTableRepresentable {
+        AppKitTrackTableRepresentable(
+            rows: rows,
+            rowsRevision: rowsRevision,
+            columns: [.number],
+            currentSection: .queue,
+            selectionId: nil,
+            sortable: false,
+            sortColumn: .number,
+            sortAscending: true,
+            isInListOrder: true,
+            currentRowId: currentRowId,
+            playingUri: playbackViewModel.currentTrackUri,
+            isPlaybackActive: playbackViewModel.isPlaying,
+            favoriteTrackIds: session.store.favoriteTrackIds,
+            uiScale: uiScale,
+            accentOption: accentOption,
+            colorScheme: colorScheme,
+            selectedArtistId: navigationCoordinator.selectedArtistId,
+            selectedAlbumId: navigationCoordinator.selectedAlbumId,
+            scrollTriggerId: nil,
+            canReorder: false,
+            store: session.store,
+            trackService: session.trackService,
+            playlistService: session.playlistService,
+            playbackViewModel: playbackViewModel,
+            navigationCoordinator: navigationCoordinator,
+            onPlayRow: { [weak self] row in
+                guard let self, self.plays.indices.contains(row.number - 1) else { return }
+                self.playbackViewModel.play(queueRow: self.plays[row.number - 1])
+            },
+            onReorder: nil,
+            onNewPlaylist: { [weak self] trackId in
+                self?.onNewPlaylist?(trackId)
+            },
+        )
+    }
+
+    @objc private func handleContextClick() {
+        if let contextRoute {
+            navigationCoordinator.navigate(to: contextRoute)
+        }
+    }
+}

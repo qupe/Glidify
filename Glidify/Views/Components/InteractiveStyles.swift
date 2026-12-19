@@ -125,7 +125,12 @@ enum CursorSetCoalescer {
             && abs(loc.y - lastMouseLocation.y) <= 0.5
         let sameWindow = (winNum == lastWindowNumber)
 
-        if sameCursor, sameSpot, sameWindow, (now - lastSetUptime) < 0.75 {
+        // Pointer hasn't moved and the cursor image is identical: AppKit's re-enable of cursor
+        // rects (`_setCursorForCurrentMouseLocation`) would only re-rasterize the same image
+        // (~15ms `_AXFMouseCursorGenerator` Gaussian blur on macOS 27). Cache is invalidated on
+        // app/window activation changes, so a stale system cursor can't stick.
+        if sameCursor, sameSpot, sameWindow {
+            lastSetUptime = now
             return true
         }
 

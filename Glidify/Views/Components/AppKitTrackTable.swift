@@ -453,11 +453,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row rowIndex: Int) -> NSView? {
             guard let row = dataRow(at: rowIndex) else { return nil }
             let cell = (tableView.makeView(withIdentifier: Self.rowCellId, owner: self) as? TrackTableRowCellView)
-                ?? {
-                    let created = TrackTableRowCellView()
-                    created.identifier = Self.rowCellId
-                    return created
-                }()
+                ?? TrackTableRowCellPool.dequeue()
             configure(cell: cell, with: row, tableRow: rowIndex)
             return cell
         }
@@ -814,7 +810,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 
 // MARK: - NSMenu Helpers
 
-private final class ClosureMenuItem: NSMenuItem {
+final class ClosureMenuItem: NSMenuItem {
     private let handler: () -> Void
 
     init(title: String, action: @escaping () -> Void) {
@@ -833,7 +829,7 @@ private final class ClosureMenuItem: NSMenuItem {
 }
 
 @MainActor
-private final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
+final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
     nonisolated(unsafe) static var assocKey: UInt8 = 0
 
     let trackId: String
@@ -841,6 +837,7 @@ private final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
     let playlistService: PlaylistService
     let playbackViewModel: PlaybackViewModel
     let onNewPlaylist: () -> Void
+    let onPlaylistAdded: (() -> Void)?
 
     init(
         trackId: String,
@@ -848,12 +845,14 @@ private final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
         playlistService: PlaylistService,
         playbackViewModel: PlaybackViewModel,
         onNewPlaylist: @escaping () -> Void,
+        onPlaylistAdded: (() -> Void)? = nil,
     ) {
         self.trackId = trackId
         self.store = store
         self.playlistService = playlistService
         self.playbackViewModel = playbackViewModel
         self.onNewPlaylist = onNewPlaylist
+        self.onPlaylistAdded = onPlaylistAdded
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -884,9 +883,11 @@ private final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
                     let vm = self.playbackViewModel
                     let tid = self.trackId
                     let pid = playlist.id
+                    let onAdded = self.onPlaylistAdded
                     Task {
                         do {
                             try await service.addTracksToPlaylist(playlistId: pid, trackIds: [tid])
+                            onAdded?()
                         } catch {
                             vm.errorMessage = String(localized: "error.add_to_playlist \(error.localizedDescription)")
                         }
@@ -969,6 +970,53 @@ enum TrackRowHitZone: Equatable {
     case moreButton
 }
 
+/// Idle-prewarmed pool of `TrackTableRowCellView` instances shared across Album, Playlist,
+/// Artist, Favorites, and Queue tables so first visit to any page avoids ~16ms synchronous cell creation.
+@MainActor
+enum TrackTableRowCellPool {
+    private static var pool: [TrackTableRowCellView] = []
+    private static var isPrewarming = false
+    private static let maxPoolSize = 48
+
+    static func dequeue() -> TrackTableRowCellView {
+        if let cell = pool.popLast() {
+            return cell
+        }
+        let created = TrackTableRowCellView()
+        created.identifier = AppKitTrackTableRepresentable.Coordinator.rowCellId
+        return created
+    }
+
+    static func schedulePrewarm(targetCount: Int = 24) {
+        let clampedTarget = min(targetCount, maxPoolSize)
+        guard !isPrewarming, pool.count < clampedTarget else { return }
+        isPrewarming = true
+        prewarmStep(targetCount: clampedTarget)
+    }
+
+    private static func prewarmStep(targetCount: Int) {
+        guard pool.count < targetCount else {
+            isPrewarming = false
+            return
+        }
+        if AppRenderLifecycle.shared.isPanelReflowing {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                prewarmStep(targetCount: targetCount)
+            }
+            return
+        }
+        let batch = min(3, targetCount - pool.count)
+        for _ in 0 ..< batch {
+            let cell = TrackTableRowCellView()
+            cell.identifier = AppKitTrackTableRepresentable.Coordinator.rowCellId
+            pool.append(cell)
+        }
+        DispatchQueue.main.async {
+            prewarmStep(targetCount: targetCount)
+        }
+    }
+}
+
 final class TrackTableRowCellView: NSTableCellView {
     private static let addedDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -984,6 +1032,9 @@ final class TrackTableRowCellView: NSTableCellView {
 
     private static let heartFilledImage = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: nil)
     private static let heartOutlineImage = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)
+    private static let waveformSymbolImage = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
+    private static let playFillSymbolImage = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Play")
+    private static let ellipsisSymbolImage = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: String(localized: "action.more"))
     private static var symbolConfigCache: [String: NSImage.SymbolConfiguration] = [:]
 
     private static func cachedSymbolConfig(pointSize: CGFloat, weight: NSFont.Weight) -> NSImage.SymbolConfiguration {
@@ -1066,14 +1117,14 @@ final class TrackTableRowCellView: NSTableCellView {
         pillView.addSubview(numberLabel)
 
         waveformView.imageScaling = .scaleProportionallyDown
-        waveformView.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
+        waveformView.image = Self.waveformSymbolImage
         waveformView.wantsLayer = true
         pillView.addSubview(waveformView)
 
         playButton.wantsLayer = true
         playButton.isBordered = false
         playButton.setButtonType(.momentaryChange)
-        playButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Play")
+        playButton.image = Self.playFillSymbolImage
         playButton.target = self
         playButton.action = #selector(playTapped)
         playButton.focusRingType = .none
@@ -1123,7 +1174,7 @@ final class TrackTableRowCellView: NSTableCellView {
         moreButton.wantsLayer = true
         moreButton.isBordered = false
         moreButton.setButtonType(.momentaryChange)
-        moreButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: String(localized: "action.more"))
+        moreButton.image = Self.ellipsisSymbolImage
         moreButton.toolTip = String(localized: "action.more")
         moreButton.target = self
         moreButton.action = #selector(moreTapped)

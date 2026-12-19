@@ -357,6 +357,15 @@ final class PerfBenchRunner: NSObject {
         await measurePhase("panel_2col_3col_churn") {
             let tabs: [NavigationItem] = [.startpage, .albums, .favorites, .artists, .startpage, .playlists, .queue, .albums]
             for tab in tabs {
+                self.logProgress("  TAB -> \(tab.id)")
+                coordinator.selectNavigationItem(tab)
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+        }
+        await measurePhase("panel_2col_3col_warm") {
+            let tabs: [NavigationItem] = [.startpage, .albums, .favorites, .artists, .startpage, .playlists, .queue, .albums]
+            for tab in tabs {
+                self.logProgress("  TAB -> \(tab.id)")
                 coordinator.selectNavigationItem(tab)
                 try? await Task.sleep(for: .milliseconds(600))
             }
@@ -1221,6 +1230,8 @@ final class PerfBenchRunner: NSObject {
         rlDiagCount = 0
         isCollecting = true
         logProgress("PHASE \(name)")
+        HostLayoutProfiler.reset()
+        HostLayoutProfiler.enabled = true
 
         cpuSamplerTask?.cancel()
         cpuSamplerTask = Task { @MainActor [weak self] in
@@ -1273,6 +1284,8 @@ final class PerfBenchRunner: NSObject {
             sampleCount: samples.count,
         )
         results.append(res)
+        HostLayoutProfiler.enabled = false
+        logProgress("  HOSTS \(HostLayoutProfiler.summary())")
         logProgress(String(
             format: "RESULT %@ fps=%.1f low=%.1f p95=%.1f maxVSY=%.1f p95RL=%.1f maxRL=%.1f rl16=%d rl33=%d hitches=%d freezes=%d cpu=%.0f%% main=%.0f%% ram=%.0fM",
             name, fps, onePctLow, p95Ms, phaseMaxVsync, p95RL, phaseMaxRL, rlOver16, rlOver33, phaseHitches, phaseFreezes, avgCPU, avgMain, peakRAM,
@@ -1333,7 +1346,7 @@ final class PerfBenchRunner: NSObject {
             guard busyMs > 0.2 && busyMs <= 5000.0 else { return }
             phaseRunLoopMs.append(busyMs)
             phaseMaxRL = max(phaseMaxRL, busyMs)
-            if busyMs >= 20.0 && rlDiagCount < 6 {
+            if busyMs >= 20.0 && rlDiagCount < 16 {
                 rlDiagCount += 1
                 logProgress(String(format: "  RL_DIAG wall=%.1fms cpu=%.1fms wait=%.1fms", busyMs, cpuDeltaMs, max(0, busyMs - cpuDeltaMs)))
             }

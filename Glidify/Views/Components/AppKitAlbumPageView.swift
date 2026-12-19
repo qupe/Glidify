@@ -41,6 +41,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
     private var favoriteTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
     private var isObserving = false
+    private var needsRefreshWhenVisible = false
     private var observationGeneration: UInt64 = 0
     private var scrollCurrentObserver: NSObjectProtocol?
     private var lastDocumentWidth: CGFloat = 0
@@ -219,7 +220,8 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         let statusH: CGFloat = showStatus ? 120 : 0
         let totalH = headerH + (showTable ? (colHeaderH + hairline + 8 + tableH + 8) : statusH) + 24
 
-        headerView.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        let headerFrame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        if headerView.frame != headerFrame { headerView.frame = headerFrame }
         var y = headerH
 
         if showTable {
@@ -229,9 +231,11 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             statusLabel.isHidden = true
             retryButton.isHidden = true
 
-            columnHeaderView.frame = NSRect(x: 0, y: y, width: W, height: colHeaderH)
+            let chFrame = NSRect(x: 0, y: y, width: W, height: colHeaderH)
+            if columnHeaderView.frame != chFrame { columnHeaderView.frame = chFrame }
             y += colHeaderH
-            tableDivider.frame = NSRect(x: 0, y: y, width: W, height: hairline)
+            let tdFrame = NSRect(x: 0, y: y, width: W, height: hairline)
+            if tableDivider.frame != tdFrame { tableDivider.frame = tdFrame }
             y += hairline + 8
             let tableFrame = NSRect(x: 0, y: y, width: W, height: tableH)
             if tableView.frame != tableFrame {
@@ -304,6 +308,17 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         }
     }
 
+    func flushPendingRefreshIfNeeded() {
+        guard needsRefreshWhenVisible else { return }
+        needsRefreshWhenVisible = false
+        let nextAlbumId = navigationCoordinator.selectedAlbumId
+        if nextAlbumId != albumId {
+            updateAlbum(id: nextAlbumId)
+        } else {
+            refresh(forceReload: false)
+        }
+    }
+
     private func observeNext(generation: UInt64) {
         guard isObserving, observationGeneration == generation else { return }
         withObservationTracking {
@@ -322,6 +337,11 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
+                if self.isEffectivelyHidden {
+                    self.needsRefreshWhenVisible = true
+                    self.observeNext(generation: generation)
+                    return
+                }
                 let nextAlbumId = self.navigationCoordinator.selectedAlbumId
                 if nextAlbumId != self.albumId {
                     self.updateAlbum(id: nextAlbumId)
