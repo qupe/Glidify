@@ -65,6 +65,7 @@ final class FullScreenTopControlsNSView: NSView {
 
     private let height: CGFloat = 42
     private let groupGap: CGFloat = 10
+    private let itemGap: CGFloat = 3
     private let itemWidth: CGFloat = 42
     private let itemHeight: CGFloat = 34
     private let capsulePad: CGFloat = 4
@@ -106,8 +107,8 @@ final class FullScreenTopControlsNSView: NSView {
     // Constant total width prevents SwiftUI overlay jumps while the contextual toggle slides out.
     var intrinsicBarSize: CGSize {
         let toggleW = capsulePad * 2 + itemWidth
-        let modeW = capsulePad * 2 + itemWidth * 4
-        let winW = capsulePad * 2 + itemWidth * 2
+        let modeW = capsulePad * 2 + itemWidth * 4 + itemGap * 3
+        let winW = capsulePad * 2 + itemWidth * 2 + itemGap
         return CGSize(width: toggleW + groupGap + modeW + groupGap + winW, height: height)
     }
 
@@ -168,12 +169,16 @@ final class FullScreenTopControlsNSView: NSView {
 
         exitBtn.toolTip = String(localized: "full_screen_player.exit")
         exitBtn.setAccessibilityLabel(String(localized: "full_screen_player.exit"))
-        exitBtn.onClick = { [weak self] in self?.onExit?() }
+        exitBtn.onClick = { [weak self] in
+            self?.clearAllHovers(animated: false)
+            self?.onExit?()
+        }
 
         for btn in [nativeFSBtn, exitBtn] {
             windowCapsule.contentView.addSubview(btn)
         }
         addSubview(windowCapsule)
+        wireHoverCoordination()
     }
 
     func applyState(
@@ -272,21 +277,22 @@ final class FullScreenTopControlsNSView: NSView {
 
     override func layout() {
         super.layout()
-        let modeW = capsulePad * 2 + itemWidth * 4
-        let winW = capsulePad * 2 + itemWidth * 2
+        let modeW = capsulePad * 2 + itemWidth * 4 + itemGap * 3
+        let winW = capsulePad * 2 + itemWidth * 2 + itemGap
         let toggleW = capsulePad * 2 + itemWidth
+        let step = itemWidth + itemGap
 
         var x = bounds.width - winW
         windowCapsule.frame = NSRect(x: x, y: 0, width: winW, height: height)
         nativeFSBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
-        exitBtn.frame = NSRect(x: capsulePad + itemWidth, y: capsulePad, width: itemWidth, height: itemHeight)
+        exitBtn.frame = NSRect(x: capsulePad + step, y: capsulePad, width: itemWidth, height: itemHeight)
 
         x -= groupGap + modeW
         modesCapsule.frame = NSRect(x: x, y: 0, width: modeW, height: height)
         artworkBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
-        lyricsBtn.frame = NSRect(x: capsulePad + itemWidth, y: capsulePad, width: itemWidth, height: itemHeight)
-        eqBtn.frame = NSRect(x: capsulePad + itemWidth * 2, y: capsulePad, width: itemWidth, height: itemHeight)
-        sleepBtn.frame = NSRect(x: capsulePad + itemWidth * 3, y: capsulePad, width: itemWidth, height: itemHeight)
+        lyricsBtn.frame = NSRect(x: capsulePad + step, y: capsulePad, width: itemWidth, height: itemHeight)
+        eqBtn.frame = NSRect(x: capsulePad + step * 2, y: capsulePad, width: itemWidth, height: itemHeight)
+        sleepBtn.frame = NSRect(x: capsulePad + step * 3, y: capsulePad, width: itemWidth, height: itemHeight)
 
         let shownToggleX = x - groupGap - toggleW
         togglesCapsule.frame = NSRect(x: shownToggleX, y: 0, width: toggleW, height: height)
@@ -304,10 +310,88 @@ final class FullScreenTopControlsNSView: NSView {
         positionModePill(animated: false)
     }
 
+    private var allButtons: [CapsuleSymbolButton] {
+        [dualLyricsBtn, artworkBtn, lyricsBtn, eqBtn, sleepBtn, nativeFSBtn, exitBtn]
+    }
+    private weak var hoveredButton: CapsuleSymbolButton?
+    private var barTrackingArea: NSTrackingArea?
+    private var windowResignObserver: NSObjectProtocol?
+
+    private func wireHoverCoordination() {
+        for btn in allButtons {
+            btn.onHoverChanged = { [weak self, weak btn] hovering in
+                guard let self, let btn else { return }
+                if hovering {
+                    if let prev = self.hoveredButton, prev !== btn {
+                        prev.clearHover(animated: true)
+                    }
+                    self.hoveredButton = btn
+                } else if self.hoveredButton === btn {
+                    self.hoveredButton = nil
+                }
+            }
+        }
+    }
+
+    private func clearAllHovers(animated: Bool = true) {
+        hoveredButton = nil
+        for btn in allButtons {
+            btn.clearHover(animated: animated)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let barTrackingArea { removeTrackingArea(barTrackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        barTrackingArea = area
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        clearAllHovers(animated: true)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let current = hoveredButton else { return }
+        let ptInBtn = current.convert(pt, from: self)
+        if !current.bounds.contains(ptInBtn) {
+            current.clearHover(animated: true)
+            hoveredButton = nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let windowResignObserver {
+            NotificationCenter.default.removeObserver(windowResignObserver)
+            self.windowResignObserver = nil
+        }
+        if let win = window {
+            windowResignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: win,
+                queue: .main,
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.clearAllHovers(animated: false)
+                }
+            }
+        } else {
+            clearAllHovers(animated: false)
+        }
+    }
+
     private func updateTogglesCapsuleVisibility(animated: Bool) {
         let toggleW = capsulePad * 2 + itemWidth
-        let modeW = capsulePad * 2 + itemWidth * 4
-        let winW = capsulePad * 2 + itemWidth * 2
+        let modeW = capsulePad * 2 + itemWidth * 4 + itemGap * 3
+        let winW = capsulePad * 2 + itemWidth * 2 + itemGap
         let modesX = bounds.width - winW - groupGap - modeW
         let shownX = modesX - groupGap - toggleW
         togglesCapsule.frame = NSRect(x: shownX, y: 0, width: toggleW, height: height)
@@ -373,7 +457,7 @@ final class FullScreenTopControlsNSView: NSView {
         case .sleepTimer: 3
         }
         let target = CGRect(
-            x: capsulePad + index * itemWidth,
+            x: capsulePad + index * (itemWidth + itemGap),
             y: capsulePad,
             width: itemWidth,
             height: itemHeight,
@@ -463,6 +547,7 @@ private final class CapsuleSymbolButton: NSView {
     private var isPressed = false
     private var isEnabled = true
     var onClick: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -542,10 +627,35 @@ private final class CapsuleSymbolButton: NSView {
         CATransaction.commit()
     }
 
+    func clearHover(animated: Bool) {
+        guard isHovered || isPressed || hoverLayer.opacity > 0.001 else { return }
+        isHovered = false
+        isPressed = false
+        setHoverOpacity(0, animated: animated, duration: 0.14)
+        applyIconScale()
+    }
+
+    private func setHoverOpacity(_ target: Float, animated: Bool, duration: CFTimeInterval) {
+        let from = hoverLayer.presentation()?.opacity ?? hoverLayer.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.removeAnimation(forKey: "hoverOpacity")
+        hoverLayer.opacity = target
+        CATransaction.commit()
+        if animated && abs(from - target) > 0.001 {
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = from
+            anim.toValue = target
+            anim.duration = duration
+            anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            hoverLayer.add(anim, forKey: "hoverOpacity")
+        }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
     }
@@ -553,20 +663,27 @@ private final class CapsuleSymbolButton: NSView {
     override func mouseEntered(with _: NSEvent) {
         guard isEnabled else { return }
         isHovered = true
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.14)
-        hoverLayer.opacity = 1
-        CATransaction.commit()
+        onHoverChanged?(true)
+        setHoverOpacity(1, animated: true, duration: 0.14)
         applyIconScale()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isEnabled else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        if inside != isHovered {
+            isHovered = inside
+            onHoverChanged?(inside)
+            setHoverOpacity(inside ? 1 : 0, animated: true, duration: inside ? 0.14 : 0.16)
+            applyIconScale()
+        }
     }
 
     override func mouseExited(with _: NSEvent) {
         isHovered = false
         isPressed = false
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.16)
-        hoverLayer.opacity = 0
-        CATransaction.commit()
+        onHoverChanged?(false)
+        setHoverOpacity(0, animated: true, duration: 0.16)
         applyIconScale()
     }
 

@@ -85,14 +85,20 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     private let quickPicksGrid = AppKitQuickPickGridView()
     private let recentShelf = AppKitCardShelfView()
 
-    private let rangeControl = AppKitNativeSegmentedControl(labels: TopContentRange.allCases.map { r in
-        switch r {
-        case .short: String(localized: "home.range.short")
-        case .mid: String(localized: "home.range.mid")
-        case .long: String(localized: "home.range.long")
-        }
-    })
-    private let topModeControl = AppKitNativeSegmentedControl(labels: TopMode.allCases.map(\.title))
+    private let rangeControl = AppKitNativeSegmentedControl(
+        labels: TopContentRange.allCases.map { r in
+            switch r {
+            case .short: String(localized: "home.range.short")
+            case .mid: String(localized: "home.range.mid")
+            case .long: String(localized: "home.range.long")
+            }
+        },
+        style: .glassPill,
+    )
+    private let topModeControl = AppKitNativeSegmentedControl(
+        labels: TopMode.allCases.map(\.title),
+        style: .glassPill,
+    )
     private let combinedControlsContainer = AppKitFixedSizeContainer()
     private lazy var topTracksHeader = AppKitSectionHeaderView(title: String(localized: "home.top_tracks"), trailing: rangeControl)
     private lazy var combinedTopHeader = AppKitSectionHeaderView(title: String(localized: "home.top"), trailing: combinedControlsContainer)

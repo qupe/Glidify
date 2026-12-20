@@ -150,6 +150,20 @@ struct LoggedInView: View {
                     .zIndex(10)
                     .transition(.opacity)
             }
+
+            if windowState.isCommandPalettePresented && !windowState.isMiniPlayerMode {
+                CommandPaletteOverlay(
+                    session: session,
+                    navigationCoordinator: navigationCoordinator,
+                    windowState: windowState,
+                    playbackViewModel: playbackViewModel,
+                    player: player,
+                    openSettings: { openSettings() },
+                    onFinishDismiss: { windowState.finishCommandPaletteDismiss() },
+                )
+                .ignoresSafeArea(.all)
+                .zIndex(30)
+            }
         }
         .overlay(alignment: debugPrefs.side == .trailing ? .topTrailing : .topLeading) {
             if debugPrefs.isPerformanceHUDEnabled && !windowState.isMiniPlayerMode {

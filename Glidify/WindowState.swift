@@ -16,6 +16,34 @@ final class WindowState {
     var isFullScreenPlayer = false
     /// Tracks whether the window is currently in native macOS Full Screen.
     var isNativeFullScreen = false
+    /// Transient keyboard-first Command Palette overlay (`⌘K`).
+    var isCommandPalettePresented = false
+    private var commandPaletteDismissHandler: (() -> Void)?
+
+    func registerCommandPaletteDismissHandler(_ handler: (() -> Void)?) {
+        commandPaletteDismissHandler = handler
+    }
+
+    func toggleCommandPalette() {
+        if isCommandPalettePresented {
+            dismissCommandPalette()
+        } else {
+            isCommandPalettePresented = true
+        }
+    }
+
+    func dismissCommandPalette() {
+        if let handler = commandPaletteDismissHandler {
+            handler()
+        } else {
+            isCommandPalettePresented = false
+        }
+    }
+
+    func finishCommandPaletteDismiss() {
+        commandPaletteDismissHandler = nil
+        isCommandPalettePresented = false
+    }
     private static let inspectorPresentedKey = "windowInspectorPresented"
     private static let sidebarVisibleKey = "windowSidebarVisible"
 

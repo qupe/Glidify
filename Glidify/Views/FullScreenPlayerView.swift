@@ -283,28 +283,39 @@ struct FullScreenPlayerView: View {
                                     windowState.exitFullScreenPlayer()
                                     navigationCoordinator.navigateToArtistSection(artistId: artistId)
                                 }
+                                .layoutPriority(1)
                             } else {
                                 Text(track.artistName)
                                     .foregroundStyle(.white.opacity(0.68))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
                             }
 
                             if let albumName = track.albumName, !albumName.isEmpty {
                                 Text(verbatim: "—")
                                     .foregroundStyle(.white.opacity(0.45))
+                                    .fixedSize()
+                                    .layoutPriority(2)
 
                                 if let albumId = track.albumId {
                                     HoverLinkText(text: albumName) {
                                         windowState.exitFullScreenPlayer()
                                         navigationCoordinator.navigateToAlbumSection(albumId: albumId)
                                     }
+                                    .layoutPriority(0)
                                 } else {
                                     Text(albumName)
                                         .foregroundStyle(.white.opacity(0.68))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .layoutPriority(0)
                                 }
                             }
                         }
                         .font(.system(size: 15, weight: .medium))
-                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
                     }
                 }
                 .id(track?.id ?? "empty")
@@ -723,6 +734,8 @@ private struct HoverLinkText: View {
     var body: some View {
         Button(action: action) {
             Text(text)
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .foregroundStyle(.white.opacity(isHovering ? 1.0 : 0.72))
                 .overlay(alignment: .bottomLeading) {
                     Rectangle()
@@ -733,6 +746,8 @@ private struct HoverLinkText: View {
                 }
         }
         .buttonStyle(.plain)
+        .frame(minWidth: 0, alignment: .leading)
+        .clipped()
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.16), value: isHovering)
     }

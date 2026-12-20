@@ -25,10 +25,12 @@ struct DetailTopBar: View {
     let leadingTrafficLightOffset: CGFloat
     let searchWidth: CGFloat
     var showSearchPill = true
+    var showActionsPill = true
     var showCompactSidebarNav = true
     var paneScope: TopBarPaneScope?
     var animateSectionChanges = true
     var trailingSearchReservedWidth: CGFloat = 0
+    var trailingActionsReservedWidth: CGFloat = 0
     var sidebarVisibleOverride: Bool?
     var inspectorPresentedOverride: Bool?
     var compactAlbumSort = false
@@ -166,7 +168,13 @@ struct DetailTopBar: View {
 
             Spacer(minLength: 10 * s)
 
-            DetailTopBarActionsPill(scale: s, paneScope: paneScope, animateLayoutChanges: animateSectionChanges)
+            if showActionsPill {
+                DetailTopBarActionsPill(scale: s, paneScope: paneScope, animateLayoutChanges: animateSectionChanges)
+            } else {
+                Color.clear
+                    .frame(width: max(0, trailingActionsReservedWidth), height: 1)
+                    .allowsHitTesting(false)
+            }
 
             // Stays mounted across inspector toggles so ⌘F focus and in-progress queries persist.
             if showSearchPill {
@@ -370,7 +378,7 @@ private enum TopBarEntityContext {
     case playlist(Playlist)
 }
 
-private struct DetailTopBarActionsPill: View {
+struct DetailTopBarActionsPill: View {
     let scale: CGFloat
     var paneScope: TopBarPaneScope?
     var animateLayoutChanges = true

@@ -50,6 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !GlidifyApp.hostsUnitTests {
             MenuBarPlayerController.shared.install()
             AudioSettingsController.shared.pushToEngine()
+            AppShortcutStore.shared.start()
+            DiscordRPCService.shared.startIfEnabled()
+            LastFMService.shared.reloadCredentialsFromKeychain()
             if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-expanded") || CommandLine.arguments.contains("--verify-menubar-glass") {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3.5))
@@ -73,6 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               event.window != nil
         else { return event }
 
+        // Let active shortcut recorder capture raw keystrokes without interception.
+        if AppShortcutStore.shared.isRecording {
+            return event
+        }
+
         // Keep Space and Left/Right working normally whenever typing or navigating inside a text input.
         let firstResponder = event.window?.firstResponder
         if firstResponder is NSText {
@@ -82,18 +90,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
 
-        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-        guard event.modifierFlags.intersection(disallowedModifiers).isEmpty else {
-            return event
-        }
-
         let playback = PlaybackViewModel.shared
         guard playback.isInitialized || playback.currentTrackUri != nil || playback.isPlaying else {
             return event
         }
 
-        switch event.keyCode {
-        case 49: // Space: always toggle play/pause outside text inputs
+        let playPauseBinding = AppShortcutStore.shared.binding(for: .playPause)
+        if playPauseBinding.modifiersRaw == 0, playPauseBinding.matches(event: event) {
             if !event.isARepeat {
                 if playback.isPlaying {
                     playback.pause()
@@ -102,13 +105,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             return nil
+        }
 
-        case 123: // Left Arrow: rewind 5 seconds
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        guard event.modifierFlags.intersection(disallowedModifiers).isEmpty else {
+            return event
+        }
+
+        switch event.keyCode {
+        case 123: // Left Arrow: rewind 5 seconds (unless reassigned)
             guard playback.currentTrackUri != nil else { return event }
             playback.seekBy(seconds: -5)
             return nil
 
-        case 124: // Right Arrow: fast-forward 5 seconds
+        case 124: // Right Arrow: fast-forward 5 seconds (unless reassigned)
             guard playback.currentTrackUri != nil else { return event }
             playback.seekBy(seconds: 5)
             return nil
@@ -123,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ends with the app's. Two seconds at most, since a PutState on a dead network waits
     /// fifteen.
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        AppShortcutStore.shared.stop()
+        DiscordRPCService.shared.shutdown()
         AudioFXEngine.shared.shutdown()
         Task {
             async let soloist: Void = SoloistEngine.shared.stop()
@@ -260,6 +272,8 @@ struct GlidifyCommands: Commands {
     }
 
     var body: some Commands {
+        // Observe overrides so macOS menus update glyphs/bindings immediately after recording.
+        let _ = AppShortcutStore.shared.appOverrides
         // Replace default New Window command
         CommandGroup(replacing: .newItem) {}
 
@@ -364,6 +378,12 @@ struct GlidifyCommands: Commands {
             }
             .keyboardShortcut(AppShortcut.search)
 
+            Button("menu.command_palette") {
+                windowState.toggleCommandPalette()
+            }
+            .keyboardShortcut(AppShortcut.commandPalette)
+            .disabled(navigationCoordinator == nil || windowState.isMiniPlayerMode)
+
             Button("menu.refresh") {
                 if let sectionRefreshAction {
                     Task { await sectionRefreshAction() }
@@ -405,6 +425,7 @@ private struct VolumeMenuItems: View {
     let playbackViewModel: PlaybackViewModel
 
     var body: some View {
+        let _ = AppShortcutStore.shared.appOverrides
         Button("menu.volume_up") {
             playbackViewModel.stepVolume(by: 0.1)
         }
@@ -466,6 +487,7 @@ private struct NavigationHistoryMenuItems: View {
     let coordinator: NavigationCoordinator?
 
     var body: some View {
+        let _ = AppShortcutStore.shared.appOverrides
         Button("nav.back") {
             coordinator?.navigateBackward()
         }

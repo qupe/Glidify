@@ -52,6 +52,10 @@ struct SyncedLyricsView: View {
         track?.id
     }
 
+    private var currentOffsetMs: Int {
+        lyricsPrefs.offsetMs(for: trackId)
+    }
+
     var body: some View {
         let _ = PerfProbe.recordRender("SyncedLyricsView")
         let state = lyricsStore.state(for: trackId)
@@ -231,7 +235,7 @@ struct SyncedLyricsView: View {
             if activeIndex != nil { activeIndex = nil }
             return
         }
-        let posMs = Int(playbackViewModel.interpolatedPositionMs)
+        let posMs = max(0, Int(playbackViewModel.interpolatedPositionMs) + currentOffsetMs)
         let computed = lyrics.activeLineIndex(at: posMs)
         if computed != activeIndex {
             activeIndex = computed
@@ -296,6 +300,7 @@ struct SyncedLyricsView: View {
                                 isManualScrolling: isManualScrolling,
                                 compact: compact,
                                 fontScale: fontScale,
+                                offsetMs: currentOffsetMs,
                                 maxSubtitleWidth: maxSubtitleWidth,
                                 subtitleLineHeight: subtitleLineHeight,
                                 dualSubtitleText: subtitle,
@@ -309,7 +314,7 @@ struct SyncedLyricsView: View {
                                             isManualScrolling = false
                                             resumeTask?.cancel()
                                             activeIndex = index
-                                            playbackViewModel.seek(to: UInt32(max(0, line.startTimeMs)))
+                                            playbackViewModel.seek(to: UInt32(max(0, line.startTimeMs - currentOffsetMs)))
                                         }
                                     } else if !line.isInstrumental {
                                         toggleInsight(for: line.rawText)
@@ -509,7 +514,7 @@ struct SyncedLyricsView: View {
                 }
             }
         }
-        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(playbackViewModel.isPlaying ? 0 : Int(playbackViewModel.interpolatedPositionMs))") {
+        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(currentOffsetMs)-\(playbackViewModel.isPlaying ? 0 : Int(playbackViewModel.interpolatedPositionMs))") {
             syncActiveIndex(for: lyrics)
             guard lyrics.isSynced, isRenderActive, playbackViewModel.isPlaying else { return }
             while !Task.isCancelled {
@@ -561,6 +566,7 @@ private struct VitrineLyricLineRow: View, Equatable {
             && lhs.isManualScrolling == rhs.isManualScrolling
             && lhs.compact == rhs.compact
             && lhs.fontScale == rhs.fontScale
+            && lhs.offsetMs == rhs.offsetMs
             && lhs.maxSubtitleWidth == rhs.maxSubtitleWidth
             && lhs.subtitleLineHeight == rhs.subtitleLineHeight
             && lhs.dualSubtitleText == rhs.dualSubtitleText
@@ -574,6 +580,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     let isManualScrolling: Bool
     let compact: Bool
     var fontScale: CGFloat = 1.0
+    var offsetMs: Int = 0
     let maxSubtitleWidth: CGFloat
     let subtitleLineHeight: CGFloat
     let dualSubtitleText: String?
@@ -620,7 +627,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                                 VitrineBreakDots(
                                     isActive: true,
-                                    positionMs: Int(playbackViewModel.interpolatedPositionMs),
+                                    positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
                                     startMs: line.startTimeMs,
                                     endMs: line.endTimeMs,
                                     fontSize: fontSize,
@@ -644,7 +651,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive || !playbackViewModel.isPlaying || !isRenderActive)) { _ in
                             KaraokeWordFlow(
                                 words: line.words,
-                                positionMs: isActive ? Int(playbackViewModel.interpolatedPositionMs) : line.startTimeMs,
+                                positionMs: isActive ? max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs) : line.startTimeMs,
                                 fontSize: fontSize,
                                 isRtl: line.isRtl,
                                 isActive: isActive,

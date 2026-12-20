@@ -486,7 +486,11 @@ final class AppKitNowPlayingBarView: NSView {
         let newFit = Fit(unscaledWidth: pillW / max(0.85, s))
         if newFit != fit {
             fit = newFit
+            let wasTimeHidden = timeLabel.isHidden
             timeLabel.isHidden = (fit != .everything && fit != .noVolume)
+            if wasTimeHidden && !timeLabel.isHidden {
+                updateProgressUI()
+            }
             volumeGroup.isHidden = (fit != .everything)
             let hideOuterTransport = (fit == .compact || fit == .ultraCompact)
             shuffleBtn.isHidden = hideOuterTransport
@@ -625,6 +629,7 @@ final class AppKitNowPlayingBarView: NSView {
             _ = vm.sliderVolume
             _ = vm.sliderRefused
             _ = vm.displayedDurationMs
+            _ = vm.interpolatedPositionMs
             _ = self.session.store.favoriteTrackIds
             _ = self.windowState.effectiveInspectorPresented
             _ = self.windowState.isFullScreenPlayer
@@ -692,6 +697,7 @@ final class AppKitNowPlayingBarView: NSView {
             isActive: false,
             accentColor: accent,
             isEnabled: true,
+            animateSymbolTransition: true,
         )
         playPauseBtn.setAccessibilityIdentifier(isPlaying ? "action.pause" : "action.play")
         playPauseBtn.toolTip = String(localized: isPlaying ? "action.pause" : "action.play")
@@ -980,19 +986,19 @@ final class AppKitNowPlayingBarView: NSView {
                 seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, shownMs), maxVal))
             }
         }
-        if !timeLabel.isHidden {
-            let shouldAnimateDuration = (lastDisplayedDurationMs != nil && lastDisplayedDurationMs != durInt && durInt > 0)
+        let shouldAnimateDuration = (lastDisplayedDurationMs != nil && lastDisplayedDurationMs != durInt && durInt > 0)
+        if durInt > 0 {
             lastDisplayedDurationMs = durInt
-            if shouldAnimateDuration {
-                timeLabel.wantsLayer = true
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.24
-                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                timeLabel.layer?.add(fade, forKey: "durationFade")
-            }
-            timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(shownMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
         }
+        if shouldAnimateDuration && !timeLabel.isHidden {
+            timeLabel.wantsLayer = true
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.24
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            timeLabel.layer?.add(fade, forKey: "durationFade")
+        }
+        timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(shownMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
     }
 
     private func restartProgressTimerIfNeeded() {
@@ -1372,6 +1378,7 @@ private final class DockIconButton: NSView {
     private var isControlEnabled = true
     private var accentColor: NSColor = .controlAccentColor
     private var lastSymKey = ""
+    private var lastSymbolID: ObjectIdentifier?
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
 
@@ -1435,6 +1442,7 @@ private final class DockIconButton: NSView {
         isActive: Bool,
         accentColor: NSColor,
         isEnabled: Bool,
+        animateSymbolTransition: Bool = false,
     ) {
         self.isActive = isActive
         self.accentColor = accentColor
@@ -1448,10 +1456,30 @@ private final class DockIconButton: NSView {
             Int((tintRGB.blueComponent * 255).rounded()),
             Int((tintRGB.alphaComponent * 255).rounded()),
         )
-        let key = "\(symbol.map { String(describing: ObjectIdentifier($0)) } ?? "nil")-\(Int((pointSize * 2).rounded()))-\(weight.rawValue)-\(tintHex)-\(Int(scale))"
+        let symbolID = symbol.map(ObjectIdentifier.init)
+        let symbolChanged = animateSymbolTransition && lastSymbolID != nil && lastSymbolID != symbolID
+        let key = "\(symbolID.map(String.init(describing:)) ?? "nil")-\(Int((pointSize * 2).rounded()))-\(weight.rawValue)-\(tintHex)-\(Int(scale))"
         if key != lastSymKey {
             lastSymKey = key
+            lastSymbolID = symbolID
             iconLayer.contentsScale = scale
+            if symbolChanged {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.16
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                iconLayer.add(fade, forKey: "symbolFade")
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    let pop = CASpringAnimation(keyPath: "transform.scale")
+                    pop.fromValue = 0.72
+                    pop.toValue = 1.0
+                    pop.mass = 1.0
+                    pop.stiffness = 480
+                    pop.damping = 28
+                    pop.duration = pop.settlingDuration
+                    iconLayer.add(pop, forKey: "symbolPop")
+                }
+            }
             if let hit = Self.cgImageCache[key] {
                 iconLayer.contents = hit
             } else if let symbol {

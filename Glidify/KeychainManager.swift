@@ -107,6 +107,50 @@ nonisolated enum KeychainManager {
         delete(key: geniusTokenKey, service: geniusService)
     }
 
+    // MARK: - Last.fm credentials & session
+
+    struct LastFMCredentials: Codable, Sendable {
+        let apiKey: String
+        let apiSecret: String
+    }
+
+    struct LastFMSession: Codable, Sendable {
+        let sessionKey: String
+        let username: String
+    }
+
+    private static let lastFMService = "com.glidify.lastfm"
+    private static let lastFMCredentialsKey = "api_credentials"
+    private static let lastFMSessionKey = "session"
+
+    static func saveLastFMCredentials(apiKey: String, apiSecret: String) throws {
+        let data = try JSONEncoder().encode(LastFMCredentials(apiKey: apiKey, apiSecret: apiSecret))
+        try save(key: lastFMCredentialsKey, data: data, service: lastFMService)
+    }
+
+    static func loadLastFMCredentials() -> LastFMCredentials? {
+        guard let data = load(key: lastFMCredentialsKey, service: lastFMService) else { return nil }
+        return try? JSONDecoder().decode(LastFMCredentials.self, from: data)
+    }
+
+    static func clearLastFMCredentials() {
+        delete(key: lastFMCredentialsKey, service: lastFMService)
+    }
+
+    static func saveLastFMSession(sessionKey: String, username: String) throws {
+        let data = try JSONEncoder().encode(LastFMSession(sessionKey: sessionKey, username: username))
+        try save(key: lastFMSessionKey, data: data, service: lastFMService)
+    }
+
+    static func loadLastFMSession() -> LastFMSession? {
+        guard let data = load(key: lastFMSessionKey, service: lastFMService) else { return nil }
+        return try? JSONDecoder().decode(LastFMSession.self, from: data)
+    }
+
+    static func clearLastFMSession() {
+        delete(key: lastFMSessionKey, service: lastFMService)
+    }
+
     // MARK: - Private Storage (Local 0600 store + one-time legacy Keychain migration)
 
     private static let store = LocalCredentialStore(accessGroup: accessGroup)

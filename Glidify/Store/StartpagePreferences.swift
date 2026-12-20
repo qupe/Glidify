@@ -70,7 +70,7 @@ final class StartpagePreferences {
         if let savedSaturation = defaults.object(forKey: Keys.artworkSaturation) as? Double {
             artworkSaturation = min(1.0, max(0.0, savedSaturation))
         } else {
-            artworkSaturation = 0.72
+            artworkSaturation = 1.0
         }
     }
 }

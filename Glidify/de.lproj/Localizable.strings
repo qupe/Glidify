@@ -482,3 +482,74 @@
 "lyrics.settings.dictionary_installed %lld %@" = "Installiert · %1$lld Einträge · %2$@";
 "lyrics.settings.dictionary_footer" = "Lädt das FreeDict/WikiDict (~64.000 Einträge) lokal für sofortige Offline-Wortübersetzungen, IPA und Bedeutungen ohne zusätzlichen RAM-Verbrauch.";
 "sidebar.toggle" = "Seitenleiste ein- oder ausblenden";
+
+/* Custom & Global Shortcuts */
+"shortcut.global.section" = "Globale Kurzbefehle";
+"shortcut.global.enable" = "Globale Kurzbefehle aktivieren (Hintergrund)";
+"shortcut.global.footer" = "Nutzt native macOS-Carbon-Hotkeys — funktioniert auch im Hintergrund ohne Bedienungshilfen-Freigabe. Esc zum Abbrechen, Rücktaste zum Entfernen.";
+"shortcut.global.play_pause" = "Wiedergabe / Pause";
+"shortcut.global.next_track" = "Nächster Titel";
+"shortcut.global.previous_track" = "Vorheriger Titel";
+"shortcut.global.like_track" = "Titel favorisieren";
+"shortcut.global.show_window" = "Glidify zeigen / ausblenden";
+"shortcut.global.switch_device" = "Ausgabegerät wechseln";
+"shortcut.app.section" = "App-Kurzbefehle";
+"shortcut.recording" = "Tasten drücken…";
+"shortcut.unassigned" = "Keine";
+"shortcut.reset_item" = "Zurücksetzen";
+"shortcut.reset_all" = "Standard wiederherstellen";
+"shortcut.conflict %@" = "Bereits belegt von %@";
+
+/* Integrations */
+"preferences.integrations" = "Integrationen";
+"discord.settings.enable" = "Discord Rich Presence aktivieren";
+"discord.settings.status" = "Status";
+"discord.settings.app_id" = "Discord App-ID";
+"discord.settings.portal_link" = "Discord Developer Portal öffnen";
+"discord.settings.reconnect" = "Neu verbinden";
+"discord.settings.footer" = "Verbindet sich direkt lokal per IPC mit Discord (keine externen Server). Status wird bei Pause und Beenden automatisch gelöscht.";
+"discord.status.disabled" = "Deaktiviert";
+"discord.status.missing_app_id" = "App-ID eingeben";
+"discord.status.waiting" = "Warte auf Discord…";
+"discord.status.connecting" = "Verbinde…";
+"discord.status.connected" = "Verbunden";
+"discord.error.handshake" = "Discord-IPC-Handshake fehlgeschlagen.";
+"discord.error.no_reply" = "Keine Antwort von Discord IPC.";
+"discord.error.rejected" = "Discord hat die IPC-Verbindung abgelehnt.";
+"lastfm.settings.enable" = "Last.fm-Scrobbling aktivieren";
+"lastfm.settings.credentials" = "API-Zugangsdaten";
+"lastfm.settings.account" = "Konto";
+"lastfm.settings.api_key" = "API-Key";
+"lastfm.settings.api_secret" = "Shared Secret";
+"lastfm.settings.get_key" = "Last.fm-API-Konto erstellen";
+"lastfm.settings.connect" = "Mit Last.fm verbinden";
+"lastfm.settings.finish_auth" = "Anmeldung abschließen";
+"lastfm.settings.footer" = "Zugangsdaten und Sitzungsschlüssel werden im Schlüsselbund gespeichert. Sendet Now Playing und scrobbelt nach 50 % oder 4 Minuten (Titel ≥ 30 s).";
+"lastfm.error.missing_credentials" = "Speichere zuerst Last.fm API-Key und Shared Secret.";
+"lastfm.error.token" = "Autorisierungstoken von Last.fm konnte nicht abgerufen werden.";
+"lastfm.error.no_pending_token" = "Starte zuerst die Freigabe im Browser.";
+"lastfm.error.session" = "Last.fm-Sitzung konnte nicht erstellt werden. Bitte bestätige zuerst im Browser.";
+
+/* Command Palette & Lyrics Offset */
+"menu.command_palette" = "Befehlspalette";
+"palette.placeholder" = "Titel, Playlists, Befehle suchen…";
+"palette.placeholder.playlist" = "Playlist wählen…";
+"palette.placeholder.device" = "Ausgabegerät wählen…";
+"palette.empty" = "Keine passenden Befehle oder Einträge";
+"palette.section.commands" = "Befehle";
+"palette.section.navigate" = "Navigation";
+"palette.section.tracks" = "Titel";
+"palette.section.devices" = "Ausgabegeräte";
+"palette.section.add_to_playlist %@" = "„%@“ zu Playlist hinzufügen";
+"palette.badge.active" = "Aktiv";
+"palette.action.search_spotify %@" = "Auf Spotify nach „%@“ suchen";
+"palette.cmd.add_to_playlist" = "Aktuellen Titel zu Playlist hinzufügen…";
+"palette.cmd.switch_device" = "Ausgabegerät wechseln…";
+"palette.cmd.lyrics_earlier" = "Text früher (+0,1 s)";
+"palette.cmd.lyrics_later" = "Text später (−0,1 s)";
+"lyrics.offset.reset" = "Text-Offset zurücksetzen";
+"lyrics.settings.timing_section" = "Timing-Kalibrierung";
+"lyrics.settings.global_offset" = "Globaler Versatz";
+"lyrics.settings.saved_track_offsets" = "Gespeicherte Titel-Offsets";
+"lyrics.settings.clear_track_offsets" = "Alle löschen";
+"lyrics.settings.timing_footer" = "Positiv zeigt den Text früher an (wenn er hinter dem Ton hängt); negativ später. Titel-Offsets addieren sich zum globalen Versatz.";

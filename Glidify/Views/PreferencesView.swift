@@ -26,12 +26,17 @@ struct PreferencesView: View {
 
             Tab("preferences.lyrics", systemImage: "quote.bubble") {
                 LyricsSettingsView()
-                    .settingsPage(height: 440)
+                    .settingsPage(height: 580)
             }
 
             Tab("preferences.shortcuts", systemImage: "command") {
                 ShortcutsSettingsView()
-                    .settingsPage(height: 420)
+                    .settingsPage(height: 540)
+            }
+
+            Tab("preferences.integrations", systemImage: "puzzlepiece.extension") {
+                IntegrationsSettingsView()
+                    .settingsPage(height: 500)
             }
         }
     }
@@ -444,6 +449,8 @@ private struct LyricsSettingsView: View {
                 Text("lyrics.settings.translation_section")
             }
 
+            LyricsTimingSection(prefs: prefs)
+
             Section {
                 offlineDictionaryRow
             } header: {
@@ -597,28 +604,565 @@ private struct LyricsSettingsView: View {
     }
 }
 
-// MARK: - Shortcuts
+private struct LyricsTimingSection: View {
+    @Bindable var prefs: LyricsPreferences
+    private let playback = PlaybackViewModel.shared
 
-/// The app's shortcuts, read-only, from the table the menus bind (`AppShortcut`).
-private struct ShortcutsSettingsView: View {
     var body: some View {
-        Form {
-            ForEach(AppShortcut.allCases, id: \.self) { shortcut in
-                LabeledContent(shortcut.title) {
-                    Text(verbatim: shortcut.glyphs)
-                        .foregroundStyle(.secondary)
+        Section {
+            LabeledContent("lyrics.settings.global_offset") {
+                HStack(spacing: 8) {
+                    Slider(
+                        value: Binding(
+                            get: { Double(prefs.globalOffsetMs) / 1000.0 },
+                            set: { prefs.globalOffsetMs = Int(($0 * 10.0).rounded()) * 100 },
+                        ),
+                        in: -5.0 ... 5.0,
+                        step: 0.1,
+                    )
+                    .frame(width: 150)
+
+                    Text(verbatim: formatSeconds(prefs.globalOffsetMs))
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .frame(width: 48, alignment: .trailing)
+
+                    if prefs.globalOffsetMs != 0 {
+                        Button("preferences.scale.reset") {
+                            prefs.globalOffsetMs = 0
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
-            LabeledContent("preferences.shortcut.seek_forward") {
-                Text(verbatim: "→")
-                    .foregroundStyle(.secondary)
+
+            if let track = playback.currentTrack {
+                let perTrack = prefs.perTrackOffsetMs(for: track.id)
+                LabeledContent {
+                    HStack(spacing: 4) {
+                        stepButton("-0.5", trackId: track.id, delta: -500)
+                        stepButton("-0.1", trackId: track.id, delta: -100)
+                        Button(formatSeconds(perTrack)) {
+                            prefs.resetOffset(for: track.id)
+                        }
+                        .controlSize(.small)
+                        .disabled(perTrack == 0)
+                        stepButton("+0.1", trackId: track.id, delta: 100)
+                        stepButton("+0.5", trackId: track.id, delta: 500)
+                    }
+                } label: {
+                    Text(track.name)
+                        .lineLimit(1)
+                }
             }
-            LabeledContent("preferences.shortcut.seek_backward") {
-                Text(verbatim: "←")
-                    .foregroundStyle(.secondary)
+
+            if !prefs.perTrackOffsetsMs.isEmpty {
+                LabeledContent("lyrics.settings.saved_track_offsets") {
+                    HStack(spacing: 8) {
+                        Text(verbatim: "\(prefs.perTrackOffsetsMs.count)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button("lyrics.settings.clear_track_offsets", role: .destructive) {
+                            prefs.clearAllPerTrackOffsets()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        } header: {
+            Text("lyrics.settings.timing_section")
+        } footer: {
+            Text("lyrics.settings.timing_footer")
+        }
+    }
+
+    private func stepButton(_ label: String, trackId: String, delta: Int) -> some View {
+        Button(label) {
+            prefs.adjustOffset(by: delta, for: trackId)
+        }
+        .controlSize(.small)
+    }
+
+    private func formatSeconds(_ ms: Int) -> String {
+        if ms == 0 { return "0.0s" }
+        return String(format: "%+.1fs", Double(ms) / 1000.0)
+    }
+}
+
+// MARK: - Shortcuts
+
+private struct ShortcutsSettingsView: View {
+    private let store = AppShortcutStore.shared
+    @State private var activeRecorder: RecorderTarget?
+    @State private var conflictMessage: String?
+
+    private enum RecorderTarget: Equatable {
+        case app(AppShortcut)
+        case global(GlobalShortcutAction)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("shortcut.global.enable", isOn: Bindable(store).isGlobalEnabled)
+
+                ForEach(GlobalShortcutAction.allCases) { action in
+                    let target = RecorderTarget.global(action)
+                    let binding = store.globalBinding(for: action)
+                    LabeledContent(action.title) {
+                        HStack(spacing: 6) {
+                            ShortcutRecorderButton(
+                                label: binding?.glyphs ?? String(localized: "shortcut.unassigned"),
+                                isPlaceholder: binding == nil,
+                                isRecording: activeRecorder == target,
+                                isDisabled: !store.isGlobalEnabled,
+                                onStartRecording: {
+                                    conflictMessage = nil
+                                    activeRecorder = target
+                                },
+                                onCapture: { captured in
+                                    if let conflict = store.setGlobalBinding(captured, for: action) {
+                                        conflictMessage = String(localized: "shortcut.conflict \(conflict.titleText)")
+                                    } else {
+                                        conflictMessage = nil
+                                        activeRecorder = nil
+                                    }
+                                },
+                                onClear: {
+                                    store.clearGlobalBinding(for: action)
+                                    conflictMessage = nil
+                                    activeRecorder = nil
+                                },
+                                onCancel: {
+                                    conflictMessage = nil
+                                    activeRecorder = nil
+                                },
+                            )
+                            if store.isGlobalCustomized(action) {
+                                Button {
+                                    store.resetGlobal(action)
+                                    conflictMessage = nil
+                                } label: {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("shortcut.reset_item")
+                            }
+                        }
+                    }
+                    .opacity(store.isGlobalEnabled ? 1.0 : 0.55)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("shortcut.reset_all") {
+                        activeRecorder = nil
+                        conflictMessage = nil
+                        store.resetAllGlobalShortcuts()
+                    }
+                    .controlSize(.small)
+                    .disabled(store.globalOverrides.isEmpty && store.disabledGlobals.isEmpty)
+                }
+            } header: {
+                Text("shortcut.global.section")
+            } footer: {
+                Text("shortcut.global.footer")
+            }
+
+            if let conflictMessage {
+                Section {
+                    Label(conflictMessage, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                }
+            }
+
+            Section {
+                ForEach(AppShortcut.allCases) { shortcut in
+                    let target = RecorderTarget.app(shortcut)
+                    let binding = store.binding(for: shortcut)
+                    LabeledContent(shortcut.title) {
+                        if shortcut.isCustomizable {
+                            HStack(spacing: 6) {
+                                ShortcutRecorderButton(
+                                    label: binding.glyphs,
+                                    isPlaceholder: false,
+                                    isRecording: activeRecorder == target,
+                                    isDisabled: false,
+                                    onStartRecording: {
+                                        conflictMessage = nil
+                                        activeRecorder = target
+                                    },
+                                    onCapture: { captured in
+                                        if let conflict = store.setBinding(captured, for: shortcut) {
+                                            conflictMessage = String(localized: "shortcut.conflict \(conflict.titleText)")
+                                        } else {
+                                            conflictMessage = nil
+                                            activeRecorder = nil
+                                        }
+                                    },
+                                    onClear: {
+                                        store.reset(shortcut)
+                                        conflictMessage = nil
+                                        activeRecorder = nil
+                                    },
+                                    onCancel: {
+                                        conflictMessage = nil
+                                        activeRecorder = nil
+                                    },
+                                )
+                                if store.isCustomized(shortcut) {
+                                    Button {
+                                        store.reset(shortcut)
+                                        conflictMessage = nil
+                                    } label: {
+                                        Image(systemName: "arrow.counterclockwise")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("shortcut.reset_item")
+                                }
+                            }
+                        } else {
+                            Text(verbatim: binding.glyphs)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                LabeledContent("preferences.shortcut.seek_forward") {
+                    Text(verbatim: "→")
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("preferences.shortcut.seek_backward") {
+                    Text(verbatim: "←")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer()
+                    Button("shortcut.reset_all") {
+                        activeRecorder = nil
+                        conflictMessage = nil
+                        store.resetAllAppShortcuts()
+                    }
+                    .controlSize(.small)
+                    .disabled(store.appOverrides.isEmpty)
+                }
+            } header: {
+                Text("shortcut.app.section")
             }
         }
         .formStyle(.grouped)
+        .onChange(of: activeRecorder) { _, newValue in
+            store.isRecording = (newValue != nil)
+        }
+        .onDisappear {
+            activeRecorder = nil
+            store.isRecording = false
+        }
+    }
+}
+
+private struct ShortcutRecorderButton: View {
+    let label: String
+    let isPlaceholder: Bool
+    let isRecording: Bool
+    let isDisabled: Bool
+    let onStartRecording: () -> Void
+    let onCapture: (ShortcutBinding) -> Void
+    let onClear: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        Button {
+            if isRecording {
+                onCancel()
+            } else {
+                onStartRecording()
+            }
+        } label: {
+            Text(verbatim: isRecording ? String(localized: "shortcut.recording") : label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isRecording ? Color.accentColor : (isPlaceholder ? .secondary : .primary))
+                .frame(minWidth: 96)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isRecording ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08)),
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.16), lineWidth: 1),
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .background {
+            if isRecording {
+                ShortcutKeyCaptureView(
+                    onCapture: onCapture,
+                    onClear: onClear,
+                    onCancel: onCancel,
+                )
+            }
+        }
+    }
+}
+
+private struct ShortcutKeyCaptureView: NSViewRepresentable {
+    let onCapture: (ShortcutBinding) -> Void
+    let onClear: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture, onClear: onClear, onCancel: onCancel)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.startMonitoring()
+        return view
+    }
+
+    func updateNSView(_: NSView, context: Context) {
+        context.coordinator.onCapture = onCapture
+        context.coordinator.onClear = onClear
+        context.coordinator.onCancel = onCancel
+    }
+
+    static func dismantleNSView(_: NSView, coordinator: Coordinator) {
+        coordinator.stopMonitoring()
+    }
+
+    @MainActor
+    final class Coordinator {
+        var onCapture: (ShortcutBinding) -> Void
+        var onClear: () -> Void
+        var onCancel: () -> Void
+        private var monitor: Any?
+
+        init(
+            onCapture: @escaping (ShortcutBinding) -> Void,
+            onClear: @escaping () -> Void,
+            onCancel: @escaping () -> Void,
+        ) {
+            self.onCapture = onCapture
+            self.onClear = onClear
+            self.onCancel = onCancel
+        }
+
+        func startMonitoring() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                if event.keyCode == 53 { // Escape
+                    self.onCancel()
+                    return nil
+                }
+                if (event.keyCode == 51 || event.keyCode == 117),
+                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+                {
+                    self.onClear()
+                    return nil
+                }
+                if let binding = ShortcutBinding.from(event: event, requireModifierForLetters: true) {
+                    self.onCapture(binding)
+                    return nil
+                }
+                return nil
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+    }
+}
+
+// MARK: - Integrations (Discord Rich Presence & Last.fm)
+
+private struct IntegrationsSettingsView: View {
+    var body: some View {
+        Form {
+            DiscordRPCSettingsSection()
+            LastFMSettingsSection()
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct DiscordRPCSettingsSection: View {
+    private let discord = DiscordRPCService.shared
+    @State private var appIdInput = DiscordRPCService.shared.clientId
+
+    var body: some View {
+        Section {
+            Toggle("discord.settings.enable", isOn: Bindable(discord).isEnabled)
+
+            LabeledContent("discord.settings.status") {
+                Text(statusText)
+                    .foregroundStyle(statusColor)
+            }
+
+            HStack(spacing: 8) {
+                TextField("discord.settings.app_id", text: $appIdInput)
+                    .textFieldStyle(.roundedBorder)
+                Button("playlist.edit_details.save") {
+                    discord.clientId = appIdInput
+                }
+                .disabled(appIdInput.trimmingCharacters(in: .whitespacesAndNewlines) == discord.clientId)
+            }
+
+            HStack {
+                Link("discord.settings.portal_link", destination: URL(string: "https://discord.com/developers/applications")!)
+                Spacer()
+                if discord.isEnabled && !discord.clientId.isEmpty {
+                    Button("discord.settings.reconnect") {
+                        discord.reconnect()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        } header: {
+            Text(verbatim: "Discord Rich Presence")
+        } footer: {
+            Text("discord.settings.footer")
+        }
+    }
+
+    private var statusText: String {
+        switch discord.status {
+        case .disabled: String(localized: "discord.status.disabled")
+        case .missingClientId: String(localized: "discord.status.missing_app_id")
+        case .waitingForDiscord: String(localized: "discord.status.waiting")
+        case .connecting: String(localized: "discord.status.connecting")
+        case .connected: String(localized: "discord.status.connected")
+        case let .error(msg): msg
+        }
+    }
+
+    private var statusColor: Color {
+        switch discord.status {
+        case .connected: .green
+        case .error: .red
+        case .missingClientId: .orange
+        default: .secondary
+        }
+    }
+}
+
+private struct LastFMSettingsSection: View {
+    private let lastfm = LastFMService.shared
+    @State private var apiKeyInput = ""
+    @State private var apiSecretInput = ""
+    @State private var isEditingCredentials = false
+    @State private var saveError: String?
+
+    var body: some View {
+        Section {
+            Toggle("lastfm.settings.enable", isOn: Bindable(lastfm).isEnabled)
+
+            if lastfm.hasCredentials && !isEditingCredentials {
+                LabeledContent("lastfm.settings.credentials") {
+                    HStack(spacing: 8) {
+                        Text("soloist.key_saved")
+                            .foregroundStyle(.secondary)
+                        Button("soloist.edit_key") {
+                            isEditingCredentials = true
+                            saveError = nil
+                        }
+                        Button("action.remove", role: .destructive) {
+                            lastfm.removeAllCredentials()
+                            saveError = nil
+                        }
+                    }
+                }
+
+                if let username = lastfm.username {
+                    LabeledContent("lastfm.settings.account") {
+                        HStack(spacing: 8) {
+                            Text(verbatim: username)
+                                .foregroundStyle(.green)
+                            if lastfm.sessionScrobbleCount > 0 {
+                                Text(verbatim: "(\(lastfm.sessionScrobbleCount))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("auth.logout") {
+                                lastfm.signOut()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                } else {
+                    HStack {
+                        if lastfm.isAuthorizing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        if lastfm.hasPendingBrowserToken {
+                            Button("lastfm.settings.finish_auth") {
+                                Task { await lastfm.finishAuthorization() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(lastfm.isAuthorizing)
+                            Button("action.cancel") {
+                                lastfm.cancelAuthorization()
+                            }
+                        } else {
+                            Button("lastfm.settings.connect") {
+                                Task { await lastfm.beginAuthorization() }
+                            }
+                            .disabled(lastfm.isAuthorizing)
+                        }
+                        Spacer()
+                    }
+                }
+            } else {
+                SecureField("lastfm.settings.api_key", text: $apiKeyInput)
+                SecureField("lastfm.settings.api_secret", text: $apiSecretInput)
+                HStack {
+                    Link("lastfm.settings.get_key", destination: URL(string: "https://www.last.fm/api/account/create")!)
+                    Spacer()
+                    if isEditingCredentials {
+                        Button("action.cancel") {
+                            apiKeyInput = ""
+                            apiSecretInput = ""
+                            isEditingCredentials = false
+                            saveError = nil
+                        }
+                    }
+                    Button("playlist.edit_details.save") {
+                        do {
+                            try lastfm.saveCredentials(apiKey: apiKeyInput, apiSecret: apiSecretInput)
+                            apiKeyInput = ""
+                            apiSecretInput = ""
+                            isEditingCredentials = false
+                            saveError = nil
+                        } catch {
+                            saveError = error.localizedDescription
+                        }
+                    }
+                    .disabled(
+                        apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || apiSecretInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    )
+                }
+            }
+
+            if let err = saveError ?? lastfm.lastError {
+                Text(verbatim: err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text(verbatim: "Last.fm")
+        } footer: {
+            Text("lastfm.settings.footer")
+        }
     }
 }
 

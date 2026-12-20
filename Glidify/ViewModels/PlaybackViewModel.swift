@@ -1268,8 +1268,69 @@ final class PlaybackViewModel {
 
     /// Full Now Playing update — sets track metadata, duration, position, rate, and artwork.
     /// Call on: track start, next/prev, and when the queue's metadata arrives.
+    /// Transfers playback to the next available Connect device (used by global hotkey).
+    func cycleOutputDevice() async {
+        let candidates = player.devices.filter { !$0.id.isEmpty && $0.id != player.ownDeviceId }
+        guard !candidates.isEmpty else { return }
+        guard let from = player.ownDeviceId, !from.isEmpty else { return }
+        let currentIdx = candidates.firstIndex(where: { $0.id == player.activeDeviceId }) ?? -1
+        let nextDevice = candidates[(currentIdx + 1) % candidates.count]
+        guard nextDevice.id != player.activeDeviceId else { return }
+
+        let previousActive = player.activeDeviceId
+        let revisionBefore = player.clusterRevision
+        player.setActiveDevice(nextDevice.id)
+        do {
+            try await SpclientAPI().transferPlayback(from: from, to: nextDevice.id)
+        } catch {
+            if player.clusterRevision == revisionBefore {
+                player.setActiveDevice(previousActive)
+            }
+            debugLog("PlaybackViewModel", "Cycle device to \(nextDevice.name) failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func notifyIntegrations() {
+        guard !GlidifyApp.hostsUnitTests else { return }
+        let track = currentTrack
+        let uri = currentTrackUri
+        let playing = isPlaying
+        let durationMs = displayedDurationMs ?? trackDurationMs
+        let positionMs = interpolatedPositionMs
+
+        if let uri, let track {
+            let discordSnap = DiscordPlaybackSnapshot(
+                trackUri: uri,
+                title: track.name,
+                artist: track.artistName,
+                album: track.albumName,
+                artworkURL: track.images.variants.first?.url.absoluteString,
+                durationMs: durationMs,
+                positionMs: positionMs,
+                isPlaying: playing,
+                capturedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000.0),
+            )
+            DiscordRPCService.shared.updatePlayback(discordSnap)
+
+            let lastFMSnap = LastFMPlaybackSnapshot(
+                trackUri: uri,
+                title: track.name,
+                artist: track.artistName,
+                album: track.albumName,
+                durationSeconds: Double(durationMs) / 1000.0,
+                positionSeconds: Double(positionMs) / 1000.0,
+                isPlaying: playing,
+            )
+            LastFMService.shared.handlePlayback(lastFMSnap)
+        } else {
+            DiscordRPCService.shared.updatePlayback(nil)
+            LastFMService.shared.handlePlayback(nil)
+        }
+    }
+
     func updateNowPlayingInfo() {
         let track = currentTrack
+        notifyIntegrations()
 
         var nowPlayingInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
 
@@ -1350,6 +1411,7 @@ final class PlaybackViewModel {
         var nowPlayingInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         applyNowPlayingTiming(to: &nowPlayingInfo)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        notifyIntegrations()
     }
 
     // MARK: - Player State

@@ -482,3 +482,74 @@
 "lyrics.settings.dictionary_installed %lld %@" = "Installé · %1$lld entrées · %2$@";
 "lyrics.settings.dictionary_footer" = "Télécharge FreeDict/WikiDict (~64 000 entrées) localement pour des traductions de mots instantanées hors ligne sans surcoût RAM.";
 "sidebar.toggle" = "Afficher ou masquer la barre latérale";
+
+/* Custom & Global Shortcuts */
+"shortcut.global.section" = "Raccourcis globaux";
+"shortcut.global.enable" = "Activer les raccourcis globaux (arrière-plan)";
+"shortcut.global.footer" = "Utilise les raccourcis Carbon natifs de macOS — fonctionne en arrière-plan sans autorisation d’accessibilité. Échap pour annuler, Suppr pour effacer.";
+"shortcut.global.play_pause" = "Lecture / Pause";
+"shortcut.global.next_track" = "Titre suivant";
+"shortcut.global.previous_track" = "Titre précédent";
+"shortcut.global.like_track" = "Aimer / Ne plus aimer";
+"shortcut.global.show_window" = "Afficher / Masquer Glidify";
+"shortcut.global.switch_device" = "Changer de périphérique";
+"shortcut.app.section" = "Raccourcis de l’app";
+"shortcut.recording" = "Appuyez…";
+"shortcut.unassigned" = "Aucun";
+"shortcut.reset_item" = "Réinitialiser";
+"shortcut.reset_all" = "Valeurs par défaut";
+"shortcut.conflict %@" = "Déjà utilisé par %@";
+
+/* Integrations */
+"preferences.integrations" = "Intégrations";
+"discord.settings.enable" = "Activer Discord Rich Presence";
+"discord.settings.status" = "Statut";
+"discord.settings.app_id" = "ID d’application Discord";
+"discord.settings.portal_link" = "Ouvrir le portail Discord Developer";
+"discord.settings.reconnect" = "Reconnecter";
+"discord.settings.footer" = "Connexion directe locale via IPC à Discord (aucun serveur externe). Le statut est effacé en pause et à la fermeture.";
+"discord.status.disabled" = "Désactivé";
+"discord.status.missing_app_id" = "Saisir l’ID d’app";
+"discord.status.waiting" = "En attente de Discord…";
+"discord.status.connecting" = "Connexion…";
+"discord.status.connected" = "Connecté";
+"discord.error.handshake" = "Échec du handshake IPC Discord.";
+"discord.error.no_reply" = "Aucune réponse de l’IPC Discord.";
+"discord.error.rejected" = "Discord a refusé la connexion IPC.";
+"lastfm.settings.enable" = "Activer le scrobbling Last.fm";
+"lastfm.settings.credentials" = "Identifiants API";
+"lastfm.settings.account" = "Compte";
+"lastfm.settings.api_key" = "Clé API";
+"lastfm.settings.api_secret" = "Secret partagé";
+"lastfm.settings.get_key" = "Créer un compte API Last.fm";
+"lastfm.settings.connect" = "Connecter Last.fm";
+"lastfm.settings.finish_auth" = "Terminer la connexion";
+"lastfm.settings.footer" = "Les identifiants et la session sont stockés dans le trousseau. Envoie Now Playing et scrobble après 50 % du titre ou 4 min (≥ 30 s).";
+"lastfm.error.missing_credentials" = "Enregistrez d’abord votre clé API et votre secret Last.fm.";
+"lastfm.error.token" = "Impossible d’obtenir un jeton Last.fm.";
+"lastfm.error.no_pending_token" = "Lancez d’abord l’autorisation dans le navigateur.";
+"lastfm.error.session" = "Impossible de créer la session Last.fm. Vérifiez l’autorisation dans le navigateur.";
+
+/* Command Palette & Lyrics Offset */
+"menu.command_palette" = "Palette de commandes";
+"palette.placeholder" = "Rechercher titres, playlists, commandes…";
+"palette.placeholder.playlist" = "Choisir une playlist…";
+"palette.placeholder.device" = "Choisir un périphérique…";
+"palette.empty" = "Aucune commande ou élément correspondant";
+"palette.section.commands" = "Commandes";
+"palette.section.navigate" = "Navigation";
+"palette.section.tracks" = "Titres";
+"palette.section.devices" = "Périphériques";
+"palette.section.add_to_playlist %@" = "Ajouter « %@ » à une playlist";
+"palette.badge.active" = "Actif";
+"palette.action.search_spotify %@" = "Rechercher « %@ » sur Spotify";
+"palette.cmd.add_to_playlist" = "Ajouter le titre à une playlist…";
+"palette.cmd.switch_device" = "Changer de périphérique…";
+"palette.cmd.lyrics_earlier" = "Paroles plus tôt (+0,1 s)";
+"palette.cmd.lyrics_later" = "Paroles plus tard (−0,1 s)";
+"lyrics.offset.reset" = "Réinitialiser le décalage des paroles";
+"lyrics.settings.timing_section" = "Calibration du timing";
+"lyrics.settings.global_offset" = "Décalage global";
+"lyrics.settings.saved_track_offsets" = "Décalages par titre enregistrés";
+"lyrics.settings.clear_track_offsets" = "Tout effacer";
+"lyrics.settings.timing_footer" = "Une valeur positive affiche les paroles plus tôt (si le texte est en retard) ; négative plus tard. Les réglages par titre s’ajoutent au décalage global.";

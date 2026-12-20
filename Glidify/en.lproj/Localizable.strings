@@ -482,3 +482,74 @@
 "lyrics.settings.dictionary_installed %lld %@" = "Installed · %1$lld entries · %2$@";
 "lyrics.settings.dictionary_footer" = "Downloads the FreeDict/WikiDict (~64,000 entries) locally for instant offline word translations, IPA, and senses with zero RAM overhead.";
 "sidebar.toggle" = "Show or Hide Sidebar";
+
+/* Custom & Global Shortcuts */
+"shortcut.global.section" = "Global Shortcuts";
+"shortcut.global.enable" = "Enable global shortcuts (background)";
+"shortcut.global.footer" = "Uses native macOS Carbon hotkeys — works even when Glidify is in the background without Accessibility permission. Press Esc to cancel or Backspace to unassign.";
+"shortcut.global.play_pause" = "Play / Pause";
+"shortcut.global.next_track" = "Next Track";
+"shortcut.global.previous_track" = "Previous Track";
+"shortcut.global.like_track" = "Like / Unlike Track";
+"shortcut.global.show_window" = "Show / Hide Glidify";
+"shortcut.global.switch_device" = "Switch Output Device";
+"shortcut.app.section" = "App Shortcuts";
+"shortcut.recording" = "Press keys…";
+"shortcut.unassigned" = "None";
+"shortcut.reset_item" = "Reset to default";
+"shortcut.reset_all" = "Reset Defaults";
+"shortcut.conflict %@" = "Already assigned to %@";
+
+/* Integrations */
+"preferences.integrations" = "Integrations";
+"discord.settings.enable" = "Enable Discord Rich Presence";
+"discord.settings.status" = "Status";
+"discord.settings.app_id" = "Discord App ID";
+"discord.settings.portal_link" = "Open Discord Developer Portal";
+"discord.settings.reconnect" = "Reconnect";
+"discord.settings.footer" = "Connects directly to your local Discord app over IPC (zero external servers). Status clears automatically when paused or on quit.";
+"discord.status.disabled" = "Disabled";
+"discord.status.missing_app_id" = "Enter App ID";
+"discord.status.waiting" = "Waiting for Discord…";
+"discord.status.connecting" = "Connecting…";
+"discord.status.connected" = "Connected";
+"discord.error.handshake" = "Could not send Discord IPC handshake.";
+"discord.error.no_reply" = "Discord IPC did not respond.";
+"discord.error.rejected" = "Discord rejected the IPC connection.";
+"lastfm.settings.enable" = "Enable Last.fm scrobbling";
+"lastfm.settings.credentials" = "API Credentials";
+"lastfm.settings.account" = "Account";
+"lastfm.settings.api_key" = "API Key";
+"lastfm.settings.api_secret" = "Shared Secret";
+"lastfm.settings.get_key" = "Create a Last.fm API account";
+"lastfm.settings.connect" = "Connect Last.fm";
+"lastfm.settings.finish_auth" = "Finish Sign-In";
+"lastfm.settings.footer" = "Credentials and session key are stored in Keychain. Sends Now Playing updates and scrobbles after 50% of the track or 4 minutes (tracks ≥ 30 s).";
+"lastfm.error.missing_credentials" = "Save your Last.fm API key and shared secret first.";
+"lastfm.error.token" = "Could not get a Last.fm authorization token.";
+"lastfm.error.no_pending_token" = "Start authorization in your browser first.";
+"lastfm.error.session" = "Could not create a Last.fm session. Make sure you clicked Allow in the browser.";
+
+/* Command Palette & Lyrics Offset */
+"menu.command_palette" = "Command Palette";
+"palette.placeholder" = "Search songs, playlists, commands…";
+"palette.placeholder.playlist" = "Choose a playlist…";
+"palette.placeholder.device" = "Choose an output device…";
+"palette.empty" = "No matching commands or items";
+"palette.section.commands" = "Commands";
+"palette.section.navigate" = "Navigate";
+"palette.section.tracks" = "Songs";
+"palette.section.devices" = "Output Devices";
+"palette.section.add_to_playlist %@" = "Add “%@” to Playlist";
+"palette.badge.active" = "Active";
+"palette.action.search_spotify %@" = "Search Spotify for “%@”";
+"palette.cmd.add_to_playlist" = "Add Current Track to Playlist…";
+"palette.cmd.switch_device" = "Switch Output Device…";
+"palette.cmd.lyrics_earlier" = "Lyrics Earlier (+0.1s)";
+"palette.cmd.lyrics_later" = "Lyrics Later (−0.1s)";
+"lyrics.offset.reset" = "Reset lyrics timing offset";
+"lyrics.settings.timing_section" = "Timing Calibration";
+"lyrics.settings.global_offset" = "Global Offset";
+"lyrics.settings.saved_track_offsets" = "Saved per-track offsets";
+"lyrics.settings.clear_track_offsets" = "Clear All";
+"lyrics.settings.timing_footer" = "Positive shifts lyrics earlier (use when text lags behind audio); negative shifts later. Individual track tweaks add on top of the global offset.";

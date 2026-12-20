@@ -529,7 +529,6 @@ private struct EQCrossfadeCard: View {
 
     @State private var crossfadeExpand: CGFloat = 0
     @State private var contentHeight: CGFloat = 82
-    @State private var isHoveringSlider = false
 
     var body: some View {
         EQGlassCard(verticalPadding: 15) {
@@ -553,7 +552,6 @@ private struct EQCrossfadeCard: View {
                         EQCrossfadeBody(
                             progress: crossfadeExpand,
                             settings: settings,
-                            isHoveringSlider: $isHoveringSlider,
                             onMeasuredHeight: { newHeight in
                                 let settled = crossfadeExpand < 0.01 || abs(crossfadeExpand - 1) < 0.01
                                 if settled && newHeight > 10 && abs(newHeight - contentHeight) > 0.5 {
@@ -583,7 +581,6 @@ private struct EQCrossfadeCard: View {
 private struct EQCrossfadeBody: View, Animatable {
     var progress: CGFloat
     @Bindable var settings: AudioSettingsController
-    @Binding var isHoveringSlider: Bool
     let onMeasuredHeight: (CGFloat) -> Void
 
     var animatableData: CGFloat {
@@ -600,33 +597,23 @@ private struct EQCrossfadeBody: View, Animatable {
             HStack(spacing: 6) {
                 Text(String(localized: "eq.crossfade_duration"))
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(isHoveringSlider ? 0.90 : 0.58))
+                    .foregroundStyle(.white.opacity(0.58))
                 Text(String(format: "%.0f s", settings.crossfadeDuration))
                     .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(isHoveringSlider ? 1.0 : 0.94))
+                    .foregroundStyle(.white.opacity(0.94))
                     .contentTransition(.numericText())
             }
             .opacity(p1)
             .offset(y: (1 - p1) * -6)
 
-            ZStack {
-                Capsule()
-                    .fill(.white.opacity(isHoveringSlider ? 0.11 : 0.0))
-                    .frame(height: 22)
-                    .padding(.horizontal, -6)
-                    .allowsHitTesting(false)
-
-                Slider(
-                    value: Binding(
-                        get: { settings.crossfadeDuration },
-                        set: { settings.crossfadeDuration = $0.rounded() },
-                    ),
-                    in: 1 ... 12,
-                )
-                .tint(.white.opacity(isHoveringSlider ? 1.0 : 0.88))
-            }
-            .onHover { isHoveringSlider = $0 }
-            .animation(.easeOut(duration: 0.14), value: isHoveringSlider)
+            Slider(
+                value: Binding(
+                    get: { settings.crossfadeDuration },
+                    set: { settings.crossfadeDuration = $0.rounded() },
+                ),
+                in: 1 ... 12,
+            )
+            .tint(.white.opacity(0.88))
             .opacity(p2)
             .scaleEffect(x: 0.985 + 0.015 * p2, y: 0.92 + 0.08 * p2, anchor: .top)
             .offset(y: (1 - p2) * -8)
@@ -660,25 +647,21 @@ private struct EQGainRow: View {
     let gainOnRGB: EQSRGB
     let onReset: () -> Void
 
-    @State private var isHoveringSlider = false
-
     var body: some View {
-        let hoverLit = isHoveringSlider && eqActive
-        let gainBaseRGB = eqLerpSRGB(offFillRGB, gainOnRGB, eqProgress)
-        let gainTintRGB = eqLerpSRGB(gainBaseRGB, .white, hoverLit ? 0.34 : 0.0)
+        let gainTintRGB = eqLerpSRGB(offFillRGB, gainOnRGB, eqProgress)
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(String(localized: "eq.gain"))
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(eqLerp(0.34, hoverLit ? 0.90 : 0.62, eqProgress)))
+                    .foregroundStyle(.white.opacity(eqLerp(0.34, 0.62, eqProgress)))
                     .onTapGesture(count: 2) {
                         guard eqActive else { return }
                         settings.eqPreampDb = 0
                     }
                 Text(formatSignedDb(settings.eqPreampDb))
                     .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(eqLerp(0.38, hoverLit ? 1.0 : 0.94, eqProgress)))
+                    .foregroundStyle(.white.opacity(eqLerp(0.38, 0.94, eqProgress)))
                     .contentTransition(.numericText())
                     .onTapGesture(count: 2) {
                         guard eqActive else { return }
@@ -693,34 +676,23 @@ private struct EQGainRow: View {
                 .animation(.easeInOut(duration: 0.18), value: settings.isModifiedFromFlat)
             }
             .frame(height: 26)
-            .animation(.easeOut(duration: 0.14), value: hoverLit)
 
-            ZStack {
-                Capsule()
-                    .fill(.white.opacity(hoverLit ? 0.11 : 0.0))
-                    .frame(height: 22)
-                    .padding(.horizontal, -6)
-                    .allowsHitTesting(false)
-                    .animation(.easeOut(duration: 0.14), value: hoverLit)
-
-                Slider(
-                    value: Binding(
-                        get: { settings.eqPreampDb },
-                        set: {
-                            guard settings.eqEnabled else { return }
-                            settings.eqPreampDb = ($0 * 2.0).rounded() / 2.0
-                        },
-                    ),
-                    in: -12 ... 12,
-                )
-                .tint(gainTintRGB.color)
-                .opacity(eqLerp(0.36, 1.0, eqProgress))
-                .allowsHitTesting(eqActive)
-                .focusable(false)
-                .transaction { $0.animation = nil }
-                .help("Double-click Gain label to reset to 0.0 dB")
-            }
-            .onHover { isHoveringSlider = $0 }
+            Slider(
+                value: Binding(
+                    get: { settings.eqPreampDb },
+                    set: {
+                        guard settings.eqEnabled else { return }
+                        settings.eqPreampDb = ($0 * 2.0).rounded() / 2.0
+                    },
+                ),
+                in: -12 ... 12,
+            )
+            .tint(gainTintRGB.color)
+            .opacity(eqLerp(0.36, 1.0, eqProgress))
+            .allowsHitTesting(eqActive)
+            .focusable(false)
+            .transaction { $0.animation = nil }
+            .help("Double-click Gain label to reset to 0.0 dB")
         }
     }
 
@@ -735,10 +707,8 @@ private struct EQPitchCard: View {
     @Bindable var settings: AudioSettingsController
     let accentRGB: EQSRGB
 
-    @State private var isHoveringSlider = false
-
     var body: some View {
-        let pitchTint = eqLerpSRGB(EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92), .white, isHoveringSlider ? 0.34 : 0.0).color
+        let pitchTint = EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92).color
         return EQGlassCard(verticalPadding: 15) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
@@ -759,26 +729,17 @@ private struct EQPitchCard: View {
                 HStack(spacing: 12) {
                     Image(systemName: "pianokeys")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(isHoveringSlider ? 1.0 : 0.80))
+                        .foregroundStyle(.white.opacity(0.80))
                         .frame(width: 20)
 
-                    ZStack {
-                        Capsule()
-                            .fill(.white.opacity(isHoveringSlider ? 0.11 : 0.0))
-                            .frame(height: 22)
-                            .padding(.horizontal, -6)
-                            .allowsHitTesting(false)
-
-                        Slider(
-                            value: Binding(
-                                get: { settings.pitchSemitones },
-                                set: { settings.pitchSemitones = $0.rounded() },
-                            ),
-                            in: -12 ... 12,
-                        )
-                        .tint(pitchTint)
-                    }
-                    .onHover { isHoveringSlider = $0 }
+                    Slider(
+                        value: Binding(
+                            get: { settings.pitchSemitones },
+                            set: { settings.pitchSemitones = $0.rounded() },
+                        ),
+                        in: -12 ... 12,
+                    )
+                    .tint(pitchTint)
 
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
@@ -788,12 +749,12 @@ private struct EQPitchCard: View {
                         let p = Int(settings.pitchSemitones.rounded())
                         Text(p > 0 ? "+\(p)" : "\(p)")
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(p == 0 ? (isHoveringSlider ? 0.96 : 0.80) : 0.98))
+                            .foregroundStyle(.white.opacity(p == 0 ? 0.80 : 0.98))
                             .frame(width: 44, height: 26)
                             .background(
                                 Capsule()
-                                    .fill(.white.opacity(p == 0 ? (isHoveringSlider ? 0.16 : 0.11) : 0.22))
-                                    .overlay(Capsule().strokeBorder(.white.opacity(p == 0 ? (isHoveringSlider ? 0.22 : 0.14) : 0.28), lineWidth: 0.75)),
+                                    .fill(.white.opacity(p == 0 ? 0.11 : 0.22))
+                                    .overlay(Capsule().strokeBorder(.white.opacity(p == 0 ? 0.14 : 0.28), lineWidth: 0.75)),
                             )
                             .contentTransition(.numericText())
                     }
@@ -802,7 +763,6 @@ private struct EQPitchCard: View {
                     .focusEffectDisabled()
                     .help("Click to reset pitch to 0")
                 }
-                .animation(.easeOut(duration: 0.14), value: isHoveringSlider)
 
                 Text(String(localized: "eq.pitch_hint"))
                     .font(.system(size: 11))
@@ -1340,7 +1300,6 @@ private struct EQVerticalBandColumn: View {
         let p = max(0.0, min(1.0, enabledProgress))
         let isLit = (isHovering || isHighlighted)
         let labelOpacity = eqLerp(0.34, isLit ? 1.0 : 0.78, p)
-        let sliderRGB = (isLit && isInteractive) ? eqLerpSRGB(trackFillRGB, .white, 0.34) : trackFillRGB
         let sliderAlpha = eqLerp(0.38, 1.0, p)
 
         VStack(spacing: 6) {
@@ -1350,25 +1309,17 @@ private struct EQVerticalBandColumn: View {
                 .frame(height: 13)
                 .animation(.easeOut(duration: 0.12), value: isLit)
 
-            ZStack {
-                Capsule()
-                    .fill(.white.opacity(isLit && isInteractive ? 0.11 : 0.0))
-                    .frame(width: 24, height: 112)
-                    .allowsHitTesting(false)
-                    .animation(.easeOut(duration: 0.14), value: isLit && isInteractive)
-
-                NativeVerticalEQSlider(
-                    value: valueDb,
-                    isInteractive: isInteractive,
-                    trackFillRGB: sliderRGB,
-                    alphaValue: sliderAlpha,
-                    forceColorSnap: p <= 0.001 || p >= 0.999 || isLit,
-                    onChange: onChange,
-                    onDragChanged: onDragChanged,
-                )
-                .frame(width: 30, height: 116)
-                .allowsHitTesting(isInteractive)
-            }
+            NativeVerticalEQSlider(
+                value: valueDb,
+                isInteractive: isInteractive,
+                trackFillRGB: trackFillRGB,
+                alphaValue: sliderAlpha,
+                forceColorSnap: p <= 0.001 || p >= 0.999,
+                onChange: onChange,
+                onDragChanged: onDragChanged,
+            )
+            .frame(width: 30, height: 116)
+            .allowsHitTesting(isInteractive)
             .onHover { isHovering = $0 }
 
             Text(verbatim: label)

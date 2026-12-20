@@ -94,6 +94,7 @@ final class AppKitPanelShellState {
     var trailingReservedWidthOverride: CGFloat?
     var searchWidthOverride: CGFloat?
     var isTopBarCompact = false
+    var actionsPillWidth: CGFloat = 104
 
     init(
         isSidebarVisible: Bool,
@@ -153,6 +154,7 @@ final class AppKitPanelShellState {
         if isFilteringFavorites != source.isFilteringFavorites { isFilteringFavorites = source.isFilteringFavorites }
         if favoritesFilter != source.favoritesFilter { favoritesFilter = source.favoritesFilter }
         if isTopBarCompact != source.isTopBarCompact { isTopBarCompact = source.isTopBarCompact }
+        if abs(actionsPillWidth - source.actionsPillWidth) > 0.5 { actionsPillWidth = source.actionsPillWidth }
     }
 }
 
@@ -815,6 +817,19 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                     onSubmit: onSubmit,
                 ),
             )
+            shell.actionsHost.rootView = inject(
+                AppKitFloatingActionsView(
+                    state: state,
+                    onWidthChanged: { [weak shell, weak state] measured in
+                        let bleed = AppKitPanelMetrics.floatingBleed
+                        shell?.actionsHost.activeTrailingWidth = max(60, measured) + bleed * 2
+                        DispatchQueue.main.async { [weak state] in
+                            guard let state, abs(state.actionsPillWidth - measured) > 1.0 else { return }
+                            state.actionsPillWidth = measured
+                        }
+                    },
+                ),
+            )
             shell.compactNavHost.rootView = inject(
                 AppKitFloatingCompactNavView(state: state),
             )
@@ -936,10 +951,12 @@ private struct AppKitTwoColPaneView: View {
                 leadingTrafficLightOffset: trafficClearance,
                 searchWidth: searchW,
                 showSearchPill: false,
+                showActionsPill: false,
                 showCompactSidebarNav: false,
                 paneScope: .twoColumn,
                 animateSectionChanges: state.animateTwoColSwitch,
                 trailingSearchReservedWidth: reservedTrailing,
+                trailingActionsReservedWidth: state.actionsPillWidth,
                 sidebarVisibleOverride: state.isSidebarVisible,
                 inspectorPresentedOverride: state.isInspectorPresented,
                 compactAlbumSort: state.isTopBarCompact,
@@ -964,10 +981,12 @@ private struct AppKitTwoColTopBarOnlyView: View {
             leadingTrafficLightOffset: trafficClearance,
             searchWidth: searchW,
             showSearchPill: false,
+            showActionsPill: false,
             showCompactSidebarNav: false,
             paneScope: .twoColumn,
             animateSectionChanges: state.animateTwoColSwitch,
             trailingSearchReservedWidth: reservedTrailing,
+            trailingActionsReservedWidth: state.actionsPillWidth,
             sidebarVisibleOverride: state.isSidebarVisible,
             inspectorPresentedOverride: state.isInspectorPresented,
             onSubmitSearch: onSubmitSearch,
@@ -988,10 +1007,12 @@ private struct AppKitThreeColTopBarOnlyView: View {
             leadingTrafficLightOffset: 0,
             searchWidth: searchW,
             showSearchPill: false,
+            showActionsPill: false,
             showCompactSidebarNav: false,
             paneScope: .threeColumn,
             animateSectionChanges: state.animateThreeColSwitch,
             trailingSearchReservedWidth: reservedTrailing,
+            trailingActionsReservedWidth: state.actionsPillWidth,
             sidebarVisibleOverride: state.isSidebarVisible,
             inspectorPresentedOverride: state.isInspectorPresented,
             onSubmitSearch: onSubmitSearch,
@@ -1048,10 +1069,12 @@ private struct AppKitThreeColPaneView: View {
                 leadingTrafficLightOffset: 0,
                 searchWidth: searchW,
                 showSearchPill: false,
+                showActionsPill: false,
                 showCompactSidebarNav: false,
                 paneScope: .threeColumn,
                 animateSectionChanges: state.animateThreeColSwitch,
                 trailingSearchReservedWidth: reservedTrailing,
+                trailingActionsReservedWidth: state.actionsPillWidth,
                 sidebarVisibleOverride: state.isSidebarVisible,
                 inspectorPresentedOverride: state.isInspectorPresented,
                 compactAlbumSort: state.isTopBarCompact,
@@ -1179,6 +1202,22 @@ private struct AppKitFloatingSearchView: View {
     }
 }
 
+private struct AppKitFloatingActionsView: View {
+    let state: AppKitPanelShellState
+    let onWidthChanged: (CGFloat) -> Void
+
+    var body: some View {
+        DetailTopBarActionsPill(scale: state.uiScale, paneScope: nil, animateLayoutChanges: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                onWidthChanged(newWidth)
+            }
+            .padding(AppKitPanelMetrics.floatingBleed)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
 private struct AppKitFloatingCompactNavView: View {
     let state: AppKitPanelShellState
 
@@ -1273,6 +1312,7 @@ final class AppKitPanelShellView: NSView {
     let inspectorHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var nowPlayingBarView = NSView()
     let searchHost = TrailingPassThroughHostingView(rootView: AnyView(EmptyView()))
+    let actionsHost = TrailingPassThroughHostingView(rootView: AnyView(EmptyView()))
     let compactNavHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     let toggleButtonHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
 
@@ -1352,6 +1392,7 @@ final class AppKitPanelShellView: NSView {
     private var reflowTargetInspectorFrame: NSRect = .zero
     private var reflowTargetBarFrame: NSRect = .zero
     private var reflowTargetToggleFrame: NSRect = .zero
+    private var reflowTargetActionsFrame: NSRect = .zero
     private var reflowGeneration: UInt64 = 0
 
     override var isFlipped: Bool { true }
@@ -1386,7 +1427,7 @@ final class AppKitPanelShellView: NSView {
             (nativeStartpageHost, "start"), (nativeFavoritesHost, "fav"), (nativeQueueHost, "queue"),
             (nativeAlbumHost, "album"), (nativePlaylistHost, "playlist"), (nativeArtistHost, "artist"),
             (libraryHost, "library"), (sidebarHost, "sidebar"), (inspectorHost, "inspector"),
-            (searchHost, "search"), (compactNavHost, "compactNav"),
+            (searchHost, "search"), (actionsHost, "actions"), (compactNavHost, "compactNav"),
             (toggleButtonHost, "toggle"),
         ]
         for (h, n) in profileNames { h.profileName = n }
@@ -1405,6 +1446,7 @@ final class AppKitPanelShellView: NSView {
             sidebarHost,
             inspectorHost,
             searchHost,
+            actionsHost,
             compactNavHost,
             toggleButtonHost,
         ]
@@ -1422,6 +1464,7 @@ final class AppKitPanelShellView: NSView {
         libraryHost.safeAreaRegions = []
         inspectorHost.safeAreaRegions = []
         searchHost.safeAreaRegions = []
+        actionsHost.safeAreaRegions = []
         compactNavHost.safeAreaRegions = []
         toggleButtonHost.safeAreaRegions = []
 
@@ -1451,6 +1494,7 @@ final class AppKitPanelShellView: NSView {
         sidebarHost.layer?.masksToBounds = true
         inspectorHost.layer?.masksToBounds = true
         searchHost.layer?.masksToBounds = false
+        actionsHost.layer?.masksToBounds = false
         compactNavHost.layer?.masksToBounds = false
         toggleButtonHost.layer?.masksToBounds = false
 
@@ -1478,6 +1522,7 @@ final class AppKitPanelShellView: NSView {
         addSubview(inspectorHost)
         addSubview(nowPlayingBarView)
         addSubview(searchHost)
+        addSubview(actionsHost)
         addSubview(toggleButtonHost)
 
         wireDividers()
@@ -1927,6 +1972,7 @@ final class AppKitPanelShellView: NSView {
             applyFrame(libraryDrawerView, reflowTargetLibraryDrawerFrame)
             applyFrame(inspectorHost, reflowTargetInspectorFrame)
             applyFrame(nowPlayingBarView, reflowTargetBarFrame)
+            applyFrame(actionsHost, reflowTargetActionsFrame)
             applyFrame(toggleButtonHost, reflowTargetToggleFrame)
             applyBackdropFrame(reflowTargetBackdropFrame)
             if let native = activeNativeView {
@@ -1964,6 +2010,20 @@ final class AppKitPanelShellView: NSView {
             applyFrame(inspectorHost, NSRect(x: rightX, y: 0, width: reflowInspTotalW, height: H))
             applyBackdropFrame(NSRect(x: groupX, y: 0, width: groupW, height: 315))
             applyFrame(nowPlayingBarView, NSRect(x: groupX + (barRegionW - barHostW) * 0.5, y: H - barHostH, width: barHostW, height: barHostH))
+            let inspProgress = reflowInspTotalW > 1 ? min(1, max(0, (bounds.width - rightX) / reflowInspTotalW)) : (isInspectorPresented ? 1 : 0)
+            let closedSearchW = currentClampedSearchW ?? ((inspectorTier == .regular ? 226 : 268) * uiScale)
+            let reservedSearchW = closedSearchW * (1 - inspProgress)
+            let actionsGapW = (10 * uiScale) * (1 - inspProgress)
+            let liveActionsTrailingX = rightX - 12 * uiScale - reservedSearchW - actionsGapW
+            applyFrame(
+                actionsHost,
+                NSRect(
+                    x: liveActionsTrailingX - reflowTargetActionsFrame.width + AppKitPanelMetrics.floatingBleed,
+                    y: reflowTargetActionsFrame.minY,
+                    width: reflowTargetActionsFrame.width,
+                    height: reflowTargetActionsFrame.height,
+                ),
+            )
             pushReflowTopBarWidths(rightX: rightX)
 
             if reflowContentIsThreeColumn {
@@ -2056,7 +2116,7 @@ final class AppKitPanelShellView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Clear any leftover GPU position springs so stepContentReflow owns every panel frame cleanly.
-        for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, inspectorHost, nowPlayingBarView] {
+        for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, inspectorHost, nowPlayingBarView, actionsHost] {
             v.layer?.removeAnimation(forKey: "panelPos")
             v.layer?.removeAnimation(forKey: "panelAlpha")
             v.alphaValue = 1
@@ -2290,6 +2350,17 @@ final class AppKitPanelShellView: NSView {
         )
         searchHost.activeTrailingWidth = searchW + bleed * 2
 
+        let actionsTrailingX = isInspectorPresented
+            ? (W - inspTotalW - 12 * s)
+            : (W - 12 * s - searchW - 10 * s)
+        let maxActionsW = 240 * s
+        let actionsFrame = NSRect(
+            x: actionsTrailingX - maxActionsW - bleed,
+            y: searchY - bleed,
+            width: maxActionsW + bleed * 2,
+            height: searchH + bleed * 2,
+        )
+
         let toggleX: CGFloat = if isSidebarVisible {
             max(84, sidebarW - 46 * s)
         } else if isThreeColumn {
@@ -2322,7 +2393,7 @@ final class AppKitPanelShellView: NSView {
             lastLayoutThreeColumn = isThreeColumn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarView, searchHost, compactNavHost, toggleButtonHost] {
+            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarView, searchHost, actionsHost, compactNavHost, toggleButtonHost] {
                 if v.layer?.animationKeys()?.isEmpty == false {
                     v.layer?.removeAnimation(forKey: "panelPos")
                     v.layer?.removeAnimation(forKey: "panelAlpha")
@@ -2383,6 +2454,7 @@ final class AppKitPanelShellView: NSView {
 
             applyFrame(nowPlayingBarView, barFrame)
             applyFrame(searchHost, searchFrame)
+            applyFrame(actionsHost, actionsFrame)
             if compactNavHost.isHidden != isSidebarVisible { compactNavHost.isHidden = isSidebarVisible }
             if !isSidebarVisible {
                 applyFrame(compactNavHost, compactFrame)
@@ -2457,6 +2529,7 @@ final class AppKitPanelShellView: NSView {
             animateSpringPosition(libraryDrawerView, toFrame: libraryDrawerFrame, spec: .library)
             animateSpringPosition(inspectorHost, toFrame: inspectorFrame, spec: .inspector)
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .library)
+            animateSpringPosition(actionsHost, toFrame: actionsFrame, spec: .inspector)
             animateSpringPosition(nowPlayingBarView, toFrame: barFrame, spec: barMovedBySidebar ? .sidebar : .inspector)
         } else {
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .sidebar)
@@ -2619,6 +2692,7 @@ final class AppKitPanelShellView: NSView {
             reflowTargetInspectorFrame = inspectorFrame
             reflowTargetBarFrame = barFrame
             reflowTargetToggleFrame = toggleFrame
+            reflowTargetActionsFrame = actionsFrame
 
             startContentReflow(
                 targetLeft: sidebarEndX,

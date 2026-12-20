@@ -20,7 +20,14 @@ final class LyricsPreferences {
     private enum Keys {
         static let geniusTranslateToRussian = "lyricsGeniusTranslateToRussian"
         static let dualSubtitlesEnabled = "lyricsDualSubtitlesEnabled"
+        static let globalOffsetMs = "lyricsGlobalOffsetMs.v1"
+        static let perTrackOffsetsMs = "lyricsPerTrackOffsetsMs.v1"
     }
+
+    static let minOffsetMs = -10_000
+    static let maxOffsetMs = 10_000
+    static let minGlobalOffsetMs = -5_000
+    static let maxGlobalOffsetMs = 5_000
 
     var geniusTranslateToRussian: Bool {
         didSet { UserDefaults.standard.set(geniusTranslateToRussian, forKey: Keys.geniusTranslateToRussian) }
@@ -30,10 +37,79 @@ final class LyricsPreferences {
         didSet { UserDefaults.standard.set(dualSubtitlesEnabled, forKey: Keys.dualSubtitlesEnabled) }
     }
 
+    /// Global default lyric timing offset (milliseconds). Positive shifts lyrics earlier.
+    var globalOffsetMs: Int {
+        didSet {
+            let clamped = max(Self.minGlobalOffsetMs, min(Self.maxGlobalOffsetMs, globalOffsetMs))
+            if globalOffsetMs != clamped {
+                globalOffsetMs = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Keys.globalOffsetMs)
+        }
+    }
+
+    /// Individual lyric sync offsets (milliseconds) keyed by track ID, added on top of `globalOffsetMs`.
+    private(set) var perTrackOffsetsMs: [String: Int]
+
     private init() {
         let defaults = UserDefaults.standard
         geniusTranslateToRussian = defaults.object(forKey: Keys.geniusTranslateToRussian) as? Bool ?? true
         dualSubtitlesEnabled = defaults.object(forKey: Keys.dualSubtitlesEnabled) as? Bool ?? false
+        globalOffsetMs = max(
+            Self.minGlobalOffsetMs,
+            min(Self.maxGlobalOffsetMs, defaults.integer(forKey: Keys.globalOffsetMs)),
+        )
+        if let data = defaults.data(forKey: Keys.perTrackOffsetsMs),
+           let decoded = try? JSONDecoder().decode([String: Int].self, from: data)
+        {
+            perTrackOffsetsMs = decoded
+        } else {
+            perTrackOffsetsMs = [:]
+        }
+    }
+
+    /// Effective offset for a track (global default + per-track fine-tuning).
+    func offsetMs(for trackId: String?) -> Int {
+        globalOffsetMs + perTrackOffsetMs(for: trackId)
+    }
+
+    func perTrackOffsetMs(for trackId: String?) -> Int {
+        guard let trackId, !trackId.isEmpty else { return 0 }
+        return perTrackOffsetsMs[trackId] ?? 0
+    }
+
+    func setOffsetMs(_ ms: Int, for trackId: String?) {
+        guard let trackId, !trackId.isEmpty else { return }
+        let clamped = max(Self.minOffsetMs, min(Self.maxOffsetMs, ms))
+        if clamped == 0 {
+            perTrackOffsetsMs.removeValue(forKey: trackId)
+        } else {
+            perTrackOffsetsMs[trackId] = clamped
+        }
+        persistOffsets()
+    }
+
+    func adjustOffset(by deltaMs: Int, for trackId: String?) {
+        setOffsetMs(perTrackOffsetMs(for: trackId) + deltaMs, for: trackId)
+    }
+
+    func resetOffset(for trackId: String?) {
+        setOffsetMs(0, for: trackId)
+    }
+
+    func clearAllPerTrackOffsets() {
+        perTrackOffsetsMs.removeAll()
+        persistOffsets()
+    }
+
+    private func persistOffsets() {
+        let defaults = UserDefaults.standard
+        if perTrackOffsetsMs.isEmpty {
+            defaults.removeObject(forKey: Keys.perTrackOffsetsMs)
+        } else if let data = try? JSONEncoder().encode(perTrackOffsetsMs) {
+            defaults.set(data, forKey: Keys.perTrackOffsetsMs)
+        }
     }
 }
 
