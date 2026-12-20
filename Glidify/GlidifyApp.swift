@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CursorSetCoalescer.install()
         if !GlidifyApp.hostsUnitTests {
             MenuBarPlayerController.shared.install()
+            AudioSettingsController.shared.pushToEngine()
             if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-expanded") || CommandLine.arguments.contains("--verify-menubar-glass") {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3.5))
@@ -122,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ends with the app's. Two seconds at most, since a PutState on a dead network waits
     /// fifteen.
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        AudioFXEngine.shared.shutdown()
         Task {
             async let soloist: Void = SoloistEngine.shared.stop()
             await LibrespotClient.shared.shutdown()

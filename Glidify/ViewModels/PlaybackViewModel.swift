@@ -505,6 +505,7 @@ final class PlaybackViewModel {
     /// index and its track, which the device starts at.
     func play(uri: String, trackIndex: Int? = nil, startingAtUri: String? = nil) async {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         // A track or a context alike: `ConnectCommand.Context` tells them apart.
         let directFallback = (trackIndex == nil && startingAtUri == nil) ? uri : nil
         await start(.play(uri: uri, trackIndex: trackIndex, trackUri: startingAtUri), directFallbackUri: directFallback)
@@ -793,6 +794,7 @@ final class PlaybackViewModel {
 
     func next() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         skip(.next)
     }
 
@@ -804,6 +806,7 @@ final class PlaybackViewModel {
     /// seek it stood for.
     func previous() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         skip(.previous) { [weak self] error in
             guard error.isNoPreviousTrack else { return }
             self?.seek(to: 0)
@@ -823,6 +826,7 @@ final class PlaybackViewModel {
     /// previous row starts the context from it.
     func play(queueRow row: QueueRow) {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         switch row {
         case .current:
             seek(to: 0)
@@ -880,6 +884,7 @@ final class PlaybackViewModel {
     /// is still starting on app launch, waits cleanly and retries rather than dropping the press.
     func resume() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
 

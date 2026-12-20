@@ -34,7 +34,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Glidify analyzes playback audio locally so the full-screen cover art can pulse in sync with the beat.</string>
+	<string>Glidify processes playback audio locally to power the Equalizer, volume normalization, and pitch controls.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 	<key>NSPrincipalClass</key>

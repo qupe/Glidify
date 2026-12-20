@@ -272,6 +272,7 @@ final class SoloistEngine {
         socket = nil
         wsPort = nil
         stopZeroconf()
+        AudioSettingsController.shared.pushToEngine()
 
         if exitStatus == 10 {
             SoloistInstaller.forget(in: Self.root)
@@ -299,6 +300,7 @@ final class SoloistEngine {
         wsPort = nil
         stopZeroconf()
         playsOnWhenReady = false
+        AudioFXEngine.shared.shutdown()
         guard let process else { return }
         self.process = nil
         process.terminate()
@@ -455,6 +457,7 @@ final class SoloistEngine {
         if loggedIn {
             restartsInARow = 0
             stopZeroconf()
+            AudioSettingsController.shared.pushToEngine()
             if currentVolumePercent == nil {
                 Task {
                     try? await socket?.send(.string(#"{"type":"command","command":"get_state"}"#))

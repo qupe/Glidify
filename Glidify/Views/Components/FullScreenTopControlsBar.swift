@@ -15,6 +15,7 @@ import SwiftUI
 enum FullScreenPlayerMode: Int, CaseIterable {
     case artwork
     case lyrics
+    case equalizer
     case sleepTimer
 }
 
@@ -72,11 +73,12 @@ final class FullScreenTopControlsNSView: NSView {
     private let togglesCapsule = GlassCapsuleContainer()
     private let dualLyricsBtn = CapsuleSymbolButton()
 
-    // Capsule 2: Exclusive mode switcher (Artwork / Lyrics / Sleep Timer)
+    // Capsule 2: Exclusive mode switcher (Artwork / Lyrics / Equalizer / Sleep Timer)
     private let modesCapsule = GlassCapsuleContainer()
     private let modePillLayer = CALayer()
     private let artworkBtn = CapsuleSymbolButton()
     private let lyricsBtn = CapsuleSymbolButton()
+    private let eqBtn = CapsuleSymbolButton()
     private let sleepBtn = CapsuleSymbolButton()
 
     // Capsule 3: Window controls (Native Full Screen / Close)
@@ -91,6 +93,7 @@ final class FullScreenTopControlsNSView: NSView {
     private static let symPhoto = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
     private static let symLyrics = NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: nil)
     private static let symLyricsFill = NSImage(systemSymbolName: "quote.bubble.fill", accessibilityDescription: nil)
+    private static let symEQ = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
     private static let symMoon = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
     private static let symMoonFill = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)
     private static let symMoonZzz = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
@@ -103,7 +106,7 @@ final class FullScreenTopControlsNSView: NSView {
     // Constant total width prevents SwiftUI overlay jumps while the contextual toggle slides out.
     var intrinsicBarSize: CGSize {
         let toggleW = capsulePad * 2 + itemWidth
-        let modeW = capsulePad * 2 + itemWidth * 3
+        let modeW = capsulePad * 2 + itemWidth * 4
         let winW = capsulePad * 2 + itemWidth * 2
         return CGSize(width: toggleW + groupGap + modeW + groupGap + winW, height: height)
     }
@@ -145,11 +148,15 @@ final class FullScreenTopControlsNSView: NSView {
         lyricsBtn.setAccessibilityLabel(String(localized: "full_screen_player.lyrics"))
         lyricsBtn.onClick = { [weak self] in self?.onSelectMode?(.lyrics) }
 
+        eqBtn.toolTip = String(localized: "eq.title")
+        eqBtn.setAccessibilityLabel(String(localized: "eq.title"))
+        eqBtn.onClick = { [weak self] in self?.onSelectMode?(.equalizer) }
+
         sleepBtn.toolTip = String(localized: "sleep_timer.title")
         sleepBtn.setAccessibilityLabel(String(localized: "sleep_timer.title"))
         sleepBtn.onClick = { [weak self] in self?.onSelectMode?(.sleepTimer) }
 
-        for btn in [artworkBtn, lyricsBtn, sleepBtn] {
+        for btn in [artworkBtn, lyricsBtn, eqBtn, sleepBtn] {
             modesCapsule.contentView.addSubview(btn)
         }
         addSubview(modesCapsule)
@@ -217,6 +224,15 @@ final class FullScreenTopControlsNSView: NSView {
         )
         lyricsBtn.toolTip = String(localized: hasLyrics ? "full_screen_player.lyrics" : "lyrics.unavailable")
 
+        eqBtn.configure(
+            symbol: Self.symEQ,
+            tint: mode == .equalizer ? activeInk : inactiveInk,
+            fillColor: .clear,
+            borderColor: .clear,
+            isEnabled: true,
+            animated: hasInitialized && modeChanged,
+        )
+
         let sleepSymbol = isSleepTimerActive ? Self.symMoonZzz : (mode == .sleepTimer ? Self.symMoonFill : Self.symMoon)
         sleepBtn.configure(
             symbol: sleepSymbol,
@@ -256,7 +272,7 @@ final class FullScreenTopControlsNSView: NSView {
 
     override func layout() {
         super.layout()
-        let modeW = capsulePad * 2 + itemWidth * 3
+        let modeW = capsulePad * 2 + itemWidth * 4
         let winW = capsulePad * 2 + itemWidth * 2
         let toggleW = capsulePad * 2 + itemWidth
 
@@ -269,7 +285,8 @@ final class FullScreenTopControlsNSView: NSView {
         modesCapsule.frame = NSRect(x: x, y: 0, width: modeW, height: height)
         artworkBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
         lyricsBtn.frame = NSRect(x: capsulePad + itemWidth, y: capsulePad, width: itemWidth, height: itemHeight)
-        sleepBtn.frame = NSRect(x: capsulePad + itemWidth * 2, y: capsulePad, width: itemWidth, height: itemHeight)
+        eqBtn.frame = NSRect(x: capsulePad + itemWidth * 2, y: capsulePad, width: itemWidth, height: itemHeight)
+        sleepBtn.frame = NSRect(x: capsulePad + itemWidth * 3, y: capsulePad, width: itemWidth, height: itemHeight)
 
         let shownToggleX = x - groupGap - toggleW
         togglesCapsule.frame = NSRect(x: shownToggleX, y: 0, width: toggleW, height: height)
@@ -289,7 +306,7 @@ final class FullScreenTopControlsNSView: NSView {
 
     private func updateTogglesCapsuleVisibility(animated: Bool) {
         let toggleW = capsulePad * 2 + itemWidth
-        let modeW = capsulePad * 2 + itemWidth * 3
+        let modeW = capsulePad * 2 + itemWidth * 4
         let winW = capsulePad * 2 + itemWidth * 2
         let modesX = bounds.width - winW - groupGap - modeW
         let shownX = modesX - groupGap - toggleW
@@ -352,7 +369,8 @@ final class FullScreenTopControlsNSView: NSView {
         let index: CGFloat = switch currentMode {
         case .artwork: 0
         case .lyrics: 1
-        case .sleepTimer: 2
+        case .equalizer: 2
+        case .sleepTimer: 3
         }
         let target = CGRect(
             x: capsulePad + index * itemWidth,
