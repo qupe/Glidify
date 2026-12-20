@@ -68,20 +68,14 @@ struct EqualizerFullScreenInlineView: View {
     @State private var isPresetMenuOpen = false
     @State private var presetAnchorRect: CGRect = .zero
     @State private var rootSize: CGSize = .zero
-    @State private var animFromBands: [Double] = [0, 0, 0, 0, 0, 0]
-    @State private var animToBands: [Double] = [0, 0, 0, 0, 0, 0]
-    @State private var animStartTime: CFTimeInterval = 0
-    @State private var animDuration: CFTimeInterval = 0.36
-    @State private var isAnimatingBands = false
-    @State private var animStopTask: Task<Void, Never>?
     @State private var eqActiveFrom: Double = 0
     @State private var eqActiveTo: Double = 0
     @State private var eqActiveStartTime: CFTimeInterval = 0
     @State private var isAnimatingEqActive = false
     @State private var eqActiveStopTask: Task<Void, Never>?
+    @State private var bandAnimVersion = 0
     @FocusState private var presetNameFocused: Bool
 
-    private static let bandAnimDuration: CFTimeInterval = 0.36
     private static let eqActiveAnimDuration: CFTimeInterval = 0.32
 
     /// Softened luminous accent derived from the current track palette so active
@@ -144,8 +138,6 @@ struct EqualizerFullScreenInlineView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { rootSize = $0 }
         .onAppear {
             saveBarExpand = isSavingPreset ? 1 : 0
-            animFromBands = settings.eqBandsDb
-            animToBands = settings.eqBandsDb
             let initialEqActive = settings.eqEnabled ? 1.0 : 0.0
             eqActiveFrom = initialEqActive
             eqActiveTo = initialEqActive
@@ -154,9 +146,6 @@ struct EqualizerFullScreenInlineView: View {
             }
         }
         .onDisappear {
-            animStopTask?.cancel()
-            animStopTask = nil
-            isAnimatingBands = false
             eqActiveStopTask?.cancel()
             eqActiveStopTask = nil
             isAnimatingEqActive = false
@@ -233,15 +222,17 @@ struct EqualizerFullScreenInlineView: View {
             selectedCustomId: settings.activeCustomPresetId,
             onSelectBuiltIn: { preset in
                 closePresetMenu()
-                let before = currentShownBands(at: CACurrentMediaTime())
-                settings.applyPreset(preset)
-                startBandAnimation(from: before, to: settings.eqBandsDb)
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    settings.applyPreset(preset)
+                }
+                bandAnimVersion &+= 1
             },
             onSelectCustom: { preset in
                 closePresetMenu()
-                let before = currentShownBands(at: CACurrentMediaTime())
-                settings.applyCustomPreset(preset)
-                startBandAnimation(from: before, to: settings.eqBandsDb)
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    settings.applyCustomPreset(preset)
+                }
+                bandAnimVersion &+= 1
             },
             onRequestSave: {
                 closePresetMenu()
@@ -374,12 +365,10 @@ struct EqualizerFullScreenInlineView: View {
                     .clipped()
                     .padding(.vertical, saveBarExpand > 0.01 ? 0 : -6)
 
-                // Single 60fps TimelineView drives Gain header/slider, Gaussian curve, dotted strip,
-                // and all 6 native AppKit vertical sliders in exact lockstep on preset switch,
-                // Reset, and ON/OFF toggle (0% CPU when idle).
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimatingBands && !isAnimatingEqActive)) { _ in
+                // TimelineView only runs during the 0.32s EQ ON/OFF color fade (0% CPU when idle).
+                // Sliders and curve animate directly via SwiftUI's native spring matching EQPitchCard.
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimatingEqActive)) { _ in
                     let now = CACurrentMediaTime()
-                    let shownBands = currentShownBands(at: now)
                     let eqProgress = currentEqActiveProgress(at: now)
                     let bandBaseRGB = eqLerpSRGB(offFillRGB, accentRGB, eqProgress)
 
@@ -391,14 +380,15 @@ struct EqualizerFullScreenInlineView: View {
                             offFillRGB: offFillRGB,
                             gainOnRGB: gainOnRGB,
                             onReset: {
-                                let before = currentShownBands(at: CACurrentMediaTime())
-                                settings.resetEQ()
-                                startBandAnimation(from: before, to: settings.eqBandsDb)
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                    settings.resetEQ()
+                                }
+                                bandAnimVersion &+= 1
                             },
                         )
 
                         EQResponseCurveView(
-                            bandVector: EQBandVector(array: shownBands),
+                            bandVector: EQBandVector(array: settings.eqBandsDb),
                             enabledProgress: eqProgress,
                             accentRGB: accentRGB,
                             draggingBand: $draggingBand,
@@ -416,21 +406,25 @@ struct EqualizerFullScreenInlineView: View {
                             ForEach(0 ..< AudioFXParameters.bandLabels.count, id: \.self) { index in
                                 EQVerticalBandColumn(
                                     label: AudioFXParameters.bandLabels[index],
-                                    valueDb: shownBands.indices.contains(index) ? shownBands[index] : 0,
+                                    valueDb: settings.eqBandsDb.indices.contains(index) ? settings.eqBandsDb[index] : 0,
+                                    animateVersion: bandAnimVersion,
                                     isInteractive: eqActive,
                                     enabledProgress: eqProgress,
                                     isHighlighted: draggingBand == index,
                                     trackFillRGB: bandBaseRGB,
                                     onChange: { db in
-                                        cancelBandAnimation()
                                         settings.setBand(index, db: db)
-                                        animFromBands = settings.eqBandsDb
-                                        animToBands = settings.eqBandsDb
+                                    },
+                                    onTrackClick: { db in
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                            settings.setBand(index, db: db)
+                                        }
                                     },
                                     onReset: {
-                                        let before = currentShownBands(at: CACurrentMediaTime())
-                                        settings.setBand(index, db: 0)
-                                        startBandAnimation(from: before, to: settings.eqBandsDb)
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                            settings.setBand(index, db: 0)
+                                        }
+                                        bandAnimVersion &+= 1
                                     },
                                     onDragChanged: { dragging in
                                         draggingBand = dragging ? index : (draggingBand == index ? nil : draggingBand)
@@ -470,42 +464,6 @@ struct EqualizerFullScreenInlineView: View {
             eqActiveFrom = settled
             eqActiveTo = settled
         }
-    }
-
-    private func currentShownBands(at now: CFTimeInterval) -> [Double] {
-        guard isAnimatingBands else { return settings.eqBandsDb }
-        let raw = (now - animStartTime) / max(animDuration, 0.05)
-        if raw >= 1.0 { return animToBands }
-        let t = max(0.0, raw)
-        let eased = 1.0 - pow(1.0 - t, 3.0)
-        return (0 ..< 6).map { i in
-            let a = animFromBands.indices.contains(i) ? animFromBands[i] : 0
-            let b = animToBands.indices.contains(i) ? animToBands[i] : 0
-            return a + (b - a) * eased
-        }
-    }
-
-    private func startBandAnimation(from: [Double], to: [Double], duration: CFTimeInterval = EqualizerFullScreenInlineView.bandAnimDuration) {
-        animStopTask?.cancel()
-        animFromBands = from
-        animToBands = to
-        animDuration = duration
-        animStartTime = CACurrentMediaTime()
-        isAnimatingBands = true
-        animStopTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(Int(duration * 1000) + 40))
-            guard !Task.isCancelled else { return }
-            isAnimatingBands = false
-            animFromBands = settings.eqBandsDb
-            animToBands = settings.eqBandsDb
-        }
-    }
-
-    private func cancelBandAnimation() {
-        guard isAnimatingBands else { return }
-        animStopTask?.cancel()
-        animStopTask = nil
-        isAnimatingBands = false
     }
 
     private func commitSavePreset() {
@@ -647,26 +605,52 @@ private struct EQGainRow: View {
     let gainOnRGB: EQSRGB
     let onReset: () -> Void
 
+    @State private var cachedSign = "+"
+
     var body: some View {
-        let gainTintRGB = eqLerpSRGB(offFillRGB, gainOnRGB, eqProgress)
+        let p = max(0.0, min(1.0, eqProgress))
+        let gainTintRGB = eqLerpSRGB(offFillRGB, gainOnRGB, p)
+        let currentDb = settings.eqPreampDb
+        let rounded = (currentDb * 10.0).rounded() / 10.0
+        let hasSign = abs(rounded) >= 0.05
+        let absRounded = hasSign ? abs(rounded) : 0.0
+        let textAlpha = eqLerp(0.38, 0.94, p)
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(String(localized: "eq.gain"))
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(eqLerp(0.34, 0.62, eqProgress)))
+                    .foregroundStyle(.white.opacity(eqLerp(0.34, 0.62, p)))
                     .onTapGesture(count: 2) {
                         guard eqActive else { return }
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            settings.eqPreampDb = 0
+                        }
+                    }
+                // Separate sign, magnitude, and unit slots so "+" / "-" expands cleanly without overlapping "dB".
+                HStack(spacing: 0) {
+                    Text(verbatim: cachedSign)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(textAlpha))
+                        .opacity(hasSign ? 1 : 0)
+                        .frame(width: hasSign ? 9 : 0, alignment: .leading)
+                        .clipped()
+                    Text(verbatim: String(format: "%.1f", absRounded))
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(textAlpha))
+                        .contentTransition(.numericText(value: absRounded))
+                    Text(verbatim: " dB")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(textAlpha))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .animation(.spring(response: 0.22, dampingFraction: 0.88), value: rounded)
+                .onTapGesture(count: 2) {
+                    guard eqActive else { return }
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                         settings.eqPreampDb = 0
                     }
-                Text(formatSignedDb(settings.eqPreampDb))
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(eqLerp(0.38, 0.94, eqProgress)))
-                    .contentTransition(.numericText())
-                    .onTapGesture(count: 2) {
-                        guard eqActive else { return }
-                        settings.eqPreampDb = 0
-                    }
+                }
                 Spacer()
                 EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: settings.isModifiedFromFlat) {
                     onReset()
@@ -677,6 +661,7 @@ private struct EQGainRow: View {
             }
             .frame(height: 26)
 
+            // Exact same native SwiftUI Slider + spring setup as EQPitchCard (no .transaction animation wipe).
             Slider(
                 value: Binding(
                     get: { settings.eqPreampDb },
@@ -688,18 +673,21 @@ private struct EQGainRow: View {
                 in: -12 ... 12,
             )
             .tint(gainTintRGB.color)
-            .opacity(eqLerp(0.36, 1.0, eqProgress))
+            .opacity(eqLerp(0.36, 1.0, p))
             .allowsHitTesting(eqActive)
             .focusable(false)
-            .transaction { $0.animation = nil }
             .help("Double-click Gain label to reset to 0.0 dB")
         }
-    }
-
-    private func formatSignedDb(_ db: Double) -> String {
-        let rounded = (db * 10).rounded() / 10
-        if abs(rounded) < 0.05 { return "0.0 dB" }
-        return String(format: "%+.1f dB", rounded)
+        .onAppear {
+            if abs(currentDb) >= 0.05 {
+                cachedSign = currentDb >= 0 ? "+" : "-"
+            }
+        }
+        .onChange(of: currentDb) { _, next in
+            if abs(next) >= 0.05 {
+                cachedSign = next >= 0 ? "+" : "-"
+            }
+        }
     }
 }
 
@@ -1279,18 +1267,18 @@ private struct EQSpectrumDotsRow: View {
     }
 }
 
-// MARK: - 100% Native AppKit Vertical NSSlider (authentic Tahoe Liquid Glass knob & lens)
-// Driven frame-by-frame by EqualizerFullScreenInlineView's shared TimelineView on Preset, Reset,
-// and ON/OFF toggle.
+// MARK: - Native Vertical NSSlider with AppKit animator().doubleValue (matches Pitch feel without rotation hit-test bugs)
 
 private struct EQVerticalBandColumn: View {
     let label: String
     let valueDb: Double
+    let animateVersion: Int
     let isInteractive: Bool
     let enabledProgress: Double
     let isHighlighted: Bool
     let trackFillRGB: EQSRGB
     let onChange: (Double) -> Void
+    let onTrackClick: (Double) -> Void
     let onReset: () -> Void
     let onDragChanged: (Bool) -> Void
 
@@ -1311,11 +1299,13 @@ private struct EQVerticalBandColumn: View {
 
             NativeVerticalEQSlider(
                 value: valueDb,
+                animateVersion: animateVersion,
                 isInteractive: isInteractive,
                 trackFillRGB: trackFillRGB,
                 alphaValue: sliderAlpha,
                 forceColorSnap: p <= 0.001 || p >= 0.999,
                 onChange: onChange,
+                onTrackClick: onTrackClick,
                 onDragChanged: onDragChanged,
             )
             .frame(width: 30, height: 116)
@@ -1338,21 +1328,86 @@ private struct EQVerticalBandColumn: View {
     }
 }
 
+@MainActor
+private final class VerticalEQNSSlider: NSSlider {
+    var isInteractionAllowed = true
+    var onTrackClick: ((Double) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractionAllowed else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let knobCenterY = resolvedKnobCenterY()
+        if abs(local.y - knobCenterY) <= 16 {
+            // Direct knob grab uses authentic macOS Tahoe vertical NSSlider drag & lens.
+            super.mouseDown(with: event)
+            return
+        }
+        // Track click animates smoothly via native NSSlider animator().doubleValue instead of blocking/snapping.
+        let target = valueForTrackY(local.y)
+        onTrackClick?(target)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            ctx.allowsImplicitAnimation = true
+            self.animator().doubleValue = target
+        }
+    }
+
+    private func resolvedKnobCenterY() -> CGFloat {
+        if let cell = cell as? NSSliderCell {
+            let kr = cell.knobRect(flipped: isFlipped)
+            if kr.height > 1 { return kr.midY }
+        }
+        let span = max(1, maxValue - minValue)
+        let frac = max(0, min(1, (doubleValue - minValue) / span))
+        let usableTop: CGFloat = 10
+        let usableBottom = max(usableTop + 1, bounds.height - 10)
+        return isFlipped
+            ? usableBottom - CGFloat(frac) * (usableBottom - usableTop)
+            : usableTop + CGFloat(frac) * (usableBottom - usableTop)
+    }
+
+    private func valueForTrackY(_ y: CGFloat) -> Double {
+        let usableTop: CGFloat
+        let usableBottom: CGFloat
+        if let cell = cell as? NSSliderCell {
+            let br = cell.barRect(flipped: isFlipped)
+            if br.height > 20 {
+                usableTop = br.minY + 9
+                usableBottom = br.maxY - 9
+            } else {
+                usableTop = 10
+                usableBottom = max(11, bounds.height - 10)
+            }
+        } else {
+            usableTop = 10
+            usableBottom = max(11, bounds.height - 10)
+        }
+        let span = max(1, usableBottom - usableTop)
+        let rawFrac = isFlipped ? (usableBottom - y) / span : (y - usableTop) / span
+        let frac = max(0.0, min(1.0, Double(rawFrac)))
+        let raw = minValue + frac * (maxValue - minValue)
+        return min(maxValue, max(minValue, (raw * 2.0).rounded() / 2.0))
+    }
+}
+
 private struct NativeVerticalEQSlider: NSViewRepresentable {
     let value: Double
+    let animateVersion: Int
     let isInteractive: Bool
     let trackFillRGB: EQSRGB
     let alphaValue: Double
     let forceColorSnap: Bool
     let onChange: (Double) -> Void
+    let onTrackClick: (Double) -> Void
     let onDragChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
-    func makeNSView(context: Context) -> NSSlider {
-        let slider = NSSlider(
+    func makeNSView(context: Context) -> VerticalEQNSSlider {
+        let slider = VerticalEQNSSlider(
             value: value,
             minValue: -12,
             maxValue: 12,
@@ -1364,21 +1419,25 @@ private struct NativeVerticalEQSlider: NSViewRepresentable {
         slider.isContinuous = true
         slider.controlSize = .regular
         slider.appearance = NSAppearance(named: .darkAqua)
-        // Keep visually enabled so AppKit never swaps into its 1-frame disabled tint;
-        // interaction is gated smoothly via .allowsHitTesting + coordinator.isInteractive.
         slider.isEnabled = true
         slider.refusesFirstResponder = !isInteractive
+        slider.isInteractionAllowed = isInteractive
         slider.trackFillColor = trackFillRGB.nsColor
         slider.alphaValue = alphaValue
         slider.doubleValue = value
+        slider.onTrackClick = { [weak coordinator = context.coordinator] target in
+            coordinator?.parent.onTrackClick(target)
+        }
         context.coordinator.lastFillRGB = trackFillRGB
         context.coordinator.lastAlpha = alphaValue
         context.coordinator.lastInteractive = isInteractive
+        context.coordinator.lastAnimateVersion = animateVersion
         return slider
     }
 
-    func updateNSView(_ slider: NSSlider, context: Context) {
+    func updateNSView(_ slider: VerticalEQNSSlider, context: Context) {
         context.coordinator.parent = self
+        slider.isInteractionAllowed = isInteractive
         if context.coordinator.lastInteractive != isInteractive {
             slider.refusesFirstResponder = !isInteractive
             context.coordinator.lastInteractive = isInteractive
@@ -1401,9 +1460,16 @@ private struct NativeVerticalEQSlider: NSViewRepresentable {
             slider.trackFillColor = trackFillRGB.nsColor
             context.coordinator.lastFillRGB = trackFillRGB
         }
-        // Driven smoothly frame-by-frame by TimelineView during presets/Reset; never fight active drag.
-        if !context.coordinator.isUserDragging && abs(slider.doubleValue - value) > 0.005 {
-            slider.doubleValue = value
+        if context.coordinator.lastAnimateVersion != animateVersion {
+            context.coordinator.lastAnimateVersion = animateVersion
+            if !context.coordinator.isUserDragging && abs(slider.doubleValue - value) > 0.005 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.34
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    ctx.allowsImplicitAnimation = true
+                    slider.animator().doubleValue = value
+                }
+            }
         }
     }
 
@@ -1413,6 +1479,7 @@ private struct NativeVerticalEQSlider: NSViewRepresentable {
         var lastFillRGB: EQSRGB?
         var lastAlpha: Double = -1
         var lastInteractive = true
+        var lastAnimateVersion = 0
 
         init(parent: NativeVerticalEQSlider) {
             self.parent = parent
