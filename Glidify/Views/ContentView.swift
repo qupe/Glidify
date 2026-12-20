@@ -10,17 +10,30 @@ import SwiftUI
 struct ContentView: View {
     /// The app's, not the window's, like the session it ends; see `GlidifyApp`.
     @Environment(AuthViewModel.self) private var viewModel
+    @State private var showSplash = !GlidifyApp.hostsUnitTests
 
     var body: some View {
-        if viewModel.isLoading {
-            ProgressView(String(localized: "auth.loading"))
-                .frame(minWidth: 500, minHeight: 400)
-        } else if viewModel.isSignedIn, let session = viewModel.sessions.current {
-            // Started as the account signed in (`AuthViewModel.startSession`); read here only.
-            LoggedInView(session: session, onLogout: { Task { await viewModel.logout() } })
-        } else {
-            loginView
-                .frame(minWidth: 500, minHeight: 400)
+        ZStack {
+            Group {
+                if viewModel.isLoading {
+                    Color.clear
+                        .frame(minWidth: 500, minHeight: 400)
+                } else if viewModel.isSignedIn, let session = viewModel.sessions.current {
+                    // Started as the account signed in (`AuthViewModel.startSession`); read here only.
+                    LoggedInView(session: session, onLogout: { Task { await viewModel.logout() } })
+                } else {
+                    loginView
+                        .frame(minWidth: 500, minHeight: 400)
+                }
+            }
+
+            if showSplash {
+                LaunchSplashOverlay(isAuthLoading: viewModel.isLoading) {
+                    showSplash = false
+                }
+                .ignoresSafeArea(.all)
+                .zIndex(100)
+            }
         }
     }
 
