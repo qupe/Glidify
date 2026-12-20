@@ -109,6 +109,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
     private var isRemoteSearching = false
 
     private var keyMonitor: Any?
+    private var pointerMonitor: Any?
     private weak var previousFirstResponder: NSResponder?
     private var hasAnimatedIn = false
     private var isClosing = false
@@ -341,6 +342,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         super.viewDidMoveToWindow()
         guard let window else {
             stopKeyMonitor()
+            stopPointerMonitor()
             stopHeightAnimation()
             return
         }
@@ -359,6 +361,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
                 }
             }
             startKeyMonitor()
+            startPointerMonitor()
             animateIn()
         }
     }
@@ -662,6 +665,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         guard !hasFinishedDismiss else { return }
         hasFinishedDismiss = true
         stopKeyMonitor()
+        stopPointerMonitor()
         stopHeightAnimation()
         remoteSearchTask?.cancel()
         remoteSearchTask = nil
@@ -670,6 +674,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
 
     func tearDownImmediately() {
         stopKeyMonitor()
+        stopPointerMonitor()
         stopHeightAnimation()
         remoteSearchTask?.cancel()
         remoteSearchTask = nil
@@ -728,6 +733,49 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+    }
+
+    private func startPointerMonitor() {
+        guard pointerMonitor == nil else { return }
+        // Intercept tracking-area hover and backdrop scroll so nothing behind ⌘K reacts until closed.
+        let mask: NSEvent.EventTypeMask = [.mouseEntered, .mouseExited, .mouseMoved, .cursorUpdate, .scrollWheel]
+        pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self,
+                  let window = self.window,
+                  event.window === window
+            else { return event }
+
+            switch event.type {
+            case .mouseEntered, .mouseExited, .cursorUpdate:
+                if let ownerView = event.trackingArea?.owner as? NSView, ownerView.isDescendant(of: self) {
+                    return event
+                }
+                return nil
+
+            case .mouseMoved:
+                if !self.isClosing, !self.scrollView.isHidden {
+                    let ptInScroll = self.scrollView.convert(event.locationInWindow, from: nil)
+                    if self.scrollView.bounds.contains(ptInScroll) {
+                        self.documentView.handleMouseMoved(windowPoint: event.locationInWindow)
+                    }
+                }
+                return nil
+
+            case .scrollWheel:
+                let ptInSelf = self.convert(event.locationInWindow, from: nil)
+                return self.cardShadowView.frame.contains(ptInSelf) ? event : nil
+
+            default:
+                return event
+            }
+        }
+    }
+
+    private func stopPointerMonitor() {
+        if let pointerMonitor {
+            NSEvent.removeMonitor(pointerMonitor)
+            self.pointerMonitor = nil
         }
     }
 
@@ -1576,7 +1624,10 @@ private final class PaletteDocumentView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        let winPoint = event.locationInWindow
+        handleMouseMoved(windowPoint: event.locationInWindow)
+    }
+
+    func handleMouseMoved(windowPoint winPoint: NSPoint) {
         // Ignore duplicate/stationary pointer positions so typing never snaps selection to a row under the cursor.
         if let last = lastMouseWindowPoint, abs(last.x - winPoint.x) < 0.5, abs(last.y - winPoint.y) < 0.5 {
             return

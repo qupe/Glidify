@@ -128,7 +128,7 @@ struct LoggedInView: View {
                         searchText = ""
                     }
                 }
-                .allowsHitTesting(!windowState.isFullScreenPlayer)
+                .allowsHitTesting(!windowState.isFullScreenPlayer && !windowState.isCommandPalettePresented)
                 .accessibilityHidden(windowState.isFullScreenPlayer)
                 .alert(
                     "soloist.set_up_title",
@@ -147,6 +147,7 @@ struct LoggedInView: View {
                 FullScreenPlayerView()
                     .layoutFirewall()
                     .ignoresSafeArea(.all)
+                    .allowsHitTesting(!windowState.isCommandPalettePresented)
                     .zIndex(10)
                     .transition(.opacity)
             }
