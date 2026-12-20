@@ -40,13 +40,17 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
     private let navigationCoordinator: NavigationCoordinator
 
     private let headerView = AppKitDetailHeaderView()
+    private let headerSkeleton = AppKitDetailHeaderSkeletonView()
     private let showMoreButton = NSButton()
     private lazy var popularHeaderView = AppKitSectionHeaderView(title: String(localized: "artist.popular"), trailing: showMoreButton)
     private let popularClipView = FlippedView()
     private let tableView = TrackNSTableView()
+    private let popularSkeleton = AppKitTrackTableSkeletonView()
     private let groupControl = AppKitNativeSegmentedControl(labels: DiscographyGroup.allCases.map(\.title))
     private lazy var discographyHeaderView = AppKitSectionHeaderView(title: String(localized: "artist.discography"), trailing: groupControl)
     private let discographyGrid = AppKitDiscographyGridView()
+    private let discographySkeleton = AppKitCardGridSkeletonView()
+    private let crossfader = AppKitSkeletonCrossfader()
     private let emptyDiscographyLabel = NSTextField(labelWithString: String(localized: "artist.discography.empty"))
     private let statusLabel = NSTextField(labelWithString: "")
     private let retryButton = NSButton()
@@ -163,10 +167,13 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         retryButton.isHidden = true
 
         addSubview(headerView)
+        addSubview(headerSkeleton)
         addSubview(popularHeaderView)
         addSubview(popularClipView)
+        addSubview(popularSkeleton)
         addSubview(discographyHeaderView)
         addSubview(discographyGrid)
+        addSubview(discographySkeleton)
         addSubview(emptyDiscographyLabel)
         addSubview(statusLabel)
         addSubview(retryButton)
@@ -241,16 +248,16 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         loadTask?.cancel()
         favoriteTask?.cancel()
         paletteTask?.cancel()
+        crossfader.cancelAll(restoring: [headerView, headerSkeleton, popularClipView, popularSkeleton, discographyGrid, discographySkeleton])
         if let enc = enclosingScrollView {
             enc.contentView.scroll(to: NSPoint(x: 0, y: -enc.contentInsets.top))
             enc.reflectScrolledClipView(enc.contentView)
         }
 
-        refresh(forceReload: true, animateGrid: false)
-
         if let id {
             let needsLoad = session.store.artistAlbumIds[id] == nil
             isLoadingAlbums = needsLoad
+            refresh(forceReload: true, animateGrid: false)
             loadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
@@ -267,6 +274,7 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
             }
         } else {
             isLoadingAlbums = false
+            refresh(forceReload: true, animateGrid: false)
         }
     }
 
@@ -290,15 +298,36 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         defer { isInLayoutPass = false }
         lastDocumentWidth = W
         let s = uiScale
-        let headerH = headerView.preferredHeight(width: W, scale: s)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let wasHeaderSkeletonVisible = !headerSkeleton.isHidden && !crossfader.isFadingOut(headerSkeleton)
+        let wasPopularSkeletonVisible = !popularSkeleton.isHidden && !crossfader.isFadingOut(popularSkeleton)
+        let wasDiscographySkeletonVisible = !discographySkeleton.isHidden && !crossfader.isFadingOut(discographySkeleton)
+        let showHeaderSkeleton = headerView.isHidden && isLoadingAlbums && failureMessage == nil
+        let headerH: CGFloat
+        if showHeaderSkeleton {
+            headerSkeleton.isHidden = false
+            headerSkeleton.alphaValue = 1
+            headerSkeleton.configure(circularArtwork: true, scale: s, isDark: isDark)
+            headerH = headerSkeleton.preferredHeight(scale: s)
+            headerSkeleton.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        } else {
+            headerH = headerView.preferredHeight(width: W, scale: s)
+            headerView.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+            if wasHeaderSkeletonVisible && !headerView.isHidden {
+                headerSkeleton.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+                crossfader.crossfade(from: headerSkeleton, to: [headerView])
+            } else if !crossfader.isFadingOut(headerSkeleton) {
+                headerSkeleton.isHidden = true
+            }
+        }
         let rowStride = (48 * s).rounded() + 2
         let fullTableH = CGFloat(rows.count) * rowStride
         let showPopular = !rows.isEmpty
+        let showPopularSkeleton = rows.isEmpty && isLoadingAlbums && failureMessage == nil
         if heightLink == nil {
             currentPopularHeight = showPopular ? targetPopularHeight(scale: s) : 0
         }
 
-        headerView.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
         var y = headerH
 
         if showPopular {
@@ -312,10 +341,42 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
             if tableView.frame != tf {
                 tableView.frame = tf
             }
+            if wasPopularSkeletonVisible {
+                popularSkeleton.frame = NSRect(x: 0, y: y, width: W, height: popularSkeleton.preferredHeight(scale: s))
+                crossfader.crossfade(from: popularSkeleton, to: [popularClipView])
+            } else if !crossfader.isFadingOut(popularSkeleton) {
+                popularSkeleton.isHidden = true
+            }
             y += max(0, currentPopularHeight) + 4
+        } else if showPopularSkeleton {
+            popularHeaderView.isHidden = false
+            popularClipView.isHidden = true
+            popularSkeleton.isHidden = false
+            popularSkeleton.alphaValue = 1
+            showMoreButton.isHidden = true
+            let ph = popularHeaderView.preferredHeight(scale: s)
+            popularHeaderView.frame = NSRect(x: 0, y: y, width: W, height: ph)
+            y += ph + 4
+            popularSkeleton.configure(
+                rowCount: 5,
+                showArtwork: true,
+                showNumber: true,
+                showHeaderBar: false,
+                showAlbumColumn: true,
+                showPlaysColumn: true,
+                showDurationColumn: true,
+                scale: s,
+                isDark: isDark,
+            )
+            let psh = popularSkeleton.preferredHeight(scale: s)
+            popularSkeleton.frame = NSRect(x: 0, y: y, width: W, height: psh)
+            y += psh + 4
         } else {
             popularHeaderView.isHidden = true
             popularClipView.isHidden = true
+            if !crossfader.isFadingOut(popularSkeleton) {
+                popularSkeleton.isHidden = true
+            }
         }
 
         let dh = discographyHeaderView.preferredHeight(scale: s)
@@ -333,24 +394,45 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
             if discographyGrid.frame != gf {
                 discographyGrid.frame = gf
             }
+            if wasDiscographySkeletonVisible {
+                discographySkeleton.frame = NSRect(x: 0, y: y, width: W, height: discographySkeleton.preferredHeight(width: W, scale: s))
+                crossfader.crossfade(from: discographySkeleton, to: [discographyGrid])
+            } else if !crossfader.isFadingOut(discographySkeleton) {
+                discographySkeleton.isHidden = true
+            }
             y += gridH
-        } else if isLoadingAlbums || failureMessage != nil {
+        } else if isLoadingAlbums && failureMessage == nil {
             discographyGrid.isHidden = true
+            discographySkeleton.isHidden = false
+            discographySkeleton.alphaValue = 1
+            emptyDiscographyLabel.isHidden = true
+            statusLabel.isHidden = true
+            retryButton.isHidden = true
+            discographySkeleton.configure(count: 12, scale: s, isDark: isDark)
+            let skelH = discographySkeleton.preferredHeight(width: W, scale: s)
+            discographySkeleton.frame = NSRect(x: 0, y: y, width: W, height: skelH)
+            y += skelH
+        } else if failureMessage != nil {
+            discographyGrid.isHidden = true
+            if !crossfader.isFadingOut(discographySkeleton) {
+                discographySkeleton.isHidden = true
+            }
             emptyDiscographyLabel.isHidden = true
             statusLabel.isHidden = false
-            retryButton.isHidden = (failureMessage == nil)
-            statusLabel.stringValue = failureMessage ?? String(localized: "loading.albums")
+            retryButton.isHidden = false
+            statusLabel.stringValue = failureMessage ?? ""
             let sz = statusLabel.fittingSize
             let lw = min(W - 56, sz.width)
             statusLabel.frame = NSRect(x: (W - lw) * 0.5, y: y + 24, width: lw, height: sz.height)
             y += 24 + sz.height + 16
-            if failureMessage != nil {
-                let bw: CGFloat = 110
-                retryButton.frame = NSRect(x: (W - bw) * 0.5, y: y, width: bw, height: 30)
-                y += 42
-            }
+            let bw: CGFloat = 110
+            retryButton.frame = NSRect(x: (W - bw) * 0.5, y: y, width: bw, height: 30)
+            y += 42
         } else {
             discographyGrid.isHidden = true
+            if !crossfader.isFadingOut(discographySkeleton) {
+                discographySkeleton.isHidden = true
+            }
             emptyDiscographyLabel.isHidden = false
             statusLabel.isHidden = true
             retryButton.isHidden = true

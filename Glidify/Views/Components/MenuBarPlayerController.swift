@@ -590,6 +590,9 @@ private struct MenuBarPopoverView: View {
     @State private var lastNonZeroVolume: Double = 0.7
     @State private var isDraggingVolume = false
     @State private var hoveredControl: String?
+    @State private var isRewindAnimating = false
+    @State private var cancelledRewindId: UInt64 = 0
+    @State private var rewindClearTask: Task<Void, Never>?
 
     private var isCompact: Bool {
         mode == .compact
@@ -647,6 +650,39 @@ private struct MenuBarPopoverView: View {
                 state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
                 try? await Task.sleep(for: .milliseconds(250))
             }
+        }
+        .onChange(of: playbackViewModel.seekRewindEvent?.id, initial: true) { _, _ in
+            state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
+            rewindClearTask?.cancel()
+            guard state.isPopoverVisible,
+                  !isSeeking,
+                  let evt = playbackViewModel.seekRewindEvent,
+                  evt.id != cancelledRewindId,
+                  evt.fraction(at: CACurrentMediaTime()) != nil
+            else {
+                isRewindAnimating = false
+                return
+            }
+            isRewindAnimating = true
+            let waitMs = Int((evt.duration + 0.04) * 1000)
+            rewindClearTask = Task {
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                if !Task.isCancelled {
+                    isRewindAnimating = false
+                }
+            }
+        }
+        .onChange(of: state.isPopoverVisible) { _, visible in
+            if !visible {
+                rewindClearTask?.cancel()
+                isRewindAnimating = false
+            } else {
+                state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
+            }
+        }
+        .onDisappear {
+            rewindClearTask?.cancel()
+            isRewindAnimating = false
         }
     }
 
@@ -783,42 +819,54 @@ private struct MenuBarPopoverView: View {
     }
 
     private var seekSection: some View {
-        VStack(spacing: isCompact ? 3 : 4) {
-            Slider(
-                value: Binding(
-                    get: { min(max(0, shownPositionMs), max(1, durationMs)) },
-                    set: { next in
-                        dragPositionMs = next
-                        state.livePositionMs = next
-                    },
-                ),
-                in: 0 ... max(1, durationMs),
-                onEditingChanged: { editing in
-                    isSeeking = editing
-                    if editing {
-                        dragPositionMs = state.livePositionMs
-                    } else if durationMs > 0 {
-                        playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))))
-                    }
-                },
-            )
-            .controlSize(.mini)
-            .tint(.white)
-            .focusable(false)
-            .focusEffectDisabled()
-            .disabled(track == nil || durationMs <= 0)
+        let evt = playbackViewModel.seekRewindEvent
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isRewindAnimating || isSeeking || !state.isPopoverVisible)) { _ in
+            let maxDur = max(1, durationMs)
+            let rewindFrac = (isSeeking || evt?.id == cancelledRewindId)
+                ? nil
+                : evt?.fraction(at: CACurrentMediaTime())
+            let sliderMs = rewindFrac.map { $0 * maxDur } ?? shownPositionMs
 
-            HStack {
-                Text(formatTrackTime(milliseconds: Int(shownPositionMs)))
-                Spacer()
-                Text(durationMs > 0 ? formatTrackTime(milliseconds: Int(durationMs)) : "0:00")
-                    .contentTransition(.numericText())
-                    .animation(state.isPopoverVisible ? .easeInOut(duration: 0.25) : nil, value: Int(durationMs))
+            VStack(spacing: isCompact ? 3 : 4) {
+                Slider(
+                    value: Binding(
+                        get: { min(max(0, sliderMs), maxDur) },
+                        set: { next in
+                            dragPositionMs = next
+                            state.livePositionMs = next
+                        },
+                    ),
+                    in: 0 ... maxDur,
+                    onEditingChanged: { editing in
+                        isSeeking = editing
+                        if editing {
+                            rewindClearTask?.cancel()
+                            cancelledRewindId = playbackViewModel.seekRewindEvent?.id ?? 0
+                            isRewindAnimating = false
+                            dragPositionMs = state.livePositionMs
+                        } else if durationMs > 0 {
+                            playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))))
+                        }
+                    },
+                )
+                .controlSize(.mini)
+                .tint(.white)
+                .focusable(false)
+                .focusEffectDisabled()
+                .disabled(track == nil || durationMs <= 0)
+
+                HStack {
+                    Text(formatTrackTime(milliseconds: Int(shownPositionMs)))
+                    Spacer()
+                    Text(durationMs > 0 ? formatTrackTime(milliseconds: Int(durationMs)) : "0:00")
+                        .contentTransition(.numericText())
+                        .animation(state.isPopoverVisible ? .easeInOut(duration: 0.25) : nil, value: Int(durationMs))
+                }
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.60))
             }
-            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.60))
+            .frame(height: isCompact ? 24 : 30)
         }
-        .frame(height: isCompact ? 24 : 30)
     }
 
     private func transportRow(playSize: CGFloat, iconSize: CGFloat, playIconSize: CGFloat, spacing: CGFloat) -> some View {

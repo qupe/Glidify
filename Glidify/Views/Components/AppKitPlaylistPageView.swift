@@ -19,9 +19,12 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
     private let navigationCoordinator: NavigationCoordinator
 
     private let headerView = AppKitDetailHeaderView()
+    private let headerSkeleton = AppKitDetailHeaderSkeletonView()
     private let columnHeaderView = AppKitTrackColumnHeaderBar()
     private let tableDivider = NSView()
     private let tableView = TrackNSTableView()
+    private let tableSkeleton = AppKitTrackTableSkeletonView()
+    private let crossfader = AppKitSkeletonCrossfader()
     private let statusLabel = NSTextField(labelWithString: "")
     private let retryButton = NSButton()
     private weak var observedScrollView: NSScrollView?
@@ -75,9 +78,11 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
 
         configureAppKitTrackTableView(tableView)
         addSubview(headerView)
+        addSubview(headerSkeleton)
         addSubview(columnHeaderView)
         addSubview(tableDivider)
         addSubview(tableView)
+        addSubview(tableSkeleton)
         addSubview(statusLabel)
         addSubview(retryButton)
 
@@ -174,16 +179,16 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         loadTask?.cancel()
         favoriteTask?.cancel()
         paletteTask?.cancel()
+        crossfader.cancelAll(restoring: [headerView, headerSkeleton, columnHeaderView, tableDivider, tableView, tableSkeleton])
         if let enc = enclosingScrollView {
             enc.contentView.scroll(to: NSPoint(x: 0, y: -enc.contentInsets.top))
             enc.reflectScrolledClipView(enc.contentView)
         }
 
-        refresh(forceReload: true)
-
         if let id {
             let needsLoad = session.store.playlists[id]?.tracksLoaded != true
             isLoading = needsLoad
+            refresh(forceReload: true)
             loadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
@@ -200,6 +205,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             }
         } else {
             isLoading = false
+            refresh(forceReload: true)
         }
     }
 
@@ -225,17 +231,35 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         defer { isInLayoutPass = false }
         lastDocumentWidth = W
         let s = uiScale
-        let headerH = headerView.preferredHeight(width: W, scale: s)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let wasHeaderSkeletonVisible = !headerSkeleton.isHidden && !crossfader.isFadingOut(headerSkeleton)
+        let wasTableSkeletonVisible = !tableSkeleton.isHidden && !crossfader.isFadingOut(tableSkeleton)
+        let showHeaderSkeleton = headerView.isHidden && isLoading && failureMessage == nil
+        let headerH: CGFloat
+        if showHeaderSkeleton {
+            headerSkeleton.isHidden = false
+            headerSkeleton.alphaValue = 1
+            headerSkeleton.configure(circularArtwork: false, scale: s, isDark: isDark)
+            headerH = headerSkeleton.preferredHeight(scale: s)
+            headerSkeleton.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        } else {
+            headerH = headerView.preferredHeight(width: W, scale: s)
+            headerView.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+            if wasHeaderSkeletonVisible && !headerView.isHidden {
+                headerSkeleton.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+                crossfader.crossfade(from: headerSkeleton, to: [headerView])
+            } else if !crossfader.isFadingOut(headerSkeleton) {
+                headerSkeleton.isHidden = true
+            }
+        }
         let colHeaderH = (28 * s).rounded()
         let hairline = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
         let rowStride = (48 * s).rounded() + 2
         let tableH = CGFloat(displayedRows.count) * rowStride
         let showTable = !displayedRows.isEmpty
-        let showStatus = displayedRows.isEmpty && (isLoading || failureMessage != nil)
-        let statusH: CGFloat = showStatus ? 120 : 0
-        let totalH = headerH + (showTable ? (colHeaderH + hairline + 8 + tableH + 8) : statusH) + 24
-
-        headerView.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        let showSkeleton = displayedRows.isEmpty && isLoading && failureMessage == nil
+        let showError = displayedRows.isEmpty && failureMessage != nil
+        var bodyH: CGFloat = 0
         var y = headerH
 
         if showTable {
@@ -245,6 +269,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             statusLabel.isHidden = true
             retryButton.isHidden = true
 
+            let tableTop = y
             columnHeaderView.frame = NSRect(x: 0, y: y, width: W, height: colHeaderH)
             y += colHeaderH
             tableDivider.frame = NSRect(x: 0, y: y, width: W, height: hairline)
@@ -253,25 +278,55 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             if tableView.frame != tableFrame {
                 tableView.frame = tableFrame
             }
+            if wasTableSkeletonVisible {
+                tableSkeleton.frame = NSRect(x: 0, y: tableTop, width: W, height: tableSkeleton.preferredHeight(scale: s))
+                crossfader.crossfade(from: tableSkeleton, to: [columnHeaderView, tableDivider, tableView])
+            } else if !crossfader.isFadingOut(tableSkeleton) {
+                tableSkeleton.isHidden = true
+            }
+            bodyH = colHeaderH + hairline + 8 + tableH + 8
+        } else if showSkeleton {
+            columnHeaderView.isHidden = true
+            tableDivider.isHidden = true
+            tableView.isHidden = true
+            tableSkeleton.isHidden = false
+            tableSkeleton.alphaValue = 1
+            statusLabel.isHidden = true
+            retryButton.isHidden = true
+            tableSkeleton.configure(
+                rowCount: 16,
+                showArtwork: true,
+                showNumber: true,
+                showHeaderBar: true,
+                showAlbumColumn: true,
+                showPlaysColumn: false,
+                showDurationColumn: true,
+                scale: s,
+                isDark: isDark,
+            )
+            let skelH = tableSkeleton.preferredHeight(scale: s)
+            tableSkeleton.frame = NSRect(x: 0, y: y, width: W, height: skelH)
+            bodyH = skelH + 8
         } else {
             columnHeaderView.isHidden = true
             tableDivider.isHidden = true
             tableView.isHidden = true
-            statusLabel.isHidden = !showStatus
-            retryButton.isHidden = (failureMessage == nil)
-            if showStatus {
-                let text = failureMessage ?? String(localized: "loading.tracks")
-                statusLabel.stringValue = text
+            if !crossfader.isFadingOut(tableSkeleton) {
+                tableSkeleton.isHidden = true
+            }
+            statusLabel.isHidden = !showError
+            retryButton.isHidden = !showError
+            if showError, let failureMessage {
+                statusLabel.stringValue = failureMessage
                 let sz = statusLabel.fittingSize
                 let lw = min(W - 56, sz.width)
                 statusLabel.frame = NSRect(x: (W - lw) * 0.5, y: y + 28, width: lw, height: sz.height)
-                if failureMessage != nil {
-                    let bw: CGFloat = 110
-                    retryButton.frame = NSRect(x: (W - bw) * 0.5, y: y + 28 + sz.height + 12, width: bw, height: 30)
-                }
+                let bw: CGFloat = 110
+                retryButton.frame = NSRect(x: (W - bw) * 0.5, y: y + 28 + sz.height + 12, width: bw, height: 30)
+                bodyH = 120
             }
         }
-        return totalH
+        return headerH + bodyH + 24
     }
 
     private func notifyHeightIfNeeded(_ height: CGFloat) {

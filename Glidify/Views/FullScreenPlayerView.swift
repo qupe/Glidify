@@ -111,9 +111,9 @@ struct FullScreenPlayerView: View {
                         ZStack {
                             if hasLyricsForTrack {
                                 SyncedLyricsView(track: track, fontScale: lyricsFontScale)
-                                    .frame(maxWidth: rightPaneMaxWidth, maxHeight: geometry.size.height * 0.86)
+                                    .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
                                     .opacity(lyricsVisible ? 1 : 0)
-                                    .scaleEffect(lyricsVisible ? 1.0 : 0.985)
+                                    .offset(x: lyricsVisible ? 0 : 20)
                                     .allowsHitTesting(lyricsVisible)
                             }
 
@@ -123,25 +123,22 @@ struct FullScreenPlayerView: View {
                                 isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
                                 isVisible: isEqualizerMode && isWideEnoughForSplit,
                             )
-                            .frame(maxWidth: rightPaneMaxWidth, maxHeight: geometry.size.height)
+                            .frame(width: rightPaneMaxWidth, height: geometry.size.height)
                             .opacity(isEqualizerMode ? 1 : 0)
-                            .scaleEffect(isEqualizerMode ? 1.0 : 0.97)
-                            .offset(y: isEqualizerMode ? 0 : 10)
+                            .offset(x: isEqualizerMode ? 0 : 20)
                             .allowsHitTesting(isEqualizerMode)
 
                             SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
                                 selectMode(lastNonTimerMode)
                             }
-                            .frame(maxWidth: rightPaneMaxWidth, maxHeight: geometry.size.height * 0.86)
+                            .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
                             .opacity(isSleepTimerMode ? 1 : 0)
-                            .scaleEffect(isSleepTimerMode ? 1.0 : 0.97)
-                            .offset(y: isSleepTimerMode ? 0 : 10)
+                            .offset(x: isSleepTimerMode ? 0 : 20)
                             .allowsHitTesting(isSleepTimerMode)
                         }
-                        .frame(
-                            maxWidth: showRightPane ? rightPaneMaxWidth : 0,
-                            maxHeight: isEqualizerMode ? geometry.size.height : geometry.size.height * 0.88,
-                        )
+                        .frame(width: rightPaneMaxWidth, height: geometry.size.height)
+                        // Pin content at its final width while revealing the slot so lyrics/panels never re-wrap or clip mid-slide.
+                        .frame(width: showRightPane ? rightPaneMaxWidth : 0, height: geometry.size.height, alignment: .leading)
                         .clipped()
                     }
                 }
@@ -679,12 +676,7 @@ private struct FullScreenArtwork: View {
                         .aspectRatio(contentMode: .fill)
                 } else {
                     RoundedRectangle(cornerRadius: 14)
-                        .fill(.white.opacity(0.08))
-                        .overlay {
-                            Image(systemName: "music.note")
-                                .font(.system(size: size * 0.22, weight: .light))
-                                .foregroundStyle(.white.opacity(0.35))
-                        }
+                        .fill(.white.opacity(0.085))
                 }
             }
             .id(artKey ?? "empty")
@@ -732,11 +724,17 @@ private struct HoverLinkText: View {
         Button(action: action) {
             Text(text)
                 .foregroundStyle(.white.opacity(isHovering ? 1.0 : 0.72))
-                .underline(isHovering)
+                .overlay(alignment: .bottomLeading) {
+                    Rectangle()
+                        .fill(.white.opacity(0.90))
+                        .frame(height: 1.0)
+                        .opacity(isHovering ? 1.0 : 0.0)
+                        .offset(y: 0.5)
+                }
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .animation(.easeOut(duration: 0.16), value: isHovering)
     }
 }
 
@@ -749,19 +747,32 @@ private struct FullScreenProgress: View {
     @State private var isHovering = false
     @State private var isDragging = false
     @State private var dragPositionMs: Double = 0
+    @State private var isRewindAnimating = false
+    @State private var cancelledRewindId: UInt64 = 0
+    @State private var rewindClearTask: Task<Void, Never>?
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: isHovering ? 0.1 : 0.5, paused: !playbackViewModel.isPlaying || isDragging || !AppRenderLifecycle.shared.isWindowVisible)) { _ in
+        let evt = playbackViewModel.seekRewindEvent
+        TimelineView(
+            .animation(
+                minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHovering ? 0.1 : 0.5),
+                paused: (!playbackViewModel.isPlaying && !isRewindAnimating) || isDragging || !AppRenderLifecycle.shared.isWindowVisible,
+            ),
+        ) { _ in
             let liveMs = Double(playbackViewModel.interpolatedPositionMs)
             let displayedMs = isDragging ? dragPositionMs : liveMs
             let durationMs = Double(max(playbackViewModel.displayedDurationMs ?? 0, 1))
+            let rewindFrac = (isDragging || evt?.id == cancelledRewindId)
+                ? nil
+                : evt?.fraction(at: CACurrentMediaTime())
+            let sliderMs = rewindFrac.map { $0 * durationMs } ?? displayedMs
             let elapsed = formatTrackTime(milliseconds: Int(displayedMs))
             let remaining = formatTrackTime(milliseconds: max(0, Int(durationMs) - Int(displayedMs)))
 
             VStack(spacing: 6) {
                 Slider(
                     value: Binding(
-                        get: { min(displayedMs, durationMs) },
+                        get: { min(max(0, sliderMs), durationMs) },
                         set: { newValue in
                             dragPositionMs = newValue
                             if !isDragging {
@@ -772,6 +783,9 @@ private struct FullScreenProgress: View {
                     in: 0 ... durationMs,
                     onEditingChanged: { editing in
                         if editing {
+                            rewindClearTask?.cancel()
+                            cancelledRewindId = playbackViewModel.seekRewindEvent?.id ?? 0
+                            isRewindAnimating = false
                             dragPositionMs = liveMs
                             isDragging = true
                         } else {
@@ -784,18 +798,62 @@ private struct FullScreenProgress: View {
                 .controlSize(.small)
                 .tint(.white.opacity(isHovering || isDragging ? 1.0 : 0.88))
 
-                HStack {
-                    Text(verbatim: elapsed)
-                    Spacer()
-                    Text(verbatim: "-\(remaining)")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(isHovering || isDragging ? 0.92 : 0.62))
+                FullScreenTimeLabels(
+                    elapsed: elapsed,
+                    remaining: remaining,
+                    opacity: isHovering || isDragging ? 0.92 : 0.62,
+                )
             }
             .frame(width: width)
             .onHover { isHovering = $0 }
             .animation(.easeOut(duration: 0.15), value: isHovering)
         }
+        .onChange(of: playbackViewModel.seekRewindEvent?.id, initial: true) { _, _ in
+            rewindClearTask?.cancel()
+            guard !isDragging,
+                  let evt = playbackViewModel.seekRewindEvent,
+                  evt.id != cancelledRewindId,
+                  evt.fraction(at: CACurrentMediaTime()) != nil
+            else {
+                isRewindAnimating = false
+                return
+            }
+            isRewindAnimating = true
+            let waitMs = Int((evt.duration + 0.04) * 1000)
+            rewindClearTask = Task {
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                if !Task.isCancelled {
+                    isRewindAnimating = false
+                }
+            }
+        }
+        .onDisappear {
+            rewindClearTask?.cancel()
+            isRewindAnimating = false
+        }
+    }
+}
+
+/// Draws elapsed and remaining timestamps in one atomic Canvas leaf so SwiftUI never spawns
+/// ghost/interpolated `Text` copies when `TimelineView` ticks during mode-switch animations.
+private struct FullScreenTimeLabels: View {
+    let elapsed: String
+    let remaining: String
+    let opacity: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let font = Font.caption.monospacedDigit()
+            let left = context.resolve(Text(verbatim: elapsed).font(font).foregroundStyle(.white))
+            let right = context.resolve(Text(verbatim: "-\(remaining)").font(font).foregroundStyle(.white))
+            context.draw(left, at: CGPoint(x: 0, y: size.height * 0.5), anchor: .leading)
+            context.draw(right, at: CGPoint(x: size.width, y: size.height * 0.5), anchor: .trailing)
+        }
+        .frame(height: 15)
+        .opacity(opacity)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(elapsed) / -\(remaining)")
     }
 }
 

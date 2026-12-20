@@ -13,6 +13,22 @@ import SwiftUI
 
 // MARK: - Hosted Scroll Page Protocol & Favorites-Matched Scroll Container
 
+/// Single source of truth for smooth track-switch seek-bar rewind (0...1 normalized, cubic ease-out).
+struct SeekRewindEvent: Equatable {
+    let id: UInt64
+    let fromFraction: Double
+    let toFraction: Double
+    let startedAt: CFTimeInterval
+    let duration: CFTimeInterval
+
+    func fraction(at now: CFTimeInterval) -> Double? {
+        let raw = (now - startedAt) / max(0.001, duration)
+        guard raw >= 0, raw < 1.0 else { return nil }
+        let eased = 1.0 - pow(1.0 - raw, 3.0)
+        return fromFraction + (toFraction - fromFraction) * eased
+    }
+}
+
 extension NSView {
     /// True if this view or any ancestor in the view hierarchy is hidden.
     var isEffectivelyHidden: Bool {
@@ -141,61 +157,35 @@ struct AppKitFavoritesMatchedScrollHost<Page: AppKitScrollHostedPage>: View {
     }
 }
 
-// MARK: - Native SwiftUI Segmented Control (1:1 Original Picker Style)
+// MARK: - 100% Pure-AppKit Liquid Glass Segmented Control (zero NSHostingView overhead)
 
 @MainActor
 final class AppKitNativeSegmentedControl: NSView {
-    @MainActor
-    @Observable
-    final class Model {
-        var labels: [String]
-        var selected: Int
-
-        init(labels: [String], selected: Int) {
-            self.labels = labels
-            self.selected = selected
-        }
+    enum VisualStyle {
+        /// Crisp Liquid Glass capsule with solid accent/white sliding pill (Tracks/Artists, Ranges, Discography).
+        case accentPill
+        /// Crisp Liquid Glass capsule with soft translucent sliding pill (Overview / Mixes & Radio / All).
+        case glassPill
     }
 
-    private struct PickerView: View {
-        let model: Model
-        let onSelect: (Int) -> Void
-        let onMeasuredSize: (CGSize) -> Void
-        @Environment(\.colorScheme) private var colorScheme
+    private let style: VisualStyle
+    private let bgView: NSView
+    private let contentView = NSView()
+    private let activePillLayer = CALayer()
+    private let hoverPillLayer = CALayer()
+    private var labelFields: [NSTextField] = []
+    private var dividerLayers: [CALayer] = []
+    private var segmentFrames: [CGRect] = []
+    private var trackingArea: NSTrackingArea?
 
-        var body: some View {
-            Picker("", selection: Binding(
-                get: { model.selected },
-                set: { next in
-                    guard next != model.selected else { return }
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        model.selected = next
-                    }
-                    onSelect(next)
-                },
-            )) {
-                ForEach(Array(model.labels.enumerated()), id: \.offset) { idx, title in
-                    Text(title).tag(idx)
-                }
-            }
-            .pickerStyle(.segmented)
-            .tint(AccentColorState.shared.option.resolvedColor(for: colorScheme))
-            .focusable(false)
-            .labelsHidden()
-            .fixedSize()
-            .onGeometryChange(for: CGSize.self) { proxy in
-                proxy.size
-            } action: { sz in
-                if sz.width > 10 && sz.height > 10 {
-                    onMeasuredSize(sz)
-                }
-            }
-        }
-    }
+    private var labels: [String]
+    private var selectedIndex: Int
+    private var hoveredIndex: Int?
+    private var uiScale: CGFloat = 1.0
+    private var isDarkMode = true
+    private var cachedSize: NSSize = NSSize(width: 140, height: 26)
+    private var didPlacePillOnce = false
 
-    private let model: Model
-    private let host: NSHostingView<AnyView>
-    private var cachedSize: NSSize = NSSize(width: 140, height: 24)
     var onSelect: ((Int) -> Void)?
     var onSizeChanged: (() -> Void)?
 
@@ -203,100 +193,445 @@ final class AppKitNativeSegmentedControl: NSView {
     override var intrinsicContentSize: NSSize { cachedSize }
     override var fittingSize: NSSize { cachedSize }
 
-    init(labels: [String], selected: Int = 0) {
-        let m = Model(labels: labels, selected: selected)
-        self.model = m
-        self.host = NSHostingView(rootView: AnyView(EmptyView()))
+    init(labels: [String], selected: Int = 0, style: VisualStyle = .accentPill) {
+        self.style = style
+        self.labels = labels
+        self.selectedIndex = max(0, min(selected, max(0, labels.count - 1)))
+
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.wantsLayer = true
+            bgView = glass
+        } else {
+            let vev = NSVisualEffectView()
+            vev.material = .hudWindow
+            vev.blendingMode = .withinWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.masksToBounds = true
+            bgView = vev
+        }
+
         super.init(frame: .zero)
-        host.safeAreaRegions = []
-        host.sizingOptions = []
-        host.wantsLayer = true
-        host.layer?.backgroundColor = NSColor.clear.cgColor
-        host.rootView = AnyView(PickerView(
-            model: m,
-            onSelect: { [weak self] idx in
-                self?.onSelect?(idx)
-            },
-            onMeasuredSize: { [weak self] sz in
-                guard let self else { return }
-                let rounded = NSSize(width: ceil(sz.width), height: ceil(sz.height))
-                guard abs(rounded.width - self.cachedSize.width) > 0.5
-                    || abs(rounded.height - self.cachedSize.height) > 0.5
-                else { return }
-                self.cachedSize = rounded
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.invalidateIntrinsicContentSize()
-                    self.onSizeChanged?()
-                }
-            },
-        ))
-        addSubview(host)
-        updateSize()
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        addSubview(bgView)
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView.layer?.masksToBounds = false
+        addSubview(contentView)
+
+        hoverPillLayer.opacity = 0
+        hoverPillLayer.cornerCurve = .continuous
+        contentView.layer?.addSublayer(hoverPillLayer)
+
+        activePillLayer.cornerCurve = .continuous
+        activePillLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+        activePillLayer.shadowRadius = 1.5
+        contentView.layer?.addSublayer(activePillLayer)
+
+        rebuildSubviews()
+        updateAppearanceColors(animated: false)
+        recomputeSize()
     }
 
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(labels: [String]? = nil, selected: Int, scale _: CGFloat = 1.0, isDark _: Bool = true, animated _: Bool = false) {
-        var changedLabels = false
-        if let labels, labels != model.labels {
-            model.labels = labels
-            changedLabels = true
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        isDarkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if #available(macOS 26.0, *), let glass = bgView as? NSGlassEffectView {
+            glass.appearance = effectiveAppearance
         }
-        if selected != model.selected {
-            model.selected = selected
-        }
-        if changedLabels || cachedSize.width < 10 {
-            updateSize()
-        }
-    }
-
-    func setSelected(_ idx: Int, animated _: Bool = true) {
-        guard model.labels.indices.contains(idx), idx != model.selected else { return }
-        model.selected = idx
-    }
-
-    func preferredWidth() -> CGFloat {
-        updateSize()
-        return cachedSize.width
-    }
-
-    func preferredHeight() -> CGFloat {
-        updateSize()
-        return cachedSize.height
-    }
-
-    private func updateSize() {
-        let fit = host.fittingSize
-        if fit.width > 10 && fit.height > 10 {
-            cachedSize = NSSize(width: ceil(fit.width), height: ceil(fit.height))
-        }
+        updateAppearanceColors(animated: false)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            updateSize()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let prev = self.cachedSize
-                self.updateSize()
-                if abs(self.cachedSize.width - prev.width) > 0.5 || abs(self.cachedSize.height - prev.height) > 0.5 {
-                    self.invalidateIntrinsicContentSize()
-                    self.onSizeChanged?()
-                }
+            isDarkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            updateAppearanceColors(animated: false)
+            needsLayout = true
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        setHoveredIndex(nil)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pt), let idx = segmentIndex(at: pt), idx != selectedIndex else { return }
+        selectedIndex = idx
+        setHoveredIndex(nil)
+        updateAppearanceColors(animated: true)
+        animatePill(to: idx, animated: true)
+        onSelect?(idx)
+    }
+
+    func configure(labels: [String]? = nil, selected: Int, scale: CGFloat = 1.0, isDark: Bool = true, animated: Bool = false) {
+        var changedLayout = false
+        if abs(uiScale - scale) > 0.001 {
+            uiScale = scale
+            changedLayout = true
+        }
+        if let labels, labels != self.labels {
+            self.labels = labels
+            rebuildSubviews()
+            changedLayout = true
+        }
+        isDarkMode = isDark
+        let clampedSelected = max(0, min(selected, max(0, self.labels.count - 1)))
+        let selectionChanged = (clampedSelected != selectedIndex)
+        selectedIndex = clampedSelected
+        if changedLayout {
+            let prev = cachedSize
+            recomputeSize()
+            if abs(cachedSize.width - prev.width) > 0.5 || abs(cachedSize.height - prev.height) > 0.5 {
+                invalidateIntrinsicContentSize()
+                onSizeChanged?()
+            }
+            needsLayout = true
+        }
+        updateAppearanceColors(animated: selectionChanged && animated)
+        if selectionChanged {
+            animatePill(to: clampedSelected, animated: animated && didPlacePillOnce)
+        }
+    }
+
+    func setSelected(_ idx: Int, animated: Bool = true) {
+        guard labels.indices.contains(idx), idx != selectedIndex else { return }
+        selectedIndex = idx
+        updateAppearanceColors(animated: animated)
+        animatePill(to: idx, animated: animated && didPlacePillOnce)
+    }
+
+    func preferredWidth() -> CGFloat {
+        recomputeSize()
+        return cachedSize.width
+    }
+
+    func preferredHeight() -> CGFloat {
+        recomputeSize()
+        return cachedSize.height
+    }
+
+    // MARK: - Private Layout & Pure CoreAnimation Transitions
+
+    private var outerPad: CGFloat {
+        switch style {
+        case .accentPill: 3.0
+        case .glassPill: 3.0 * uiScale
+        }
+    }
+
+    private var segGap: CGFloat {
+        switch style {
+        case .accentPill: 0
+        case .glassPill: 2.0 * uiScale
+        }
+    }
+
+    private var padH: CGFloat {
+        switch style {
+        case .accentPill: 13.0
+        case .glassPill: 14.0 * uiScale
+        }
+    }
+
+    private var fontSize: CGFloat {
+        switch style {
+        case .accentPill: 12.0
+        case .glassPill: 12.5 * uiScale
+        }
+    }
+
+    private var barHeight: CGFloat {
+        switch style {
+        case .accentPill: 30
+        case .glassPill: (34 * uiScale).rounded()
+        }
+    }
+
+    private func rebuildSubviews() {
+        for f in labelFields { f.removeFromSuperview() }
+        labelFields.removeAll()
+        for d in dividerLayers { d.removeFromSuperlayer() }
+        dividerLayers.removeAll()
+
+        for (idx, title) in labels.enumerated() {
+            let tf = NSTextField(labelWithString: title)
+            tf.wantsLayer = true
+            tf.isEditable = false
+            tf.isSelectable = false
+            tf.isBezeled = false
+            tf.drawsBackground = false
+            tf.alignment = .center
+            tf.lineBreakMode = .byClipping
+            tf.usesSingleLineMode = true
+            contentView.addSubview(tf)
+            labelFields.append(tf)
+
+            if style == .accentPill && idx < labels.count - 1 {
+                let div = CALayer()
+                contentView.layer?.addSublayer(div)
+                dividerLayers.append(div)
             }
         }
+        didPlacePillOnce = false
+    }
+
+    private func recomputeSize() {
+        let pad = outerPad
+        let gap = segGap
+        let h = barHeight
+        var totalW: CGFloat = pad * 2
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        for (i, title) in labels.enumerated() {
+            let textW = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+            totalW += textW + padH * 2
+            if i < labels.count - 1 { totalW += gap }
+        }
+        cachedSize = NSSize(width: ceil(totalW), height: h)
+    }
+
+    private func computeSegmentFrames(in bounds: NSRect) -> [CGRect] {
+        guard !labels.isEmpty, bounds.width > 1 else { return [] }
+        let pad = outerPad
+        let gap = segGap
+        let pillH = max(12, bounds.height - pad * 2)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let rawWidths = labels.map { title -> CGFloat in
+            ceil((title as NSString).size(withAttributes: [.font: font]).width) + padH * 2
+        }
+        let naturalTotal = rawWidths.reduce(0, +) + gap * CGFloat(max(0, labels.count - 1))
+        let avail = max(1, bounds.width - pad * 2 - gap * CGFloat(max(0, labels.count - 1)))
+        let scaleFactor = naturalTotal > 0 ? (avail / rawWidths.reduce(0, +)) : 1.0
+
+        var frames: [CGRect] = []
+        var x = pad
+        for (i, rw) in rawWidths.enumerated() {
+            let w = (i == rawWidths.count - 1) ? max(8, bounds.width - pad - x) : (rw * scaleFactor).rounded()
+            frames.append(CGRect(x: x, y: pad, width: w, height: pillH))
+            x += w + gap
+        }
+        return frames
     }
 
     override func layout() {
         super.layout()
+        guard bounds.width > 4, bounds.height > 4 else { return }
+
+        let radius = bounds.height * 0.5
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        host.frame = bounds
+        bgView.frame = bounds
+        if #available(macOS 26.0, *), let glass = bgView as? NSGlassEffectView {
+            glass.cornerRadius = radius
+        } else {
+            bgView.layer?.cornerRadius = radius
+            bgView.layer?.cornerCurve = .continuous
+        }
+        contentView.frame = bounds
+
+        segmentFrames = computeSegmentFrames(in: bounds)
+        for i in 0 ..< min(labelFields.count, segmentFrames.count) {
+            let f = segmentFrames[i]
+            let tf = labelFields[i]
+            let textH = ceil(tf.font?.boundingRectForFont.height ?? (fontSize + 3))
+            tf.frame = NSRect(x: f.minX, y: f.midY - textH * 0.5, width: f.width, height: textH)
+        }
+        for i in 0 ..< min(dividerLayers.count, max(0, segmentFrames.count - 1)) {
+            let f = segmentFrames[i]
+            dividerLayers[i].frame = CGRect(x: f.maxX, y: bounds.midY - 6.5, width: 0.5, height: 13)
+        }
+
+        if let hi = hoveredIndex, segmentFrames.indices.contains(hi), hi != selectedIndex {
+            hoverPillLayer.frame = segmentFrames[hi]
+            hoverPillLayer.cornerRadius = segmentFrames[hi].height * 0.5
+        }
+        if segmentFrames.indices.contains(selectedIndex) {
+            let sf = segmentFrames[selectedIndex]
+            activePillLayer.cornerRadius = sf.height * 0.5
+            if !didPlacePillOnce {
+                activePillLayer.frame = sf
+                didPlacePillOnce = true
+            } else if activePillLayer.animation(forKey: "pillPos") == nil {
+                activePillLayer.frame = sf
+            }
+        }
         CATransaction.commit()
+    }
+
+    private func segmentIndex(at pt: NSPoint) -> Int? {
+        for (idx, frame) in segmentFrames.enumerated() where frame.contains(pt) {
+            return idx
+        }
+        return nil
+    }
+
+    private func updateHover(at pt: NSPoint) {
+        let hit = segmentIndex(at: pt)
+        let target = (hit == selectedIndex) ? nil : hit
+        setHoveredIndex(target)
+    }
+
+    private func setHoveredIndex(_ next: Int?) {
+        guard next != hoveredIndex else { return }
+        hoveredIndex = next
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let next, segmentFrames.indices.contains(next) {
+            let hf = segmentFrames[next]
+            hoverPillLayer.frame = hf
+            hoverPillLayer.cornerRadius = hf.height * 0.5
+        }
+        CATransaction.commit()
+
+        let prevOp = hoverPillLayer.presentation()?.opacity ?? hoverPillLayer.opacity
+        let targetOp: Float = (next != nil) ? 1.0 : 0.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverPillLayer.opacity = targetOp
+        CATransaction.commit()
+        let opAnim = CABasicAnimation(keyPath: "opacity")
+        opAnim.fromValue = prevOp
+        opAnim.toValue = targetOp
+        opAnim.duration = next != nil ? 0.14 : 0.16
+        opAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        hoverPillLayer.add(opAnim, forKey: "hoverOpacity")
+
+        updateAppearanceColors(animated: true)
+    }
+
+    private func animatePill(to index: Int, animated: Bool) {
+        guard segmentFrames.indices.contains(index) else { return }
+        let target = segmentFrames[index]
+        let targetPos = CGPoint(x: target.midX, y: target.midY)
+        let targetBounds = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+        let targetRadius = target.height * 0.5
+
+        if !animated {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            activePillLayer.position = targetPos
+            activePillLayer.bounds = targetBounds
+            activePillLayer.cornerRadius = targetRadius
+            CATransaction.commit()
+            return
+        }
+
+        let fromPos = activePillLayer.presentation()?.position ?? activePillLayer.position
+        let fromBounds = activePillLayer.presentation()?.bounds ?? activePillLayer.bounds
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        activePillLayer.position = targetPos
+        activePillLayer.bounds = targetBounds
+        activePillLayer.cornerRadius = targetRadius
+        CATransaction.commit()
+
+        let posAnim = CASpringAnimation(keyPath: "position")
+        posAnim.fromValue = fromPos
+        posAnim.toValue = targetPos
+        posAnim.mass = 1.0
+        posAnim.stiffness = 420
+        posAnim.damping = 34
+        posAnim.duration = posAnim.settlingDuration
+        activePillLayer.add(posAnim, forKey: "pillPos")
+
+        let sizeAnim = CASpringAnimation(keyPath: "bounds")
+        sizeAnim.fromValue = fromBounds
+        sizeAnim.toValue = targetBounds
+        sizeAnim.mass = 1.0
+        sizeAnim.stiffness = 420
+        sizeAnim.damping = 34
+        sizeAnim.duration = sizeAnim.settlingDuration
+        activePillLayer.add(sizeAnim, forKey: "pillSize")
+    }
+
+    private func updateAppearanceColors(animated: Bool) {
+        let colorScheme: ColorScheme = isDarkMode ? .dark : .light
+        let accentOption = AccentColorState.shared.option
+        let accentNS = NSColor(accentOption.resolvedColor(for: colorScheme))
+        let activeFG = NSColor(accentOption.contrastingForeground(for: colorScheme))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(animated ? 0.18 : 0)
+        switch style {
+        case .accentPill:
+            activePillLayer.backgroundColor = accentNS.cgColor
+            activePillLayer.shadowColor = NSColor.black.cgColor
+            activePillLayer.shadowOpacity = isDarkMode ? 0.24 : 0.14
+            hoverPillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
+                .withAlphaComponent(isDarkMode ? 0.10 : 0.06).cgColor
+        case .glassPill:
+            activePillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
+                .withAlphaComponent(isDarkMode ? 0.16 : 0.10).cgColor
+            activePillLayer.shadowOpacity = 0
+            hoverPillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
+                .withAlphaComponent(isDarkMode ? 0.08 : 0.05).cgColor
+        }
+        for i in 0 ..< dividerLayers.count {
+            let showSep = (i != selectedIndex && i + 1 != selectedIndex)
+            dividerLayers[i].backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
+                .withAlphaComponent(showSep ? (isDarkMode ? 0.16 : 0.12) : 0.0).cgColor
+        }
+        CATransaction.commit()
+
+        for (i, tf) in labelFields.enumerated() {
+            let isSelected = (i == selectedIndex)
+            let isHovered = (i == hoveredIndex)
+            let targetColor: NSColor
+            switch style {
+            case .accentPill:
+                targetColor = isSelected
+                    ? activeFG
+                    : (isDarkMode ? NSColor.white : NSColor.black).withAlphaComponent(isHovered ? 0.94 : 0.72)
+            case .glassPill:
+                targetColor = (isDarkMode ? NSColor.white : NSColor.black)
+                    .withAlphaComponent(isSelected ? 0.98 : (isHovered ? 0.94 : 0.68))
+            }
+            let targetFont = NSFont.systemFont(ofSize: fontSize, weight: isSelected ? .semibold : .medium)
+            if animated, let l = tf.layer {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.16
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                l.add(fade, forKey: "segLabelFade")
+            }
+            tf.font = targetFont
+            tf.textColor = targetColor
+        }
     }
 }
 
@@ -1546,5 +1881,551 @@ final class AppKitSectionHeaderView: NSView {
         titleLabel.lineBreakMode = .byTruncatingTail
         let titleW = min(maxTitleW, ceil(titleLabel.fittingSize.width))
         titleLabel.frame = NSRect(x: padX, y: topPad + (contentH - titleH) * 0.5, width: titleW, height: titleH)
+    }
+}
+
+// MARK: - Pure-AppKit Shimmer Skeletons (Header, Track Table, Card Grid)
+
+@MainActor
+private func syncAppKitShimmer(on view: NSView) {
+    guard !view.isHidden, view.window != nil else {
+        view.layer?.removeAnimation(forKey: "shimmer")
+        return
+    }
+    guard view.layer?.animation(forKey: "shimmer") == nil else { return }
+    let pulse = CABasicAnimation(keyPath: "opacity")
+    pulse.fromValue = 1.0
+    pulse.toValue = 0.44
+    pulse.duration = 0.92
+    pulse.autoreverses = true
+    pulse.repeatCount = .infinity
+    pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    view.layer?.add(pulse, forKey: "shimmer")
+}
+
+@MainActor
+final class AppKitDetailHeaderSkeletonView: NSView {
+    private let artBone = CALayer()
+    private let kindBone = CALayer()
+    private let titleBone = CALayer()
+    private let metaBone = CALayer()
+    private let btn1Bone = CALayer()
+    private let btn2Bone = CALayer()
+    private let btn3Bone = CALayer()
+
+    private var circularArtwork = false
+    private var uiScale: CGFloat = 1.0
+    private var lastIsHiddenState = true
+    private var lastConfigKey = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        isHidden = true
+
+        for (b, r) in [(artBone, CGFloat(10)), (kindBone, 5), (titleBone, 8), (metaBone, 5), (btn1Bone, 16), (btn2Bone, 16), (btn3Bone, 16)] {
+            b.cornerRadius = r
+            b.cornerCurve = .continuous
+            layer?.addSublayer(b)
+        }
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden != lastIsHiddenState {
+                lastIsHiddenState = isHidden
+                syncAppKitShimmer(on: self)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAppKitShimmer(on: self)
+    }
+
+    func configure(circularArtwork: Bool, scale s: CGFloat, isDark: Bool) {
+        let key = "\(circularArtwork)|\(Int((s * 100).rounded()))|\(isDark)"
+        guard key != lastConfigKey else { return }
+        lastConfigKey = key
+        self.circularArtwork = circularArtwork
+        self.uiScale = s
+        let bone = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.085).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for b in [artBone, kindBone, titleBone, metaBone, btn1Bone, btn2Bone, btn3Bone] {
+            b.backgroundColor = bone
+        }
+        artBone.cornerCurve = circularArtwork ? .circular : .continuous
+        metaBone.isHidden = circularArtwork
+        btn2Bone.isHidden = circularArtwork
+        CATransaction.commit()
+        syncAppKitShimmer(on: self)
+        needsLayout = true
+    }
+
+    func preferredHeight(scale s: CGFloat) -> CGFloat {
+        let artSize = (132 * s).rounded()
+        return (16 * s) + artSize + (18 * s) + (circularArtwork ? 10 : 0)
+    }
+
+    override func layout() {
+        super.layout()
+        let s = uiScale
+        let padX = 28 * s
+        let topPad = 16 * s
+        let artSize = (132 * s).rounded()
+        let gap = 22 * s
+        let tx = padX + artSize + gap
+        let btnH = 32 * s
+        let titleH = (30 * s).rounded()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artBone.frame = CGRect(x: padX, y: topPad, width: artSize, height: artSize)
+        artBone.cornerRadius = circularArtwork ? artSize * 0.5 : 10
+
+        var stackH = 13 * s + 2 * s + titleH + 4 * s + 12 * s + btnH
+        if !circularArtwork {
+            stackH += 13 * s
+        }
+        var cy = topPad + max(0, artSize - stackH)
+        let maxW = max(60, bounds.width - tx - padX)
+
+        kindBone.frame = CGRect(x: tx, y: cy, width: min(maxW, 68 * s), height: 13 * s)
+        cy += 13 * s + 2 * s
+        titleBone.frame = CGRect(x: tx, y: cy, width: min(maxW, 245 * s), height: titleH)
+        cy += titleH + 4 * s
+        if !circularArtwork {
+            metaBone.frame = CGRect(x: tx, y: cy, width: min(maxW, 230 * s), height: 13 * s)
+            cy += 13 * s
+        }
+        cy += 12 * s
+
+        var bx = tx
+        btn1Bone.frame = CGRect(x: bx, y: cy, width: 82 * s, height: btnH)
+        btn1Bone.cornerRadius = btnH * 0.5
+        bx += 82 * s + 8 * s
+        if !circularArtwork {
+            btn2Bone.frame = CGRect(x: bx, y: cy, width: 96 * s, height: btnH)
+            btn2Bone.cornerRadius = btnH * 0.5
+            bx += 96 * s + 8 * s
+        }
+        btn3Bone.frame = CGRect(x: bx, y: cy, width: 104 * s, height: btnH)
+        btn3Bone.cornerRadius = btnH * 0.5
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+final class AppKitTrackTableSkeletonView: NSView {
+    private static let titleWidths: [CGFloat] = [175, 220, 155, 200, 140, 235, 165, 190, 150, 215, 180, 205]
+    private static let artistWidths: [CGFloat] = [110, 138, 96, 124, 88, 144, 102, 118, 92, 130, 108, 126]
+    private static let albumWidths: [CGFloat] = [130, 155, 112, 142, 120, 148, 106, 136]
+
+    private struct RowBones {
+        let container: CALayer
+        let number: CALayer
+        let art: CALayer
+        let title: CALayer
+        let artist: CALayer
+        let album: CALayer
+        let plays: CALayer
+        let duration: CALayer
+        let divider: CALayer
+    }
+
+    private let headerBar = CALayer()
+    private let headerTitle = CALayer()
+    private let headerAlbum = CALayer()
+    private let headerPlays = CALayer()
+    private let headerDuration = CALayer()
+    private let headerDivider = CALayer()
+    private var rows: [RowBones] = []
+
+    private var rowCount = 12
+    private var showArtwork = true
+    private var showNumber = true
+    private var showHeaderBar = true
+    private var showAlbumColumn = false
+    private var showPlaysColumn = false
+    private var showDurationColumn = true
+    private var uiScale: CGFloat = 1.0
+    private var lastIsHiddenState = true
+    private var lastConfigKey = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        isHidden = true
+
+        for b in [headerTitle, headerAlbum, headerPlays, headerDuration] {
+            b.cornerRadius = 4
+            b.cornerCurve = .continuous
+            headerBar.addSublayer(b)
+        }
+        headerBar.addSublayer(headerDivider)
+        layer?.addSublayer(headerBar)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden != lastIsHiddenState {
+                lastIsHiddenState = isHidden
+                syncAppKitShimmer(on: self)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAppKitShimmer(on: self)
+    }
+
+    func configure(
+        rowCount: Int,
+        showArtwork: Bool,
+        showNumber: Bool = true,
+        showHeaderBar: Bool = true,
+        showAlbumColumn: Bool = false,
+        showPlaysColumn: Bool = false,
+        showDurationColumn: Bool = true,
+        scale s: CGFloat,
+        isDark: Bool,
+    ) {
+        let key = "\(rowCount)|\(showArtwork)|\(showNumber)|\(showHeaderBar)|\(showAlbumColumn)|\(showPlaysColumn)|\(showDurationColumn)|\(Int((s * 100).rounded()))|\(isDark)"
+        guard key != lastConfigKey else { return }
+        lastConfigKey = key
+        self.rowCount = rowCount
+        self.showArtwork = showArtwork
+        self.showNumber = showNumber
+        self.showHeaderBar = showHeaderBar
+        self.showAlbumColumn = showAlbumColumn
+        self.showPlaysColumn = showPlaysColumn
+        self.showDurationColumn = showDurationColumn
+        self.uiScale = s
+
+        while rows.count < rowCount {
+            let c = CALayer()
+            let n = CALayer(); n.cornerRadius = 3; n.cornerCurve = .continuous
+            let a = CALayer(); a.cornerRadius = 4; a.cornerCurve = .continuous
+            let t = CALayer(); t.cornerRadius = 5; t.cornerCurve = .continuous
+            let ar = CALayer(); ar.cornerRadius = 4; ar.cornerCurve = .continuous
+            let al = CALayer(); al.cornerRadius = 4; al.cornerCurve = .continuous
+            let pl = CALayer(); pl.cornerRadius = 4; pl.cornerCurve = .continuous
+            let du = CALayer(); du.cornerRadius = 4; du.cornerCurve = .continuous
+            let d = CALayer()
+            for sub in [n, a, t, ar, al, pl, du, d] { c.addSublayer(sub) }
+            layer?.addSublayer(c)
+            rows.append(RowBones(container: c, number: n, art: a, title: t, artist: ar, album: al, plays: pl, duration: du, divider: d))
+        }
+
+        let bone = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.085).cgColor
+        let div = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.08 : 0.07).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        headerBar.isHidden = !showHeaderBar
+        for b in [headerTitle, headerAlbum, headerPlays, headerDuration] { b.backgroundColor = bone }
+        headerAlbum.isHidden = !showAlbumColumn
+        headerPlays.isHidden = !showPlaysColumn
+        headerDuration.isHidden = !showDurationColumn
+        headerDivider.backgroundColor = div
+
+        for i in 0 ..< rows.count {
+            let r = rows[i]
+            r.container.isHidden = i >= rowCount
+            r.container.opacity = Float(max(0.38, 1.0 - Double(i) * 0.045))
+            r.number.backgroundColor = bone
+            r.number.isHidden = !showNumber
+            r.art.backgroundColor = bone
+            r.art.isHidden = !showArtwork
+            r.title.backgroundColor = bone
+            r.artist.backgroundColor = bone
+            r.album.backgroundColor = bone
+            r.album.isHidden = !showAlbumColumn
+            r.plays.backgroundColor = bone
+            r.plays.isHidden = !showPlaysColumn
+            r.duration.backgroundColor = bone
+            r.duration.isHidden = !showDurationColumn
+            r.divider.backgroundColor = div
+        }
+        CATransaction.commit()
+        syncAppKitShimmer(on: self)
+        needsLayout = true
+    }
+
+    func preferredHeight(scale s: CGFloat) -> CGFloat {
+        let headerH = showHeaderBar ? ((28 * s).rounded() + 9) : 0
+        let rowStride = (48 * s).rounded() + 2
+        return headerH + CGFloat(rowCount) * rowStride
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 40 else { return }
+        let s = uiScale
+        let W = bounds.width
+        let padX = 28 * s
+        let rowStride = (48 * s).rounded() + 2
+        let rowH = (48 * s).rounded()
+        let artSide = (36 * s).rounded()
+        let hair = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
+
+        let compact = W < 560 * s
+        let effAlbum = showAlbumColumn && !compact
+        let effPlays = showPlaysColumn && !compact
+        let durW = showDurationColumn ? 42 * s : 0
+        let playsW = effPlays ? 78 * s : 0
+        let numW = showNumber ? 26 * s : 0
+
+        let durX = W - padX - durW
+        let playsX = durX - (showDurationColumn && effPlays ? 14 * s : 0) - playsW
+        let rightLimit = effPlays ? (playsX - 14 * s) : (showDurationColumn ? (durX - 14 * s) : (W - padX))
+
+        let titleStartX = padX + numW + (showNumber ? 8 * s : 0)
+        let textStartX = titleStartX + (showArtwork ? (artSide + 12 * s) : 0)
+        let availMiddle = max(80, rightLimit - textStartX)
+        let albumW = effAlbum ? min(180 * s, availMiddle * 0.34) : 0
+        let albumX = rightLimit - albumW
+        let maxTextW = max(60, effAlbum ? (albumX - 16 * s - textStartX) : availMiddle)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        var y: CGFloat = 0
+        if showHeaderBar {
+            let colH = (28 * s).rounded()
+            headerBar.frame = CGRect(x: 0, y: 0, width: W, height: colH + 1)
+            headerTitle.frame = CGRect(x: titleStartX, y: (colH - 10 * s) * 0.5, width: 44 * s, height: 10 * s)
+            if effAlbum {
+                headerAlbum.frame = CGRect(x: albumX, y: (colH - 10 * s) * 0.5, width: 44 * s, height: 10 * s)
+            }
+            headerAlbum.isHidden = !effAlbum
+            if effPlays {
+                headerPlays.frame = CGRect(x: playsX + playsW - 42 * s, y: (colH - 10 * s) * 0.5, width: 42 * s, height: 10 * s)
+            }
+            headerPlays.isHidden = !effPlays
+            if showDurationColumn {
+                headerDuration.frame = CGRect(x: durX + durW - 28 * s, y: (colH - 10 * s) * 0.5, width: 28 * s, height: 10 * s)
+            }
+            headerDivider.frame = CGRect(x: padX, y: colH, width: max(20, W - padX * 2), height: hair)
+            y = colH + hair + 8
+        }
+
+        for i in 0 ..< min(rowCount, rows.count) {
+            let r = rows[i]
+            r.container.frame = CGRect(x: 0, y: y, width: W, height: rowStride)
+            if showNumber {
+                r.number.frame = CGRect(x: padX + 4 * s, y: (rowH - 11 * s) * 0.5, width: 16 * s, height: 11 * s)
+            }
+            if showArtwork {
+                r.art.frame = CGRect(x: titleStartX, y: (rowH - artSide) * 0.5, width: artSide, height: artSide)
+            }
+            let tw = min(maxTextW, Self.titleWidths[i % Self.titleWidths.count] * s)
+            let aw = min(maxTextW, Self.artistWidths[i % Self.artistWidths.count] * s)
+            let top = (rowH - (12 * s + 5 * s + 10 * s)) * 0.5
+            r.title.frame = CGRect(x: textStartX, y: top, width: tw, height: 12 * s)
+            r.artist.frame = CGRect(x: textStartX, y: top + 17 * s, width: aw, height: 10 * s)
+            r.album.isHidden = !effAlbum
+            if effAlbum {
+                let alw = min(albumW, Self.albumWidths[i % Self.albumWidths.count] * s)
+                r.album.frame = CGRect(x: albumX, y: (rowH - 11 * s) * 0.5, width: alw, height: 11 * s)
+            }
+            r.plays.isHidden = !effPlays
+            if effPlays {
+                r.plays.frame = CGRect(x: playsX + playsW - 56 * s, y: (rowH - 11 * s) * 0.5, width: 56 * s, height: 11 * s)
+            }
+            if showDurationColumn {
+                r.duration.frame = CGRect(x: durX + durW - 34 * s, y: (rowH - 11 * s) * 0.5, width: 34 * s, height: 11 * s)
+            }
+            r.divider.frame = CGRect(x: padX, y: rowH + 1, width: max(20, W - padX * 2), height: hair)
+            y += rowStride
+        }
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+final class AppKitCardGridSkeletonView: NSView {
+    private struct CardBones {
+        let container: CALayer
+        let art: CALayer
+        let title: CALayer
+        let subtitle: CALayer
+    }
+
+    private var cards: [CardBones] = []
+    private var count = 12
+    private var uiScale: CGFloat = 1.0
+    private var lastIsHiddenState = true
+    private var lastConfigKey = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        isHidden = true
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden != lastIsHiddenState {
+                lastIsHiddenState = isHidden
+                syncAppKitShimmer(on: self)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAppKitShimmer(on: self)
+    }
+
+    func configure(count: Int, scale s: CGFloat, isDark: Bool) {
+        let key = "\(count)|\(Int((s * 100).rounded()))|\(isDark)"
+        guard key != lastConfigKey else { return }
+        lastConfigKey = key
+        self.count = count
+        self.uiScale = s
+        while cards.count < count {
+            let c = CALayer()
+            let a = CALayer(); a.cornerRadius = 8; a.cornerCurve = .continuous
+            let t = CALayer(); t.cornerRadius = 5; t.cornerCurve = .continuous
+            let sub = CALayer(); sub.cornerRadius = 4; sub.cornerCurve = .continuous
+            c.addSublayer(a); c.addSublayer(t); c.addSublayer(sub)
+            layer?.addSublayer(c)
+            cards.append(CardBones(container: c, art: a, title: t, subtitle: sub))
+        }
+        let bone = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.085).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for i in 0 ..< cards.count {
+            cards[i].container.isHidden = i >= count
+            cards[i].container.opacity = Float(max(0.42, 1.0 - Double(i) * 0.04))
+            cards[i].art.backgroundColor = bone
+            cards[i].title.backgroundColor = bone
+            cards[i].subtitle.backgroundColor = bone
+        }
+        CATransaction.commit()
+        syncAppKitShimmer(on: self)
+        needsLayout = true
+    }
+
+    private func gridMetrics(width W: CGFloat, scale s: CGFloat) -> (cols: Int, cardW: CGFloat, cardH: CGFloat, padX: CGFloat, padY: CGFloat, spacing: CGFloat) {
+        let padX = 28 * s
+        let padY = 10 * s
+        let spacing = 18 * s
+        let minW = 156 * s
+        let maxW = 196 * s
+        let avail = max(minW, W - padX * 2)
+        let cols = max(1, Int(floor((avail + spacing) / (minW + spacing))))
+        let rawW = floor((avail - spacing * CGFloat(cols - 1)) / CGFloat(cols))
+        let cardW = min(maxW, max(minW, rawW))
+        let textH = (16 * s).rounded() + 2 + (14 * s).rounded() + 4
+        let cardH = cardW + 8 + textH
+        return (cols, cardW, cardH, padX, padY, spacing)
+    }
+
+    func preferredHeight(width W: CGFloat, scale s: CGFloat) -> CGFloat {
+        guard count > 0 else { return 0 }
+        let m = gridMetrics(width: W, scale: s)
+        let rows = Int(ceil(Double(count) / Double(m.cols)))
+        return m.padY * 2 + CGFloat(rows) * m.cardH + CGFloat(max(0, rows - 1)) * m.spacing
+    }
+
+    override func layout() {
+        super.layout()
+        guard count > 0, bounds.width > 20 else { return }
+        let s = uiScale
+        let m = gridMetrics(width: bounds.width, scale: s)
+        let totalRowW = CGFloat(m.cols) * m.cardW + CGFloat(max(0, m.cols - 1)) * m.spacing
+        let extraGap = m.cols > 1 ? max(0, (bounds.width - m.padX * 2 - totalRowW) / CGFloat(m.cols - 1)) : 0
+        let stepX = m.cardW + m.spacing + extraGap
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for i in 0 ..< min(count, cards.count) {
+            let col = i % m.cols
+            let row = i / m.cols
+            let x = (m.padX + CGFloat(col) * stepX).rounded()
+            let y = (m.padY + CGFloat(row) * (m.cardH + m.spacing)).rounded()
+            let c = cards[i]
+            c.container.frame = CGRect(x: x, y: y, width: m.cardW, height: m.cardH)
+            c.art.frame = CGRect(x: 0, y: 0, width: m.cardW, height: m.cardW)
+            c.title.frame = CGRect(x: 0, y: m.cardW + 8, width: m.cardW * 0.78, height: 13 * s)
+            c.subtitle.frame = CGRect(x: 0, y: m.cardW + 8 + 13 * s + 5, width: m.cardW * 0.45, height: 10 * s)
+        }
+        CATransaction.commit()
+    }
+}
+
+/// Manages smooth, cancellation-safe skeleton -> content crossfades on AppKit detail pages.
+@MainActor
+final class AppKitSkeletonCrossfader {
+    private var fadingOut: [ObjectIdentifier: (token: UInt64, view: NSView)] = [:]
+    private var nextToken: UInt64 = 0
+
+    func isFadingOut(_ view: NSView) -> Bool {
+        fadingOut[ObjectIdentifier(view)] != nil
+    }
+
+    func crossfade(from skeleton: NSView, to targets: [NSView], duration: CFTimeInterval = 0.26) {
+        let id = ObjectIdentifier(skeleton)
+        nextToken &+= 1
+        let token = nextToken
+        fadingOut[id] = (token, skeleton)
+
+        skeleton.layer?.removeAnimation(forKey: "shimmer")
+        skeleton.isHidden = false
+        for target in targets {
+            target.alphaValue = 0
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.allowsImplicitAnimation = true
+            skeleton.animator().alphaValue = 0
+            for target in targets {
+                target.animator().alphaValue = 1
+            }
+        } completionHandler: { [weak self, weak skeleton] in
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.fadingOut[id]?.token == token else { return }
+                self.fadingOut.removeValue(forKey: id)
+                if let skeleton {
+                    skeleton.isHidden = true
+                    skeleton.alphaValue = 1
+                }
+            }
+        }
+    }
+
+    func cancelAll(restoring views: [NSView]) {
+        fadingOut.removeAll()
+        nextToken &+= 1
+        for v in views {
+            v.alphaValue = 1
+        }
     }
 }

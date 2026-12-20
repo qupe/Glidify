@@ -102,8 +102,19 @@ final class AppKitNowPlayingBarView: NSView {
     private var observationGeneration: UInt64 = 0
     private var progressTimer: Timer?
     private var isHoveringSeek = false
+    private final class RewindProxy: NSObject {
+        weak var owner: AppKitNowPlayingBarView?
+        @objc func tick(_: CADisplayLink) {
+            owner?.stepSeekRewind()
+        }
+    }
+
     private var isSeeking = false
     private var dragPositionMs: Double = 0
+    private var activeRewindEvent: SeekRewindEvent?
+    private var lastHandledRewindEventId: UInt64 = 0
+    private var rewindDisplayLink: CADisplayLink?
+    private let rewindProxy = RewindProxy()
     private var isDraggingVolume = false
     private var dragVolume: Double = 0
     private var optimisticIsPlaying: Bool?
@@ -145,6 +156,7 @@ final class AppKitNowPlayingBarView: NSView {
         self.navigationCoordinator = navigationCoordinator
         self.windowState = windowState
         super.init(frame: .zero)
+        rewindProxy.owner = self
 
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -267,6 +279,7 @@ final class AppKitNowPlayingBarView: NSView {
         seekSlider.onEditingChanged = { [weak self] editing in
             guard let self else { return }
             if editing {
+                self.stopSeekRewind()
                 self.dragPositionMs = Double(self.playbackViewModel.interpolatedPositionMs)
                 self.isSeeking = true
             } else {
@@ -360,6 +373,7 @@ final class AppKitNowPlayingBarView: NSView {
             }
         } else {
             stopObserving()
+            stopSeekRewind()
             if let windowResignObserver {
                 NotificationCenter.default.removeObserver(windowResignObserver)
                 self.windowResignObserver = nil
@@ -597,6 +611,7 @@ final class AppKitNowPlayingBarView: NSView {
             let vm = self.playbackViewModel
             let tid = vm.currentTrackId
             _ = vm.currentTrackUri
+            _ = vm.seekRewindEvent
             if let tid {
                 _ = self.session.store.tracks[tid]
             }
@@ -908,14 +923,62 @@ final class AppKitNowPlayingBarView: NSView {
         layer.add(rise, forKey: "trackTextRise")
     }
 
+    private func startSeekRewindIfNeeded() {
+        guard activeRewindEvent != nil, window != nil else {
+            stopSeekRewind()
+            return
+        }
+        guard rewindDisplayLink == nil else { return }
+        let link = displayLink(target: rewindProxy, selector: #selector(RewindProxy.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        rewindDisplayLink = link
+    }
+
+    private func stopSeekRewind() {
+        rewindDisplayLink?.invalidate()
+        rewindDisplayLink = nil
+        activeRewindEvent = nil
+    }
+
+    private func stepSeekRewind() {
+        let liveMs = Double(playbackViewModel.interpolatedPositionMs)
+        let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
+        let maxVal = max(1, durationMs)
+        if !isSeeking, let evt = activeRewindEvent, let frac = evt.fraction(at: CACurrentMediaTime()) {
+            seekSlider.setRangeAndValue(min: 0, max: maxVal, value: frac * maxVal)
+        } else {
+            stopSeekRewind()
+            if !isSeeking {
+                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, liveMs), maxVal))
+            }
+        }
+    }
+
     private func updateProgressUI() {
         let liveMs = Double(playbackViewModel.interpolatedPositionMs)
         let shownMs = isSeeking ? dragPositionMs : liveMs
         let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
         let durInt = Int(durationMs)
         let maxVal = max(1, durationMs)
-        if !isSeeking {
-            seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(shownMs, maxVal))
+
+        if isSeeking {
+            stopSeekRewind()
+            if let evt = playbackViewModel.seekRewindEvent {
+                lastHandledRewindEventId = evt.id
+            }
+        } else {
+            if let evt = playbackViewModel.seekRewindEvent, evt.id != lastHandledRewindEventId {
+                lastHandledRewindEventId = evt.id
+                if evt.fraction(at: CACurrentMediaTime()) != nil {
+                    activeRewindEvent = evt
+                    startSeekRewindIfNeeded()
+                }
+            }
+            if rewindDisplayLink != nil {
+                stepSeekRewind()
+            } else {
+                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, shownMs), maxVal))
+            }
         }
         if !timeLabel.isHidden {
             let shouldAnimateDuration = (lastDisplayedDurationMs != nil && lastDisplayedDurationMs != durInt && durInt > 0)
@@ -1848,8 +1911,13 @@ private final class HoverLinkLabel: NSTextField {
     private var rawText = ""
     var onClick: (() -> Void)?
 
+    private static let textInsetX: CGFloat = 2.0
+    private var cachedGlyphWidth: CGFloat = 0
+    private let underlineLayer = CALayer()
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
         isEditable = false
         isSelectable = false
         isBezeled = false
@@ -1858,64 +1926,112 @@ private final class HoverLinkLabel: NSTextField {
         maximumNumberOfLines = 1
         font = .systemFont(ofSize: 11.5)
         textColor = .secondaryLabelColor
+        underlineLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        underlineLayer.opacity = 0
+        underlineLayer.cornerRadius = 0.5
+        layer?.addSublayer(underlineLayer)
     }
 
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func textHitRect() -> NSRect {
+        let maxSpan = max(0, bounds.width - Self.textInsetX * 2)
+        let w = min(maxSpan, max(0, cachedGlyphWidth))
+        return NSRect(x: Self.textInsetX, y: 0, width: w, height: bounds.height)
+    }
+
+    override func layout() {
+        super.layout()
+        let rect = textHitRect()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        underlineLayer.position = CGPoint(x: rect.minX, y: max(0, bounds.height - 1.5))
+        underlineLayer.bounds = CGRect(x: 0, y: 0, width: rect.width, height: 1.0)
+        CATransaction.commit()
+    }
+
     func configure(text: String, isClickable: Bool) {
         self.isClickable = isClickable
         guard rawText != text || (!isClickable && isHovered) else { return }
         rawText = text
+        cachedGlyphWidth = (rawText as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11.5)]).width
         if !isClickable { isHovered = false }
-        applyTextStyle()
+        applyTextStyle(animated: false)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
         addTrackingArea(area)
         trackingArea = area
     }
 
-    override func mouseEntered(with _: NSEvent) {
-        guard isClickable else { return }
-        isHovered = true
-        applyTextStyle()
+    private func updateHover(at pt: NSPoint) {
+        let next = isClickable && textHitRect().contains(pt)
+        guard next != isHovered else { return }
+        isHovered = next
+        applyTextStyle(animated: true)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseExited(with _: NSEvent) {
         guard isHovered else { return }
         isHovered = false
-        applyTextStyle()
+        applyTextStyle(animated: true)
     }
 
     override func mouseUp(with event: NSEvent) {
-        if isClickable, bounds.contains(convert(event.locationInWindow, from: nil)) {
+        if isClickable, textHitRect().contains(convert(event.locationInWindow, from: nil)) {
             onClick?()
         }
     }
 
-    private func applyTextStyle() {
-        if isHovered && isClickable {
-            attributedStringValue = NSAttributedString(
-                string: rawText,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5),
-                    .foregroundColor: NSColor.labelColor,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                ],
-            )
-        } else {
-            attributedStringValue = NSAttributedString(
-                string: rawText,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ],
-            )
+    private func applyTextStyle(animated: Bool) {
+        let lit = isHovered && isClickable
+        let targetColor: NSColor = lit ? .labelColor : .secondaryLabelColor
+        if animated, let layer {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = lit ? 0.16 : 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: lit ? .easeOut : .easeIn)
+            layer.add(fade, forKey: "artistColorFade")
+        }
+        font = .systemFont(ofSize: 11.5)
+        textColor = targetColor
+        stringValue = rawText
+
+        let rect = textHitRect()
+        underlineLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(0.90).cgColor
+        let prevOp = underlineLayer.presentation()?.opacity ?? underlineLayer.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        underlineLayer.position = CGPoint(x: rect.minX, y: max(0, bounds.height - 1.5))
+        underlineLayer.bounds = CGRect(x: 0, y: 0, width: rect.width, height: 1.0)
+        underlineLayer.opacity = lit ? 1.0 : 0.0
+        CATransaction.commit()
+
+        if animated {
+            let opAnim = CABasicAnimation(keyPath: "opacity")
+            opAnim.fromValue = prevOp
+            opAnim.toValue = lit ? 1.0 : 0.0
+            opAnim.duration = lit ? 0.16 : 0.14
+            opAnim.timingFunction = CAMediaTimingFunction(name: lit ? .easeOut : .easeIn)
+            underlineLayer.add(opAnim, forKey: "underlineOpacity")
         }
     }
 }

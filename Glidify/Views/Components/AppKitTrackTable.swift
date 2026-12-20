@@ -82,10 +82,11 @@ enum AppKitArtworkCache {
         size: CGFloat,
         cornerRadius: CGFloat,
         isDark: Bool,
-        symbolName: String = "music.note",
+        symbolName: String? = nil,
         circular: Bool = false,
     ) -> NSImage {
-        let bucket = "\(Int(size.rounded()))-\(Int(cornerRadius.rounded()))-\(isDark ? 1 : 0)-\(symbolName)-\(circular ? 1 : 0)"
+        let resolvedSymbol = (symbolName == "music.note") ? nil : symbolName
+        let bucket = "\(Int(size.rounded()))-\(Int(cornerRadius.rounded()))-\(isDark ? 1 : 0)-\(resolvedSymbol ?? "none")-\(circular ? 1 : 0)"
         if let cached = placeholderCache[bucket] {
             return cached
         }
@@ -95,24 +96,26 @@ enum AppKitArtworkCache {
                 ? NSBezierPath(ovalIn: rect)
                 : NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
             let fill = isDark
-                ? NSColor.white.withAlphaComponent(0.08)
-                : NSColor.black.withAlphaComponent(0.06)
+                ? NSColor.white.withAlphaComponent(0.085)
+                : NSColor.black.withAlphaComponent(0.07)
             fill.setFill()
             path.fill()
 
-            let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.38), weight: .regular)
-            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(symConfig)
-            {
-                let tinted = sym.tinted(with: isDark ? NSColor.white.withAlphaComponent(0.38) : NSColor.black.withAlphaComponent(0.35))
-                let s = tinted.size
-                let dest = NSRect(
-                    x: (rect.width - s.width) / 2,
-                    y: (rect.height - s.height) / 2,
-                    width: s.width,
-                    height: s.height,
-                )
-                tinted.draw(in: dest)
+            if let symbolName = resolvedSymbol, !symbolName.isEmpty {
+                let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.38), weight: .regular)
+                if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(symConfig)
+                {
+                    let tinted = sym.tinted(with: isDark ? NSColor.white.withAlphaComponent(0.38) : NSColor.black.withAlphaComponent(0.35))
+                    let s = tinted.size
+                    let dest = NSRect(
+                        x: (rect.width - s.width) / 2,
+                        y: (rect.height - s.height) / 2,
+                        width: s.width,
+                        height: s.height,
+                    )
+                    tinted.draw(in: dest)
+                }
             }
             return true
         }
@@ -1053,7 +1056,9 @@ final class TrackTableRowCellView: NSTableCellView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let tagLabel = NSTextField(labelWithString: "")
     private let artistLabel = NSTextField(labelWithString: "")
+    private let artistUnderlineLayer = CALayer()
     private let albumLabel = NSTextField(labelWithString: "")
+    private let albumUnderlineLayer = CALayer()
     private let addedLabel = NSTextField(labelWithString: "")
     private let playsLabel = NSTextField(labelWithString: "")
     private let durationLabel = NSTextField(labelWithString: "")
@@ -1076,16 +1081,20 @@ final class TrackTableRowCellView: NSTableCellView {
     private var lastPlayingState = false
     private var lastFavoriteState = false
     private var lastHeartHovered = false
+    private var lastArtistUnderlined = false
+    private var lastAlbumUnderlined = false
     private var lastPillFrame: NSRect = .zero
     private var cachedDurationH: CGFloat = 15
     private var cachedPlaysH: CGFloat = 15
     private var cachedAddedH: CGFloat = 15
+    private static let textInsetX: CGFloat = 2.0
     private var cachedAlbumSize: NSSize = .zero
+    private var cachedAlbumGlyphW: CGFloat = 0
     private var cachedNumH: CGFloat = 15
     private var cachedTagSize: NSSize = .zero
     private var cachedTitleH: CGFloat = 16
     private var cachedArtistH: CGFloat = 14
-    private var cachedArtistFitW: CGFloat = 0
+    private var cachedArtistGlyphW: CGFloat = 0
     private var cachedHasSubtitle = false
     private var currentArtworkKey: String?
     private var artworkTask: Task<Void, Never>?
@@ -1149,10 +1158,22 @@ final class TrackTableRowCellView: NSTableCellView {
         pillView.addSubview(tagLabel)
 
         configureLabel(artistLabel, alignment: .left, lineBreak: .byTruncatingTail)
+        artistLabel.wantsLayer = true
         pillView.addSubview(artistLabel)
 
+        artistUnderlineLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        artistUnderlineLayer.opacity = 0
+        artistUnderlineLayer.cornerRadius = 0.5
+        pillView.layer?.addSublayer(artistUnderlineLayer)
+
         configureLabel(albumLabel, alignment: .left, lineBreak: .byTruncatingTail)
+        albumLabel.wantsLayer = true
         pillView.addSubview(albumLabel)
+
+        albumUnderlineLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        albumUnderlineLayer.opacity = 0
+        albumUnderlineLayer.cornerRadius = 0.5
+        pillView.layer?.addSublayer(albumUnderlineLayer)
 
         configureLabel(addedLabel, alignment: .left, lineBreak: .byTruncatingTail)
         pillView.addSubview(addedLabel)
@@ -1211,6 +1232,15 @@ final class TrackTableRowCellView: NSTableCellView {
         lastPlayingState = false
         lastFavoriteState = false
         lastHeartHovered = false
+        lastArtistUnderlined = false
+        lastAlbumUnderlined = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artistUnderlineLayer.removeAllAnimations()
+        artistUnderlineLayer.opacity = 0
+        albumUnderlineLayer.removeAllAnimations()
+        albumUnderlineLayer.opacity = 0
+        CATransaction.commit()
         artworkTask?.cancel()
         artworkTask = nil
         currentArtworkKey = nil
@@ -1474,23 +1504,33 @@ final class TrackTableRowCellView: NSTableCellView {
         let underlineArtist = isHovered && canLinkArtist && hoverZone == .artistLink
         applyLinkText(
             label: artistLabel,
+            underlineLayer: artistUnderlineLayer,
+            wasUnderlined: &lastArtistUnderlined,
             text: subtitleText,
             font: artistFont,
-            color: underlineArtist ? .labelColor : secondaryColor,
+            baseColor: secondaryColor,
+            hoverColor: .labelColor,
             underlined: underlineArtist,
+            animated: sameRow,
         )
 
         // Album
         let showAlbum = columns.contains(.album)
+        let albumFont = NSFont.systemFont(ofSize: 13 * s, weight: .regular)
         albumLabel.isHidden = !showAlbum
+        albumUnderlineLayer.isHidden = !showAlbum
         if showAlbum {
             let underlineAlbum = isHovered && canLinkAlbum && hoverZone == .albumLink
             applyLinkText(
                 label: albumLabel,
+                underlineLayer: albumUnderlineLayer,
+                wasUnderlined: &lastAlbumUnderlined,
                 text: row.album,
-                font: NSFont.systemFont(ofSize: 13 * s, weight: .regular),
-                color: underlineAlbum ? .labelColor : secondaryColor,
+                font: albumFont,
+                baseColor: secondaryColor,
+                hoverColor: .labelColor,
                 underlined: underlineAlbum,
+                animated: sameRow,
             )
         }
 
@@ -1592,13 +1632,16 @@ final class TrackTableRowCellView: NSTableCellView {
         cachedDurationH = durationLabel.fittingSize.height
         if showPlays { cachedPlaysH = playsLabel.fittingSize.height }
         if showAdded { cachedAddedH = addedLabel.fittingSize.height }
-        if showAlbum { cachedAlbumSize = albumLabel.fittingSize }
+        if showAlbum {
+            cachedAlbumSize = albumLabel.fittingSize
+            cachedAlbumGlyphW = (row.album as NSString).size(withAttributes: [.font: albumFont]).width
+        }
         if showNumberCol { cachedNumH = numberLabel.fittingSize.height }
         if hasTag { cachedTagSize = tagLabel.fittingSize }
         cachedTitleH = max(14, ceil(titleLabel.font?.boundingRectForFont.height ?? 16))
         cachedHasSubtitle = !subtitleText.isEmpty
         cachedArtistH = cachedHasSubtitle ? max(13, ceil(artistLabel.font?.boundingRectForFont.height ?? 14)) : 0
-        cachedArtistFitW = cachedHasSubtitle ? artistLabel.fittingSize.width : 0
+        cachedArtistGlyphW = cachedHasSubtitle ? (subtitleText as NSString).size(withAttributes: [.font: artistFont]).width : 0
 
         needsLayout = true
     }
@@ -1673,11 +1716,17 @@ final class TrackTableRowCellView: NSTableCellView {
             let h = fit.height
             let frame = NSRect(x: rightX - albumW, y: (pillH - h) / 2, width: albumW, height: h)
             albumLabel.frame = frame
-            let linkW = min(albumW, max(0, fit.width))
-            albumLinkRect = NSRect(x: frame.minX, y: frame.minY - 2, width: linkW, height: h + 4)
+            let linkW = min(max(0, albumW - Self.textInsetX * 2), max(0, cachedAlbumGlyphW))
+            albumLinkRect = NSRect(x: frame.minX + Self.textInsetX, y: frame.minY - 2, width: linkW, height: h + 4)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            albumUnderlineLayer.position = CGPoint(x: frame.minX + Self.textInsetX, y: frame.maxY - 1.0)
+            albumUnderlineLayer.bounds = CGRect(x: 0, y: 0, width: linkW, height: 1.0)
+            CATransaction.commit()
             rightX -= albumW + gap
         } else {
             albumLinkRect = .zero
+            albumUnderlineLayer.isHidden = true
         }
 
         // Leading columns
@@ -1718,15 +1767,20 @@ final class TrackTableRowCellView: NSTableCellView {
         let availTextW = max(20, titleMaxW - tagW)
         titleLabel.frame = NSRect(x: leftX, y: textY, width: availTextW, height: titleH)
 
-        let artistFitW = cachedArtistFitW
         let artistFrame = NSRect(x: leftX, y: textY + titleH + textGap, width: availTextW, height: artistH)
         artistLabel.frame = artistFrame
+        let aLinkW = min(max(0, availTextW - Self.textInsetX * 2), max(0, cachedArtistGlyphW))
         artistLinkRect = NSRect(
-            x: artistFrame.minX,
+            x: artistFrame.minX + Self.textInsetX,
             y: artistFrame.minY - 1,
-            width: min(availTextW, max(0, artistFitW)),
+            width: aLinkW,
             height: artistH + 3,
         )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artistUnderlineLayer.position = CGPoint(x: artistFrame.minX + Self.textInsetX, y: artistFrame.maxY - 1.0)
+        artistUnderlineLayer.bounds = CGRect(x: 0, y: 0, width: aLinkW, height: 1.0)
+        CATransaction.commit()
     }
 
     private func configureLabel(_ label: NSTextField, alignment: NSTextAlignment, lineBreak: NSLineBreakMode) {
@@ -1742,24 +1796,51 @@ final class TrackTableRowCellView: NSTableCellView {
 
     private func applyLinkText(
         label: NSTextField,
+        underlineLayer: CALayer,
+        wasUnderlined: inout Bool,
         text: String,
         font: NSFont,
-        color: NSColor,
+        baseColor: NSColor,
+        hoverColor: NSColor,
         underlined: Bool,
+        animated: Bool,
     ) {
-        if underlined {
-            label.attributedStringValue = NSAttributedString(
-                string: text,
-                attributes: [
-                    .font: font,
-                    .foregroundColor: color,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                ],
-            )
+        let changed = (wasUnderlined != underlined)
+        wasUnderlined = underlined
+        let targetColor = underlined ? hoverColor : baseColor
+
+        label.font = font
+        label.stringValue = text
+        if changed && animated, let layer = label.layer {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = underlined ? 0.16 : 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: underlined ? .easeOut : .easeIn)
+            layer.add(fade, forKey: "linkColorFade")
+        }
+        label.textColor = targetColor
+
+        underlineLayer.backgroundColor = hoverColor.withAlphaComponent(0.90).cgColor
+        guard changed else { return }
+
+        if animated {
+            let prevOpacity = underlineLayer.presentation()?.opacity ?? underlineLayer.opacity
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            underlineLayer.opacity = underlined ? 1.0 : 0.0
+            CATransaction.commit()
+
+            let opAnim = CABasicAnimation(keyPath: "opacity")
+            opAnim.fromValue = prevOpacity
+            opAnim.toValue = underlined ? 1.0 : 0.0
+            opAnim.duration = underlined ? 0.16 : 0.14
+            opAnim.timingFunction = CAMediaTimingFunction(name: underlined ? .easeOut : .easeIn)
+            underlineLayer.add(opAnim, forKey: "underlineOpacity")
         } else {
-            label.font = font
-            label.textColor = color
-            label.stringValue = text
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            underlineLayer.opacity = underlined ? 1.0 : 0.0
+            CATransaction.commit()
         }
     }
 

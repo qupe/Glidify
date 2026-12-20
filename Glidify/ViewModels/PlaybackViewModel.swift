@@ -7,6 +7,7 @@
 
 import Combine
 import MediaPlayer
+import QuartzCore
 import SwiftUI
 
 // MARK: - Playback View Model
@@ -34,6 +35,7 @@ final class PlaybackViewModel {
 
     var isLoading = false
     private var pendingStartupPlaybackTask: Task<Void, Never>?
+    private var playRequestGeneration: UInt64 = 0
 
     /// What the bar shows of the player's playback: its last report that had any, stopped if
     /// a later one had none. A nil report keeps the track, for a failed load or another device
@@ -507,7 +509,7 @@ final class PlaybackViewModel {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         // A track or a context alike: `ConnectCommand.Context` tells them apart.
-        let directFallback = (trackIndex == nil && startingAtUri == nil) ? uri : nil
+        let directFallback = (trackIndex == nil && startingAtUri == nil) ? uri : startingAtUri
         await start(.play(uri: uri, trackIndex: trackIndex, trackUri: startingAtUri), directFallbackUri: directFallback)
     }
 
@@ -571,10 +573,18 @@ final class PlaybackViewModel {
     private func start(_ command: ConnectCommand, directFallbackUri: String? = nil) async {
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
+        playRequestGeneration &+= 1
+        let gen = playRequestGeneration
         isLoading = true
         errorMessage = nil
+        defer {
+            if playRequestGeneration == gen {
+                isLoading = false
+            }
+        }
 
         await ensureSessionReadyForPlayback()
+        guard playRequestGeneration == gen, !Task.isCancelled else { return }
 
         var resolvedDeviceId: String?
         if let direct = playbackDevice(activeDeviceId: player.activeDeviceId) {
@@ -582,15 +592,15 @@ final class PlaybackViewModel {
         } else if SoloistEngine.isSetUp {
             errorMessage = nil
             resolvedDeviceId = await SoloistEngine.shared.waitUntilReady()
+            guard playRequestGeneration == gen, !Task.isCancelled else { return }
             await ensureSessionReadyForPlayback()
         }
 
+        guard playRequestGeneration == gen, !Task.isCancelled else { return }
         guard let deviceId = resolvedDeviceId else {
-            isLoading = false
             return
         }
-        guard let from = commandSource else {
-            isLoading = false
+        guard commandSource != nil else {
             errorMessage = String(localized: "error.player_not_initialized")
             return
         }
@@ -598,49 +608,59 @@ final class PlaybackViewModel {
         let isSoloistTarget = deviceId == SoloistEngine.shared.readyDeviceId
         if isSoloistTarget {
             if player.activeDeviceId != deviceId || !SoloistEngine.shared.isActiveDevice {
-                await SoloistEngine.shared.activate()
+                _ = await SoloistEngine.shared.waitUntilActive(timeoutSeconds: 2.0)
+                guard playRequestGeneration == gen, !Task.isCancelled else { return }
             }
-            if !player.devices.contains(where: { $0.id == deviceId }) {
-                let clusterDeadline = Date().addingTimeInterval(3.0)
+            if !player.devices.contains(where: { $0.id == deviceId }) && player.activeDeviceId != deviceId {
+                let clusterDeadline = Date().addingTimeInterval(6.0)
                 while !player.devices.contains(where: { $0.id == deviceId }),
+                      player.activeDeviceId != deviceId,
                       Date() < clusterDeadline,
+                      playRequestGeneration == gen,
                       !Task.isCancelled
                 {
-                    try? await Task.sleep(for: .milliseconds(140))
+                    try? await Task.sleep(for: .milliseconds(100))
                 }
+                guard playRequestGeneration == gen, !Task.isCancelled else { return }
             }
         }
 
         var lastError: Error?
         var sentDirectWSFallback = false
-        let maxAttempts = isSoloistTarget ? 5 : 1
+        let maxAttempts = isSoloistTarget ? 6 : 1
+        let backoffMs = [250, 400, 600, 800, 1000]
         for attempt in 0 ..< maxAttempts {
+            guard playRequestGeneration == gen, !Task.isCancelled else { return }
+            guard let from = commandSource else {
+                await ensureSessionReadyForPlayback()
+                continue
+            }
             do {
                 try await SpclientAPI().sendCommand(command, from: from, to: deviceId)
                 lastError = nil
                 break
             } catch {
                 lastError = error
+                debugLog("PlaybackViewModel", "start() attempt \(attempt + 1)/\(maxAttempts) failed: \(error.localizedDescription)")
                 if isSoloistTarget && attempt < maxAttempts - 1 {
-                    if attempt == 0 {
-                        await SoloistEngine.shared.activate()
-                        if let directFallbackUri, !sentDirectWSFallback {
-                            sentDirectWSFallback = true
-                            await SoloistEngine.shared.play(uri: directFallbackUri)
-                        }
+                    if attempt < 2 {
+                        _ = await SoloistEngine.shared.waitUntilActive(timeoutSeconds: 1.0)
                     }
-                    let delayMs = 350 + attempt * 250
+                    let delayMs = backoffMs[min(attempt, backoffMs.count - 1)]
                     try? await Task.sleep(for: .milliseconds(delayMs))
-                    guard !Task.isCancelled else { break }
                     continue
                 }
             }
         }
+        guard playRequestGeneration == gen, !Task.isCancelled else { return }
+        if lastError != nil, isSoloistTarget, let directFallbackUri, !sentDirectWSFallback {
+            sentDirectWSFallback = true
+            debugLog("PlaybackViewModel", "Falling back to direct Soloist WS play for \(directFallbackUri)")
+            await SoloistEngine.shared.play(uri: directFallbackUri)
+        }
         if let lastError, !sentDirectWSFallback {
             errorMessage = lastError.localizedDescription
         }
-
-        isLoading = false
     }
 
     func addToQueue(uri: String) async {
@@ -841,6 +861,24 @@ final class PlaybackViewModel {
     }
 
     /// A command that moves to another track, whose start the display shows at once.
+    private var seekRewindSeq: UInt64 = 0
+    /// Emitted at the exact moment a track skips or switches backward so all UI sliders rewind smoothly from the old fraction.
+    private(set) var seekRewindEvent: SeekRewindEvent?
+
+    private func emitSeekRewind(fromFraction: Double, toFraction: Double, duration: CFTimeInterval = 0.36) {
+        let from = max(0, min(1, fromFraction))
+        let to = max(0, min(1, toFraction))
+        guard from > 0.015, to < from - 0.015 else { return }
+        seekRewindSeq &+= 1
+        seekRewindEvent = SeekRewindEvent(
+            id: seekRewindSeq,
+            fromFraction: from,
+            toFraction: to,
+            startedAt: CACurrentMediaTime(),
+            duration: duration,
+        )
+    }
+
     private func skip(
         _ command: ConnectCommand,
         declined: @escaping (SpclientError) -> Void = { _ in },
@@ -849,6 +887,9 @@ final class PlaybackViewModel {
             return
         }
 
+        let prevDur = Double(displayedDurationMs ?? trackDurationMs)
+        let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
         anchorPosition(0, optimistic: true)
         updateNowPlayingInfo()
     }
@@ -939,12 +980,29 @@ final class PlaybackViewModel {
     }
 
     private func transferOrStartSoloist(from: String, to soloistId: String) async {
-        await SoloistEngine.shared.activate()
+        _ = await SoloistEngine.shared.waitUntilActive(timeoutSeconds: 1.5)
         for attempt in 0 ..< 5 {
+            guard !Task.isCancelled else { return }
             do {
                 try await SpclientAPI().transferPlayback(from: from, to: soloistId)
+                player.setActiveDevice(soloistId)
+                // `transferPlayback` with no body transfers Spotify's paused session state without
+                // always resuming it; explicitly issue `.resume` (and local WS `playOn()` fallback)
+                // so the very first Play press starts playback instead of only transferring.
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                if !isPlaying {
+                    let activeFrom = commandSource ?? from
+                    try? await SpclientAPI().sendCommand(.resume, from: activeFrom, to: soloistId)
+                }
                 restartPositionClock()
                 updateNowPlayingPosition()
+                try? await Task.sleep(for: .milliseconds(550))
+                guard !Task.isCancelled else { return }
+                if !isPlaying {
+                    debugLog("PlaybackViewModel", "transferOrStartSoloist still paused after resume — nudging Soloist via WS playOn()")
+                    SoloistEngine.shared.playOn()
+                }
                 return
             } catch is CancellationError {
                 return
@@ -1395,7 +1453,10 @@ final class PlaybackViewModel {
 
         // Every report names its track: the mirror skips a cluster's without one. Track
         // metadata (name, artist, etc.) comes from the store.
-        let trackChanged = state.trackUri != currentTrackUri
+        let prevTrackUri = currentTrackUri
+        let prevDurationMs = Double(displayedDurationMs ?? trackDurationMs)
+        let prevPositionMs = Double(interpolatedPositionMs)
+        let trackChanged = state.trackUri != prevTrackUri
         // Connect snapshots carry these as signed 64-bit integers, so do not let a malformed
         // one turn a narrowing conversion into a process trap.
         let reportedDurationMs = Self.playbackMilliseconds(state.durationMs).flatMap { $0 > 0 ? $0 : nil }
@@ -1414,6 +1475,12 @@ final class PlaybackViewModel {
         // Sync position anchor on state changes. Every device that plays is a remote one, and
         // position_ms is the position at timestamp_ms, which can be minutes old.
         if let posMs = Self.playbackMilliseconds(state.positionMs) {
+            if trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
+                let prevFrac = prevPositionMs / prevDurationMs
+                let newDur = Double(reportedDurationMs ?? 0)
+                let newFrac = newDur > 0 ? Double(posMs) / newDur : 0
+                emitSeekRewind(fromFraction: prevFrac, toFraction: newFrac)
+            }
             let anchor = positionAnchor(forPosition: state.positionMs, takenAt: state.timestampMs)
             debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
             anchorPosition(posMs, at: anchor.time)

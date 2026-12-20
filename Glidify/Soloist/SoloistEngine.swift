@@ -85,7 +85,7 @@ final class SoloistEngine {
     private static let lastVolumeKey = "soloistLastVolumePercent"
 
     /// Waits briefly for a launching Soloist process to become ready for playback.
-    func waitUntilReady(timeoutSeconds: Double = 8.0) async -> String? {
+    func waitUntilReady(timeoutSeconds: Double = 12.0) async -> String? {
         if let id = readyDeviceId {
             return id
         }
@@ -101,6 +101,25 @@ final class SoloistEngine {
             try? await Task.sleep(for: .milliseconds(60))
         }
         return readyDeviceId
+    }
+
+    /// Asks Soloist to claim active Connect status over loopback WS and waits briefly for confirmation.
+    @discardableResult
+    func waitUntilActive(timeoutSeconds: Double = 2.0) async -> Bool {
+        if isActiveDevice {
+            return true
+        }
+        guard status == .ready, socket != nil else { return false }
+        await activate()
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if isActiveDevice {
+                return true
+            }
+            guard status == .ready, socket != nil else { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return isActiveDevice
     }
 
     /// Running child process id for local CoreAudio beat analysis.
@@ -453,6 +472,10 @@ final class SoloistEngine {
             isActiveDevice = isActive
         }
         guard let loggedIn = event.loggedIn else { return }
+        if loggedIn, (deviceId?.isEmpty ?? true) {
+            deviceId = try? String(contentsOf: Self.data.appending(path: ".device_id"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         status = loggedIn ? .ready : .waitingForPairing
         if loggedIn {
             restartsInARow = 0

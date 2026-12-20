@@ -96,6 +96,7 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     private let combinedControlsContainer = AppKitFixedSizeContainer()
     private lazy var topTracksHeader = AppKitSectionHeaderView(title: String(localized: "home.top_tracks"), trailing: rangeControl)
     private lazy var combinedTopHeader = AppKitSectionHeaderView(title: String(localized: "home.top"), trailing: combinedControlsContainer)
+    private let topContentClipView = FlippedView()
     private let topTracksGrid = AppKitTopTracksGridView()
     private let topTracksSkeleton = AppKitTopTracksSkeletonView()
     private lazy var topArtistsHeader = AppKitSectionHeaderView(title: String(localized: "home.top_artists"))
@@ -135,6 +136,29 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     private var libraryTask: Task<Void, Never>?
     private var daylistTask: Task<Void, Never>?
     private var lastDocumentWidth: CGFloat = 0
+
+    // Display-synced smooth height animation for Your Top (Tracks <-> Artists / periods)
+    private final class TopHeightAnimProxy: NSObject {
+        weak var owner: AppKitStartpageView?
+        @objc func tick(_ link: CADisplayLink) {
+            owner?.stepTopHeight(link)
+        }
+    }
+
+    private lazy var topHeightAnimProxy = TopHeightAnimProxy()
+    private var topHeightLink: CADisplayLink?
+    private var currentTopSectionHeight: CGFloat = 0
+    private var lastSteadyTopTargetHeight: CGFloat = 0
+    private var topAnimStartHeight: CGFloat = 0
+    private var topAnimTargetHeight: CGFloat = 0
+    private var topAnimStartTime: CFTimeInterval = 0
+    private let topAnimDuration: CFTimeInterval = 0.30
+    private var isInTopHeightStep = false
+    private let recentClipView = FlippedView()
+    private var currentRecentHeight: CGFloat = 0
+    private var lastSteadyRecentTargetHeight: CGFloat = 0
+    private var recentAnimStartHeight: CGFloat = 0
+    private var recentAnimTargetHeight: CGFloat = 0
 
     private var uiScale: CGFloat = 1.0
 
@@ -285,9 +309,20 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         addSubview(focusTabBar)
         addSubview(sectionsContainer)
 
+        recentClipView.wantsLayer = true
+        recentClipView.layer?.backgroundColor = NSColor.clear.cgColor
+        recentClipView.layer?.masksToBounds = true
+        recentClipView.addSubview(quickPicksGrid)
+        recentClipView.addSubview(recentShelf)
+
+        topContentClipView.wantsLayer = true
+        topContentClipView.layer?.backgroundColor = NSColor.clear.cgColor
+        topContentClipView.layer?.masksToBounds = true
+        topHeightAnimProxy.owner = self
+
         let sectionSubviews: [NSView] = [
-            recentHeader, quickPicksGrid, recentShelf,
-            topTracksHeader, combinedTopHeader, topTracksGrid, topTracksSkeleton,
+            recentHeader, recentClipView,
+            topTracksHeader, combinedTopHeader, topContentClipView, topTracksGrid, topTracksSkeleton,
             topArtistsHeader, topArtistsShelf, topArtistsSkeleton,
             topErrorLabel, topRetryButton,
             genreMixesHeader, genreMixesShelf,
@@ -385,32 +420,50 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
 
         if showRecent {
             recentHeader.isHidden = false
+            recentClipView.isHidden = false
             let hh = recentHeader.preferredHeight(scale: s)
             let hf = NSRect(x: 0, y: y, width: W, height: hh)
             if recentHeader.frame != hf || force { recentHeader.frame = hf }
             y += hh
+
+            let targetRecentH = useCompactRecent
+                ? quickPicksGrid.preferredHeight(width: W, scale: s)
+                : recentShelf.preferredHeight(scale: s)
+            if !isInTopHeightStep, lastSteadyRecentTargetHeight > 0, abs(targetRecentH - lastSteadyRecentTargetHeight) > 0.5, window != nil {
+                startHeightAnimationIfNeeded(topTarget: nil, recentTarget: targetRecentH)
+            } else if topHeightLink == nil {
+                currentRecentHeight = targetRecentH
+            }
+            lastSteadyRecentTargetHeight = targetRecentH
+
+            let rf = NSRect(x: 0, y: y, width: W, height: max(0, currentRecentHeight))
+            if recentClipView.frame != rf || force { recentClipView.frame = rf }
             if useCompactRecent {
                 quickPicksGrid.isHidden = false
                 recentShelf.isHidden = true
-                let gh = quickPicksGrid.preferredHeight(width: W, scale: s)
-                let gf = NSRect(x: 0, y: y, width: W, height: gh)
+                let gf = NSRect(x: 0, y: 0, width: W, height: targetRecentH)
                 if quickPicksGrid.frame != gf || force { quickPicksGrid.frame = gf }
-                y += gh
             } else {
                 quickPicksGrid.isHidden = true
                 recentShelf.isHidden = false
-                let sh = recentShelf.preferredHeight(scale: s)
-                let sf = NSRect(x: 0, y: y, width: W, height: sh)
+                let sf = NSRect(x: 0, y: 0, width: W, height: targetRecentH)
                 if recentShelf.frame != sf || force { recentShelf.frame = sf }
-                y += sh
             }
+            y += max(0, currentRecentHeight)
         } else {
             recentHeader.isHidden = true
+            recentClipView.isHidden = true
             quickPicksGrid.isHidden = true
             recentShelf.isHidden = true
+            lastSteadyRecentTargetHeight = 0
+            currentRecentHeight = 0
         }
 
         if showCombinedTop {
+            topContentClipView.isHidden = false
+            for child in [topTracksGrid, topTracksSkeleton, topArtistsShelf, topArtistsSkeleton, topErrorLabel, topRetryButton] where child.superview !== topContentClipView {
+                topContentClipView.addSubview(child)
+            }
             combinedTopHeader.isHidden = false
             topTracksHeader.isHidden = true
             topArtistsHeader.isHidden = true
@@ -418,6 +471,19 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             let hf = NSRect(x: 0, y: y, width: W, height: hh)
             if combinedTopHeader.frame != hf || force { combinedTopHeader.frame = hf }
             y += hh
+
+            let targetTopH = combinedTopContentHeight(width: W, scale: s)
+            if !isInTopHeightStep, lastSteadyTopTargetHeight > 0, abs(targetTopH - lastSteadyTopTargetHeight) > 0.5, window != nil {
+                startHeightAnimationIfNeeded(topTarget: targetTopH, recentTarget: nil)
+            } else if topHeightLink == nil {
+                currentTopSectionHeight = targetTopH
+            }
+            lastSteadyTopTargetHeight = targetTopH
+            let clipFrame = NSRect(x: 0, y: y, width: W, height: max(0, currentTopSectionHeight))
+            if topContentClipView.frame != clipFrame || force {
+                topContentClipView.frame = clipFrame
+            }
+
             if showTopError {
                 topTracksGrid.isHidden = true
                 topTracksSkeleton.isHidden = true
@@ -429,10 +495,9 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 let lw = min(W - 56, sz.width)
                 let bw: CGFloat = 104
                 let totalW = lw + 12 + bw
-                let rowY = y + 20
+                let rowY: CGFloat = 20
                 topErrorLabel.frame = NSRect(x: (W - totalW) * 0.5, y: rowY + (28 - sz.height) * 0.5, width: lw, height: sz.height)
                 topRetryButton.frame = NSRect(x: (W - totalW) * 0.5 + lw + 12, y: rowY, width: bw, height: 28)
-                y += 68
             } else if showTopTracksInCombined {
                 topErrorLabel.isHidden = true
                 topRetryButton.isHidden = true
@@ -440,10 +505,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 topTracksSkeleton.isHidden = true
                 topArtistsShelf.isHidden = true
                 topArtistsSkeleton.isHidden = true
-                let gh = topTracksGrid.preferredHeight(width: W, scale: s)
-                let gf = NSRect(x: 0, y: y, width: W, height: gh)
+                let gf = NSRect(x: 0, y: 0, width: W, height: targetTopH)
                 if topTracksGrid.frame != gf || force { topTracksGrid.frame = gf }
-                y += gh
             } else if showTopTracksSkeleton {
                 topErrorLabel.isHidden = true
                 topRetryButton.isHidden = true
@@ -451,10 +514,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 topTracksSkeleton.isHidden = false
                 topArtistsShelf.isHidden = true
                 topArtistsSkeleton.isHidden = true
-                let gh = topTracksSkeleton.preferredHeight(width: W, scale: s)
-                let gf = NSRect(x: 0, y: y, width: W, height: gh)
+                let gf = NSRect(x: 0, y: 0, width: W, height: targetTopH)
                 if topTracksSkeleton.frame != gf || force { topTracksSkeleton.frame = gf }
-                y += gh
             } else if showTopArtistsInCombined {
                 topErrorLabel.isHidden = true
                 topRetryButton.isHidden = true
@@ -462,10 +523,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 topTracksSkeleton.isHidden = true
                 topArtistsShelf.isHidden = false
                 topArtistsSkeleton.isHidden = true
-                let sh = topArtistsShelf.preferredHeight(scale: s)
-                let sf = NSRect(x: 0, y: y, width: W, height: sh)
+                let sf = NSRect(x: 0, y: 0, width: W, height: targetTopH)
                 if topArtistsShelf.frame != sf || force { topArtistsShelf.frame = sf }
-                y += sh
             } else if showTopArtistsSkeleton {
                 topErrorLabel.isHidden = true
                 topRetryButton.isHidden = true
@@ -473,10 +532,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 topTracksSkeleton.isHidden = true
                 topArtistsShelf.isHidden = true
                 topArtistsSkeleton.isHidden = false
-                let sh = topArtistsSkeleton.preferredHeight(scale: s)
-                let sf = NSRect(x: 0, y: y, width: W, height: sh)
+                let sf = NSRect(x: 0, y: 0, width: W, height: targetTopH)
                 if topArtistsSkeleton.frame != sf || force { topArtistsSkeleton.frame = sf }
-                y += sh
             } else {
                 topErrorLabel.isHidden = true
                 topRetryButton.isHidden = true
@@ -485,7 +542,13 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
                 topArtistsShelf.isHidden = true
                 topArtistsSkeleton.isHidden = true
             }
+            y += max(0, currentTopSectionHeight)
         } else {
+            topContentClipView.isHidden = true
+            lastSteadyTopTargetHeight = 0
+            for child in [topTracksGrid, topTracksSkeleton, topArtistsShelf, topArtistsSkeleton, topErrorLabel, topRetryButton] where child.superview !== sectionsContainer {
+                sectionsContainer.addSubview(child)
+            }
             combinedTopHeader.isHidden = true
             topErrorLabel.isHidden = !showTopError
             topRetryButton.isHidden = !showTopError
@@ -658,7 +721,87 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         observeNext(generation: gen)
     }
 
+    private func combinedTopContentHeight(width W: CGFloat, scale s: CGFloat) -> CGFloat {
+        if showTopError { return 68 }
+        if showTopTracksInCombined { return topTracksGrid.preferredHeight(width: W, scale: s) }
+        if showTopTracksSkeleton { return topTracksSkeleton.preferredHeight(width: W, scale: s) }
+        if showTopArtistsInCombined { return topArtistsShelf.preferredHeight(scale: s) }
+        if showTopArtistsSkeleton { return topArtistsSkeleton.preferredHeight(scale: s) }
+        return 0
+    }
+
+    private func startHeightAnimationIfNeeded(topTarget: CGFloat?, recentTarget: CGFloat?) {
+        guard window != nil else {
+            stopTopHeightAnimation()
+            if let topTarget { currentTopSectionHeight = topTarget }
+            if let recentTarget { currentRecentHeight = recentTarget }
+            return
+        }
+        let hasTopChange = topTarget.map { abs($0 - currentTopSectionHeight) > 0.5 } ?? false
+        let hasRecentChange = recentTarget.map { abs($0 - currentRecentHeight) > 0.5 } ?? false
+        guard hasTopChange || hasRecentChange else { return }
+
+        if let topTarget {
+            topAnimStartHeight = currentTopSectionHeight
+            topAnimTargetHeight = topTarget
+            lastSteadyTopTargetHeight = topTarget
+        } else if topHeightLink == nil {
+            topAnimStartHeight = currentTopSectionHeight
+            topAnimTargetHeight = currentTopSectionHeight
+        }
+        if let recentTarget {
+            recentAnimStartHeight = currentRecentHeight
+            recentAnimTargetHeight = recentTarget
+            lastSteadyRecentTargetHeight = recentTarget
+        } else if topHeightLink == nil {
+            recentAnimStartHeight = currentRecentHeight
+            recentAnimTargetHeight = currentRecentHeight
+        }
+        topAnimStartTime = CACurrentMediaTime()
+        if topHeightLink == nil {
+            let link = displayLink(target: topHeightAnimProxy, selector: #selector(TopHeightAnimProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            topHeightLink = link
+        }
+    }
+
+    private func startTopHeightAnimationIfNeeded(from oldHeight: CGFloat, to targetHeight: CGFloat) {
+        currentTopSectionHeight = oldHeight
+        startHeightAnimationIfNeeded(topTarget: targetHeight, recentTarget: nil)
+    }
+
+    private func stepTopHeight(_ link: CADisplayLink) {
+        isInTopHeightStep = true
+        defer { isInTopHeightStep = false }
+        let raw = (CACurrentMediaTime() - topAnimStartTime) / topAnimDuration
+        if raw >= 1.0 {
+            currentTopSectionHeight = topAnimTargetHeight
+            currentRecentHeight = recentAnimTargetHeight
+            stopTopHeightAnimation()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let h = layoutDocumentForWidth(lastDocumentWidth > 20 ? lastDocumentWidth : bounds.width)
+            CATransaction.commit()
+            notifyHeightIfNeeded(h)
+            return
+        }
+        let t = max(0.0, min(1.0, raw))
+        let eased = 1.0 - pow(1.0 - t, 3.0)
+        currentTopSectionHeight = topAnimStartHeight + (topAnimTargetHeight - topAnimStartHeight) * eased
+        currentRecentHeight = recentAnimStartHeight + (recentAnimTargetHeight - recentAnimStartHeight) * eased
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        _ = layoutDocumentForWidth(lastDocumentWidth > 20 ? lastDocumentWidth : bounds.width)
+        CATransaction.commit()
+    }
+
+    private func stopTopHeightAnimation() {
+        topHeightLink?.invalidate()
+        topHeightLink = nil
+    }
+
     private func stopObserving() {
+        stopTopHeightAnimation()
         isObserving = false
         observationGeneration &+= 1
         topTask?.cancel()
@@ -903,8 +1046,18 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         }
 
         if bounds.width > 20 {
+            if animateTopSection && showCombinedTop {
+                let targetTopH = combinedTopContentHeight(width: bounds.width, scale: s)
+                startTopHeightAnimationIfNeeded(from: currentTopSectionHeight, to: targetTopH)
+            } else if topHeightLink == nil && showCombinedTop {
+                currentTopSectionHeight = combinedTopContentHeight(width: bounds.width, scale: s)
+            }
             let h = layoutDocumentForWidth(bounds.width)
-            notifyHeightIfNeeded(h)
+            if topHeightLink == nil {
+                notifyHeightIfNeeded(h)
+            } else if topAnimTargetHeight > topAnimStartHeight {
+                notifyHeightIfNeeded(h + (topAnimTargetHeight - currentTopSectionHeight))
+            }
         }
     }
 
@@ -1392,80 +1545,12 @@ private final class AppKitCardShelfSkeletonView: NSView {
     }
 }
 
-// MARK: - Native SwiftUI Glass Focus Tab Bar (1:1 Original Effects & Spring)
+// MARK: - 100% Pure-AppKit Liquid Glass Focus Tab Bar (zero NSHostingView overhead)
 
 @MainActor
 private final class AppKitStartpageFocusBar: NSView {
-    @MainActor
-    @Observable
-    final class Model {
-        var tabs: [(id: String, title: String)] = []
-        var selected: String = ""
-        var scale: CGFloat = 1.0
-    }
-
-    private struct FocusTabBarView: View {
-        let model: Model
-        let onSelect: (String) -> Void
-        let onMeasuredSize: (CGSize) -> Void
-        @Namespace private var pillNamespace
-        @State private var hoveredId: String?
-
-        var body: some View {
-            let s = model.scale
-            HStack(spacing: 2 * s) {
-                ForEach(model.tabs, id: \.id) { tab in
-                    let isSelected = model.selected == tab.id
-                    let isHovered = hoveredId == tab.id && !isSelected
-                    Button {
-                        guard model.selected != tab.id else { return }
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            model.selected = tab.id
-                        }
-                        onSelect(tab.id)
-                    } label: {
-                        Text(tab.title)
-                            .font(.system(size: 12.5 * s, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(isHovered ? 0.96 : 0.72))
-                            .padding(.horizontal, 14 * s)
-                            .padding(.vertical, 7 * s)
-                            .background {
-                                if isSelected {
-                                    Capsule()
-                                        .fill(Color.primary.opacity(0.14))
-                                        .matchedGeometryEffect(id: "focusTabPill", in: pillNamespace)
-                                }
-                            }
-                            .contentShape(.capsule)
-                            .animation(.easeOut(duration: 0.14), value: isHovered)
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .onHover { inside in
-                        if inside {
-                            hoveredId = tab.id
-                        } else if hoveredId == tab.id {
-                            hoveredId = nil
-                        }
-                    }
-                }
-            }
-            .padding(3 * s)
-            .glassEffect(.regular, in: .capsule)
-            .fixedSize()
-            .onGeometryChange(for: CGSize.self) { proxy in
-                proxy.size
-            } action: { sz in
-                if sz.width > 10 && sz.height > 10 {
-                    onMeasuredSize(sz)
-                }
-            }
-        }
-    }
-
-    private let model = Model()
-    private let host = NSHostingView(rootView: AnyView(EmptyView()))
-    private var cachedWidth: CGFloat = 216
+    private let bar = AppKitNativeSegmentedControl(labels: [], selected: 0, style: .glassPill)
+    private var tabIds: [String] = []
     var onSelect: ((String) -> Void)?
     var onSizeChanged: (() -> Void)?
 
@@ -1475,49 +1560,35 @@ private final class AppKitStartpageFocusBar: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
-        host.safeAreaRegions = []
-        host.sizingOptions = []
-        host.wantsLayer = true
-        host.layer?.backgroundColor = NSColor.clear.cgColor
-        host.rootView = AnyView(FocusTabBarView(
-            model: model,
-            onSelect: { [weak self] id in
-                self?.onSelect?(id)
-            },
-            onMeasuredSize: { [weak self] sz in
-                guard let self else { return }
-                let w = ceil(sz.width)
-                guard abs(w - self.cachedWidth) > 0.5 else { return }
-                self.cachedWidth = w
-                DispatchQueue.main.async { [weak self] in
-                    self?.onSizeChanged?()
-                }
-            },
-        ))
-        addSubview(host)
+        bar.onSelect = { [weak self] idx in
+            guard let self, self.tabIds.indices.contains(idx) else { return }
+            self.onSelect?(self.tabIds[idx])
+        }
+        bar.onSizeChanged = { [weak self] in
+            self?.onSizeChanged?()
+        }
+        addSubview(bar)
     }
 
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(tabs: [(String, String)], selected: String, scale s: CGFloat, isDark _: Bool) {
-        model.tabs = tabs
-        model.scale = s
-        if model.selected != selected {
-            model.selected = selected
-        }
+    func configure(tabs: [(String, String)], selected: String, scale s: CGFloat, isDark: Bool) {
+        tabIds = tabs.map(\.0)
+        let selectedIdx = tabIds.firstIndex(of: selected) ?? 0
+        bar.configure(labels: tabs.map(\.1), selected: selectedIdx, scale: s, isDark: isDark, animated: true)
     }
 
     func preferredWidth(scale _: CGFloat) -> CGFloat {
-        cachedWidth
+        bar.preferredWidth()
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        host.frame = bounds
+        bar.frame = bounds
         CATransaction.commit()
     }
 }
