@@ -65,8 +65,6 @@ struct EqualizerFullScreenInlineView: View {
     @State private var saveBarExpand: CGFloat = 0
     @State private var newPresetName = ""
     @State private var draggingBand: Int?
-    @State private var crossfadeExpand: CGFloat = 0
-    @State private var crossfadeContentHeight: CGFloat = 82
     @State private var isPresetMenuOpen = false
     @State private var presetAnchorRect: CGRect = .zero
     @State private var rootSize: CGSize = .zero
@@ -76,13 +74,19 @@ struct EqualizerFullScreenInlineView: View {
     @State private var animDuration: CFTimeInterval = 0.36
     @State private var isAnimatingBands = false
     @State private var animStopTask: Task<Void, Never>?
+    @State private var eqActiveFrom: Double = 0
+    @State private var eqActiveTo: Double = 0
+    @State private var eqActiveStartTime: CFTimeInterval = 0
+    @State private var isAnimatingEqActive = false
+    @State private var eqActiveStopTask: Task<Void, Never>?
     @FocusState private var presetNameFocused: Bool
 
     private static let bandAnimDuration: CFTimeInterval = 0.36
+    private static let eqActiveAnimDuration: CFTimeInterval = 0.32
 
     /// Softened luminous accent derived from the current track palette so active
     /// controls harmonize with any artwork without turning garish.
-    private var trackAccent: Color {
+    private var trackAccentSRGB: EQSRGB {
         guard let base = palette.first else { return .white }
         let ns = NSColor(base).usingColorSpace(.sRGB) ?? .white
         let r = ns.redComponent
@@ -90,25 +94,24 @@ struct EqualizerFullScreenInlineView: View {
         let b = ns.blueComponent
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
         let lift = lum < 0.42 ? 0.56 : 0.34
-        return Color(
-            red: min(1, r + (1 - r) * lift),
-            green: min(1, g + (1 - g) * lift),
-            blue: min(1, b + (1 - b) * lift),
+        return EQSRGB(
+            r: min(1, r + (1 - r) * lift),
+            g: min(1, g + (1 - g) * lift),
+            b: min(1, b + (1 - b) * lift),
+            a: 1.0,
         )
     }
 
     var body: some View {
+        let accentRGB = trackAccentSRGB
+        let accentColor = accentRGB.color
+
         ZStack(alignment: .topLeading) {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 12) {
-                    crossfadeCard
-                    normalizeCard
-                    equalizerCard
-                    pitchCard
-                }
-                .padding(.horizontal, 6)
-                .frame(maxWidth: 468)
-                .frame(maxWidth: .infinity)
+                cardsStack(accentRGB: accentRGB, accentColor: accentColor)
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: 468)
+                    .frame(maxWidth: .infinity)
             }
             .contentMargins(.top, 76, for: .scrollContent)
             .contentMargins(.bottom, 40, for: .scrollContent)
@@ -140,10 +143,12 @@ struct EqualizerFullScreenInlineView: View {
         .coordinateSpace(name: "eqRoot")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { rootSize = $0 }
         .onAppear {
-            crossfadeExpand = settings.crossfadeEnabled ? 1 : 0
             saveBarExpand = isSavingPreset ? 1 : 0
             animFromBands = settings.eqBandsDb
             animToBands = settings.eqBandsDb
+            let initialEqActive = settings.eqEnabled ? 1.0 : 0.0
+            eqActiveFrom = initialEqActive
+            eqActiveTo = initialEqActive
             if isVisible {
                 settings.pushToEngine()
             }
@@ -152,15 +157,19 @@ struct EqualizerFullScreenInlineView: View {
             animStopTask?.cancel()
             animStopTask = nil
             isAnimatingBands = false
+            eqActiveStopTask?.cancel()
+            eqActiveStopTask = nil
+            isAnimatingEqActive = false
+        }
+        .onChange(of: settings.eqEnabled) { oldValue, newValue in
+            guard oldValue != newValue else { return }
+            let now = CACurrentMediaTime()
+            let from = isAnimatingEqActive ? currentEqActiveProgress(at: now) : (oldValue ? 1.0 : 0.0)
+            startEqActiveAnimation(from: from, to: newValue ? 1.0 : 0.0, at: now)
         }
         .onChange(of: isVisible) { _, visible in
             if !visible && isPresetMenuOpen {
                 closePresetMenu()
-            }
-        }
-        .onChange(of: settings.crossfadeEnabled) { _, on in
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
-                crossfadeExpand = on ? 1 : 0
             }
         }
         .onChange(of: isSavingPreset) { _, open in
@@ -169,6 +178,28 @@ struct EqualizerFullScreenInlineView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func cardsStack(accentRGB: EQSRGB, accentColor: Color) -> some View {
+        if #available(macOS 26.0, *) {
+            // Single shared Liquid Glass backdrop pass across all 4 cards (spacing 0 keeps them distinct).
+            GlassEffectContainer(spacing: 0) {
+                VStack(spacing: 12) {
+                    EQCrossfadeCard(settings: settings, accentColor: accentColor)
+                    normalizeCard(accentColor: accentColor)
+                    equalizerCard(accentRGB: accentRGB, accentColor: accentColor)
+                    EQPitchCard(settings: settings, accentRGB: accentRGB)
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                EQCrossfadeCard(settings: settings, accentColor: accentColor)
+                normalizeCard(accentColor: accentColor)
+                equalizerCard(accentRGB: accentRGB, accentColor: accentColor)
+                EQPitchCard(settings: settings, accentRGB: accentRGB)
+            }
+        }
     }
 
     private func togglePresetMenu() {
@@ -240,82 +271,9 @@ struct EqualizerFullScreenInlineView: View {
         .offset(x: originX, y: originY)
     }
 
-    // MARK: - Crossfade Card (continuous height animation so glass & text never snap)
-
-    private var crossfadeCard: some View {
-        EQGlassCard(verticalPadding: 15) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(String(localized: "eq.crossfade"))
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.96))
-                    Spacer()
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { settings.crossfadeEnabled },
-                            set: { on in
-                                settings.crossfadeEnabled = on
-                                withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
-                                    crossfadeExpand = on ? 1 : 0
-                                }
-                            },
-                        ),
-                    )
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .tint(trackAccent)
-                }
-                .frame(height: 24)
-
-                Color.clear
-                    .frame(height: crossfadeContentHeight * crossfadeExpand)
-                    .frame(maxWidth: .infinity)
-                    .overlay(alignment: .topLeading) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Text(String(localized: "eq.crossfade_duration"))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white.opacity(0.58))
-                                Text(String(format: "%.0f s", settings.crossfadeDuration))
-                                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.96))
-                                    .contentTransition(.numericText())
-                            }
-
-                            Slider(
-                                value: Binding(
-                                    get: { settings.crossfadeDuration },
-                                    set: { settings.crossfadeDuration = $0.rounded() },
-                                ),
-                                in: 1 ... 12,
-                            )
-                            .tint(.white.opacity(0.92))
-
-                            Text(String(localized: "eq.crossfade_hint"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.46))
-                        }
-                        .padding(.top, 12)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.height
-                        } action: { newHeight in
-                            if newHeight > 10 {
-                                crossfadeContentHeight = newHeight
-                            }
-                        }
-                        .opacity(max(0, min(1, Double((crossfadeExpand - 0.14) / 0.86))))
-                        .allowsHitTesting(settings.crossfadeEnabled)
-                    }
-                    .clipped()
-            }
-        }
-    }
-
     // MARK: - Normalize Volume Card
 
-    private var normalizeCard: some View {
+    private func normalizeCard(accentColor: Color) -> some View {
         EQGlassCard(verticalPadding: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -326,7 +284,7 @@ struct EqualizerFullScreenInlineView: View {
                     Toggle("", isOn: $settings.normalizeEnabled)
                         .toggleStyle(.switch)
                         .labelsHidden()
-                        .tint(trackAccent)
+                        .tint(accentColor)
                 }
                 Text(String(localized: "eq.normalize_hint"))
                     .font(.system(size: 11))
@@ -337,8 +295,10 @@ struct EqualizerFullScreenInlineView: View {
 
     // MARK: - Equalizer Card
 
-    private var equalizerCard: some View {
+    private func equalizerCard(accentRGB: EQSRGB, accentColor: Color) -> some View {
         let eqActive = settings.eqEnabled
+        let offFillRGB = EQSRGB(r: 1, g: 1, b: 1, a: 0.24)
+        let gainOnRGB = EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92)
         return EQGlassCard(verticalPadding: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 // Header: Equalizer | Pure SwiftUI Preset Pill | Native Toggle
@@ -363,7 +323,7 @@ struct EqualizerFullScreenInlineView: View {
                     Toggle("", isOn: $settings.eqEnabled)
                         .toggleStyle(.switch)
                         .labelsHidden()
-                        .tint(trackAccent)
+                        .tint(accentColor)
                 }
                 .frame(height: 28)
 
@@ -414,67 +374,41 @@ struct EqualizerFullScreenInlineView: View {
                     .clipped()
                     .padding(.vertical, saveBarExpand > 0.01 ? 0 : -6)
 
-                // Preamp Gain slider (fixed row height so Reset never shifts card size)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(String(localized: "eq.gain"))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.white.opacity(eqActive ? 0.62 : 0.34))
-                            .onTapGesture(count: 2) {
-                                settings.eqPreampDb = 0
-                            }
-                        Text(formatSignedDb(settings.eqPreampDb))
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(eqActive ? 0.96 : 0.38))
-                            .contentTransition(.numericText())
-                            .onTapGesture(count: 2) {
-                                settings.eqPreampDb = 0
-                            }
-                        Spacer()
-                        EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: settings.isModifiedFromFlat) {
-                            let before = currentShownBands(at: CACurrentMediaTime())
-                            settings.resetEQ()
-                            startBandAnimation(from: before, to: settings.eqBandsDb)
-                        }
-                        .opacity(settings.isModifiedFromFlat ? 1 : 0)
-                        .allowsHitTesting(settings.isModifiedFromFlat)
-                        .animation(.easeInOut(duration: 0.18), value: settings.isModifiedFromFlat)
-                    }
-                    .frame(height: 26)
-
-                    Slider(
-                        value: Binding(
-                            get: { settings.eqPreampDb },
-                            set: { settings.eqPreampDb = ($0 * 2.0).rounded() / 2.0 },
-                        ),
-                        in: -12 ... 12,
-                    )
-                    .tint(eqActive ? trackAccent.opacity(0.92) : .white.opacity(0.24))
-                    .disabled(!eqActive)
-                    .opacity(eqActive ? 1.0 : 0.42)
-                    .transaction { $0.animation = nil }
-                    .help("Double-click Gain label to reset to 0.0 dB")
-                }
-
-                // Single TimelineView drives BOTH the smooth Gaussian curve AND all 6 native SwiftUI
-                // Liquid Glass vertical sliders in exact lockstep on preset switch / Reset (0% CPU when idle).
-                TimelineView(.animation(minimumInterval: nil, paused: !isAnimatingBands)) { _ in
-                    let shownBands = currentShownBands(at: CACurrentMediaTime())
+                // Single 60fps TimelineView drives Gain header/slider, Gaussian curve, dotted strip,
+                // and all 6 native AppKit vertical sliders in exact lockstep on preset switch,
+                // Reset, and ON/OFF toggle (0% CPU when idle).
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimatingBands && !isAnimatingEqActive)) { _ in
+                    let now = CACurrentMediaTime()
+                    let shownBands = currentShownBands(at: now)
+                    let eqProgress = currentEqActiveProgress(at: now)
+                    let bandBaseRGB = eqLerpSRGB(offFillRGB, accentRGB, eqProgress)
 
                     VStack(spacing: 12) {
+                        EQGainRow(
+                            settings: settings,
+                            eqActive: eqActive,
+                            eqProgress: eqProgress,
+                            offFillRGB: offFillRGB,
+                            gainOnRGB: gainOnRGB,
+                            onReset: {
+                                let before = currentShownBands(at: CACurrentMediaTime())
+                                settings.resetEQ()
+                                startBandAnimation(from: before, to: settings.eqBandsDb)
+                            },
+                        )
+
                         EQResponseCurveView(
                             bandVector: EQBandVector(array: shownBands),
-                            isEnabled: eqActive,
-                            accent: trackAccent,
+                            enabledProgress: eqProgress,
+                            accentRGB: accentRGB,
                             draggingBand: $draggingBand,
                         )
                         .frame(height: 86)
-                        .animation(.easeInOut(duration: 0.22), value: eqActive)
 
                         EQSpectrumDotsRow(
                             isPlaying: isPlaying && isVisible,
-                            isEnabled: eqActive,
-                            accent: trackAccent,
+                            enabledProgress: eqProgress,
+                            accentRGB: accentRGB,
                         )
                         .frame(height: 8)
 
@@ -483,9 +417,10 @@ struct EqualizerFullScreenInlineView: View {
                                 EQVerticalBandColumn(
                                     label: AudioFXParameters.bandLabels[index],
                                     valueDb: shownBands.indices.contains(index) ? shownBands[index] : 0,
-                                    isEnabled: eqActive,
+                                    isInteractive: eqActive,
+                                    enabledProgress: eqProgress,
                                     isHighlighted: draggingBand == index,
-                                    accent: trackAccent,
+                                    trackFillRGB: bandBaseRGB,
                                     onChange: { db in
                                         cancelBandAnimation()
                                         settings.setBand(index, db: db)
@@ -508,6 +443,32 @@ struct EqualizerFullScreenInlineView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func currentEqActiveProgress(at now: CFTimeInterval) -> Double {
+        guard isAnimatingEqActive else { return settings.eqEnabled ? 1.0 : 0.0 }
+        let raw = (now - eqActiveStartTime) / max(Self.eqActiveAnimDuration, 0.05)
+        if raw >= 1.0 { return eqActiveTo }
+        let t = max(0.0, raw)
+        let eased = t < 0.5 ? 4.0 * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0
+        return eqLerp(eqActiveFrom, eqActiveTo, eased)
+    }
+
+    private func startEqActiveAnimation(from: Double, to: Double, at now: CFTimeInterval) {
+        eqActiveStopTask?.cancel()
+        eqActiveFrom = from
+        eqActiveTo = to
+        eqActiveStartTime = now
+        isAnimatingEqActive = true
+        let durationMs = Int(Self.eqActiveAnimDuration * 1000) + 40
+        eqActiveStopTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(durationMs))
+            guard !Task.isCancelled else { return }
+            isAnimatingEqActive = false
+            let settled = settings.eqEnabled ? 1.0 : 0.0
+            eqActiveFrom = settled
+            eqActiveTo = settled
         }
     }
 
@@ -558,10 +519,227 @@ struct EqualizerFullScreenInlineView: View {
         }
     }
 
-    // MARK: - Live Pitch Card
+}
 
-    private var pitchCard: some View {
+// MARK: - Isolated Card Subviews (prevent hover/expand churn across sibling Liquid Glass cards)
+
+private struct EQCrossfadeCard: View {
+    @Bindable var settings: AudioSettingsController
+    let accentColor: Color
+
+    @State private var crossfadeExpand: CGFloat = 0
+    @State private var contentHeight: CGFloat = 82
+    @State private var isHoveringSlider = false
+
+    var body: some View {
         EQGlassCard(verticalPadding: 15) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(String(localized: "eq.crossfade"))
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.96))
+                    Spacer()
+                    Toggle("", isOn: $settings.crossfadeEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .tint(accentColor)
+                }
+                .frame(height: 24)
+
+                Color.clear
+                    .frame(height: max(0, contentHeight * crossfadeExpand))
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        EQCrossfadeBody(
+                            progress: crossfadeExpand,
+                            settings: settings,
+                            isHoveringSlider: $isHoveringSlider,
+                            onMeasuredHeight: { newHeight in
+                                let settled = crossfadeExpand < 0.01 || abs(crossfadeExpand - 1) < 0.01
+                                if settled && newHeight > 10 && abs(newHeight - contentHeight) > 0.5 {
+                                    contentHeight = newHeight
+                                }
+                            },
+                        )
+                        .allowsHitTesting(settings.crossfadeEnabled)
+                    }
+                    .clipped()
+            }
+        }
+        .onAppear {
+            crossfadeExpand = settings.crossfadeEnabled ? 1 : 0
+        }
+        .onChange(of: settings.crossfadeEnabled) { _, on in
+            let animation: Animation = on
+                ? .spring(response: 0.44, dampingFraction: 0.84)
+                : .spring(response: 0.34, dampingFraction: 0.90)
+            withAnimation(animation) {
+                crossfadeExpand = on ? 1 : 0
+            }
+        }
+    }
+}
+
+private struct EQCrossfadeBody: View, Animatable {
+    var progress: CGFloat
+    @Bindable var settings: AudioSettingsController
+    @Binding var isHoveringSlider: Bool
+    let onMeasuredHeight: (CGFloat) -> Void
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let p1 = Self.smoothStage(progress, start: 0.06, span: 0.56)
+        let p2 = Self.smoothStage(progress, start: 0.14, span: 0.64)
+        let p3 = Self.smoothStage(progress, start: 0.28, span: 0.66)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(String(localized: "eq.crossfade_duration"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(isHoveringSlider ? 0.90 : 0.58))
+                Text(String(format: "%.0f s", settings.crossfadeDuration))
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(isHoveringSlider ? 1.0 : 0.94))
+                    .contentTransition(.numericText())
+            }
+            .opacity(p1)
+            .offset(y: (1 - p1) * -6)
+
+            ZStack {
+                Capsule()
+                    .fill(.white.opacity(isHoveringSlider ? 0.11 : 0.0))
+                    .frame(height: 22)
+                    .padding(.horizontal, -6)
+                    .allowsHitTesting(false)
+
+                Slider(
+                    value: Binding(
+                        get: { settings.crossfadeDuration },
+                        set: { settings.crossfadeDuration = $0.rounded() },
+                    ),
+                    in: 1 ... 12,
+                )
+                .tint(.white.opacity(isHoveringSlider ? 1.0 : 0.88))
+            }
+            .onHover { isHoveringSlider = $0 }
+            .animation(.easeOut(duration: 0.14), value: isHoveringSlider)
+            .opacity(p2)
+            .scaleEffect(x: 0.985 + 0.015 * p2, y: 0.92 + 0.08 * p2, anchor: .top)
+            .offset(y: (1 - p2) * -8)
+
+            Text(String(localized: "eq.crossfade_hint"))
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.46))
+                .opacity(p3)
+                .offset(y: (1 - p3) * -6)
+        }
+        .padding(.top, 12)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            onMeasuredHeight(newHeight)
+        }
+    }
+
+    private static func smoothStage(_ raw: CGFloat, start: CGFloat, span: CGFloat) -> Double {
+        let t = max(0.0, min(1.0, Double((raw - start) / span)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+}
+
+private struct EQGainRow: View {
+    @Bindable var settings: AudioSettingsController
+    let eqActive: Bool
+    let eqProgress: Double
+    let offFillRGB: EQSRGB
+    let gainOnRGB: EQSRGB
+    let onReset: () -> Void
+
+    @State private var isHoveringSlider = false
+
+    var body: some View {
+        let hoverLit = isHoveringSlider && eqActive
+        let gainBaseRGB = eqLerpSRGB(offFillRGB, gainOnRGB, eqProgress)
+        let gainTintRGB = eqLerpSRGB(gainBaseRGB, .white, hoverLit ? 0.34 : 0.0)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(String(localized: "eq.gain"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(eqLerp(0.34, hoverLit ? 0.90 : 0.62, eqProgress)))
+                    .onTapGesture(count: 2) {
+                        guard eqActive else { return }
+                        settings.eqPreampDb = 0
+                    }
+                Text(formatSignedDb(settings.eqPreampDb))
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(eqLerp(0.38, hoverLit ? 1.0 : 0.94, eqProgress)))
+                    .contentTransition(.numericText())
+                    .onTapGesture(count: 2) {
+                        guard eqActive else { return }
+                        settings.eqPreampDb = 0
+                    }
+                Spacer()
+                EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: settings.isModifiedFromFlat) {
+                    onReset()
+                }
+                .opacity(settings.isModifiedFromFlat ? 1 : 0)
+                .allowsHitTesting(settings.isModifiedFromFlat)
+                .animation(.easeInOut(duration: 0.18), value: settings.isModifiedFromFlat)
+            }
+            .frame(height: 26)
+            .animation(.easeOut(duration: 0.14), value: hoverLit)
+
+            ZStack {
+                Capsule()
+                    .fill(.white.opacity(hoverLit ? 0.11 : 0.0))
+                    .frame(height: 22)
+                    .padding(.horizontal, -6)
+                    .allowsHitTesting(false)
+                    .animation(.easeOut(duration: 0.14), value: hoverLit)
+
+                Slider(
+                    value: Binding(
+                        get: { settings.eqPreampDb },
+                        set: {
+                            guard settings.eqEnabled else { return }
+                            settings.eqPreampDb = ($0 * 2.0).rounded() / 2.0
+                        },
+                    ),
+                    in: -12 ... 12,
+                )
+                .tint(gainTintRGB.color)
+                .opacity(eqLerp(0.36, 1.0, eqProgress))
+                .allowsHitTesting(eqActive)
+                .focusable(false)
+                .transaction { $0.animation = nil }
+                .help("Double-click Gain label to reset to 0.0 dB")
+            }
+            .onHover { isHoveringSlider = $0 }
+        }
+    }
+
+    private func formatSignedDb(_ db: Double) -> String {
+        let rounded = (db * 10).rounded() / 10
+        if abs(rounded) < 0.05 { return "0.0 dB" }
+        return String(format: "%+.1f dB", rounded)
+    }
+}
+
+private struct EQPitchCard: View {
+    @Bindable var settings: AudioSettingsController
+    let accentRGB: EQSRGB
+
+    @State private var isHoveringSlider = false
+
+    var body: some View {
+        let pitchTint = eqLerpSRGB(EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92), .white, isHoveringSlider ? 0.34 : 0.0).color
+        return EQGlassCard(verticalPadding: 15) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
                     Text(String(localized: "eq.pitch"))
@@ -581,17 +759,26 @@ struct EqualizerFullScreenInlineView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "pianokeys")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.84))
+                        .foregroundStyle(.white.opacity(isHoveringSlider ? 1.0 : 0.80))
                         .frame(width: 20)
 
-                    Slider(
-                        value: Binding(
-                            get: { settings.pitchSemitones },
-                            set: { settings.pitchSemitones = $0.rounded() },
-                        ),
-                        in: -12 ... 12,
-                    )
-                    .tint(trackAccent.opacity(0.92))
+                    ZStack {
+                        Capsule()
+                            .fill(.white.opacity(isHoveringSlider ? 0.11 : 0.0))
+                            .frame(height: 22)
+                            .padding(.horizontal, -6)
+                            .allowsHitTesting(false)
+
+                        Slider(
+                            value: Binding(
+                                get: { settings.pitchSemitones },
+                                set: { settings.pitchSemitones = $0.rounded() },
+                            ),
+                            in: -12 ... 12,
+                        )
+                        .tint(pitchTint)
+                    }
+                    .onHover { isHoveringSlider = $0 }
 
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
@@ -601,12 +788,12 @@ struct EqualizerFullScreenInlineView: View {
                         let p = Int(settings.pitchSemitones.rounded())
                         Text(p > 0 ? "+\(p)" : "\(p)")
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(p == 0 ? 0.80 : 0.98))
+                            .foregroundStyle(.white.opacity(p == 0 ? (isHoveringSlider ? 0.96 : 0.80) : 0.98))
                             .frame(width: 44, height: 26)
                             .background(
                                 Capsule()
-                                    .fill(.white.opacity(p == 0 ? 0.11 : 0.22))
-                                    .overlay(Capsule().strokeBorder(.white.opacity(p == 0 ? 0.14 : 0.28), lineWidth: 0.75)),
+                                    .fill(.white.opacity(p == 0 ? (isHoveringSlider ? 0.16 : 0.11) : 0.22))
+                                    .overlay(Capsule().strokeBorder(.white.opacity(p == 0 ? (isHoveringSlider ? 0.22 : 0.14) : 0.28), lineWidth: 0.75)),
                             )
                             .contentTransition(.numericText())
                     }
@@ -615,6 +802,7 @@ struct EqualizerFullScreenInlineView: View {
                     .focusEffectDisabled()
                     .help("Click to reset pitch to 0")
                 }
+                .animation(.easeOut(duration: 0.14), value: isHoveringSlider)
 
                 Text(String(localized: "eq.pitch_hint"))
                     .font(.system(size: 11))
@@ -622,12 +810,6 @@ struct EqualizerFullScreenInlineView: View {
             }
             .animation(.easeInOut(duration: 0.20), value: abs(settings.pitchSemitones) > 0.05)
         }
-    }
-
-    private func formatSignedDb(_ db: Double) -> String {
-        let rounded = (db * 10).rounded() / 10
-        if abs(rounded) < 0.05 { return "0.0 dB" }
-        return String(format: "%+.1f dB", rounded)
     }
 }
 
@@ -853,6 +1035,7 @@ private extension View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(.white.opacity(0.14), lineWidth: 0.75),
                 )
+                .geometryGroup()
         } else {
             background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -862,6 +1045,7 @@ private extension View {
                             .strokeBorder(.white.opacity(0.14), lineWidth: 0.75),
                     ),
             )
+            .geometryGroup()
         }
     }
 
@@ -890,12 +1074,56 @@ private extension View {
     }
 }
 
+// MARK: - Lightweight sRGB Color Helpers (zero NSColor color-space conversions per frame)
+
+private struct EQSRGB: Equatable {
+    var r: Double
+    var g: Double
+    var b: Double
+    var a: Double
+
+    static let white = EQSRGB(r: 1, g: 1, b: 1, a: 1)
+
+    var color: Color {
+        Color(.sRGB, red: r, green: g, blue: b, opacity: a)
+    }
+
+    var nsColor: NSColor {
+        NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+
+    func withAlpha(_ alpha: Double) -> EQSRGB {
+        EQSRGB(r: r, g: g, b: b, a: alpha)
+    }
+
+    func isClose(to other: EQSRGB, tolerance: Double = 0.014) -> Bool {
+        abs(r - other.r) < tolerance &&
+            abs(g - other.g) < tolerance &&
+            abs(b - other.b) < tolerance &&
+            abs(a - other.a) < tolerance
+    }
+}
+
+private func eqLerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
+    a + (b - a) * t
+}
+
+private func eqLerpSRGB(_ from: EQSRGB, _ to: EQSRGB, _ t: Double) -> EQSRGB {
+    let clamped = max(0.0, min(1.0, t))
+    return EQSRGB(
+        r: from.r + (to.r - from.r) * clamped,
+        g: from.g + (to.g - from.g) * clamped,
+        b: from.b + (to.b - from.b) * clamped,
+        a: from.a + (to.a - from.a) * clamped,
+    )
+}
+
 // MARK: - Animatable Smooth Gaussian EQ Curve (matches Swiftify EqualizerCurve.qml)
 
 private struct EQResponseCurveView: View, Animatable {
     var bandVector: EQBandVector
-    let isEnabled: Bool
-    let accent: Color
+    let enabledProgress: Double
+    let accentRGB: EQSRGB
     @Binding var draggingBand: Int?
 
     var animatableData: EQBandVector {
@@ -903,7 +1131,7 @@ private struct EQResponseCurveView: View, Animatable {
         set { bandVector = newValue }
     }
 
-    private static let samples = 120
+    private static let samples = 64
 
     private static func gaussianLevel(values: [Double], position: Double) -> Double {
         guard values.count >= 2 else { return 0 }
@@ -917,176 +1145,191 @@ private struct EQResponseCurveView: View, Animatable {
         return total
     }
 
-    private static func curveSpan(for values: [Double]) -> Double {
-        var peak = 0.0
-        for i in 0 ... samples {
-            let t = -0.1 + (Double(i) / Double(samples)) * 1.2
-            let v = abs(gaussianLevel(values: values, position: t))
-            if v > peak { peak = v }
-        }
-        return max(12.0 * 1.4, peak * 1.12)
-    }
-
     var body: some View {
+        let p = max(0.0, min(1.0, enabledProgress))
         let values = bandVector.values
-        let spanDb = Self.curveSpan(for: values)
-        let strokeColor = isEnabled ? accent.opacity(0.95) : .white.opacity(0.28)
-        let glowColor = isEnabled ? accent.opacity(0.28) : .clear
-        let fillTint = isEnabled ? accent : .white
-        let fillTopOpacity = isEnabled ? 0.28 : 0.06
-        let nodeColor = isEnabled ? accent : .white.opacity(0.32)
+        let hotBand = draggingBand
+        let strokeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.28), accentRGB.withAlpha(0.95), p).color
+        let fillTint = eqLerpSRGB(.white, accentRGB, p).color
+        let fillTopOpacity = eqLerp(0.06, 0.28, p)
+        let nodeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.32), accentRGB, p).color
+        let hotNodeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.32), .white, p).color
+        let accentGlowOuter = accentRGB.withAlpha(0.26 * p).color
+        let accentGlowInner = accentRGB.withAlpha(0.16 * p).color
+        let nodeHaloColor = accentRGB.withAlpha(0.42 * p).color
+        let zeroLineColor = Color.white.opacity(eqLerp(0.12, 0.24, p))
 
-        GeometryReader { geo in
-            let w = max(geo.size.width, 1)
-            let h = max(geo.size.height, 1)
-            let midY = h * 0.5
-            let reach = h * 0.5 - 8
+        Canvas { ctx, size in
+            let cw = size.width
+            let ch = size.height
+            let cMidY = ch * 0.5
+            let cReach = ch * 0.5 - 8
 
-            ZStack {
-                Canvas { ctx, size in
-                    let cw = size.width
-                    let ch = size.height
-                    let cMidY = ch * 0.5
-                    let cReach = ch * 0.5 - 8
+            // Single pass computes Gaussian samples once for span, curve, fill, and caps.
+            var levels = [Double]()
+            levels.reserveCapacity(Self.samples + 1)
+            var peak = 0.0
+            for i in 0 ... Self.samples {
+                let frac = Double(i) / Double(Self.samples)
+                let t = -0.1 + frac * 1.2
+                let val = Self.gaussianLevel(values: values, position: t)
+                let av = abs(val)
+                if av > peak { peak = av }
+                levels.append(val)
+            }
+            let spanDb = max(12.0 * 1.4, peak * 1.12)
 
-                    var zeroPath = Path()
-                    zeroPath.move(to: CGPoint(x: 0, y: cMidY))
-                    zeroPath.addLine(to: CGPoint(x: cw, y: cMidY))
-                    ctx.stroke(
-                        zeroPath,
-                        with: .color(.white.opacity(isEnabled ? 0.24 : 0.12)),
-                        style: StrokeStyle(lineWidth: 1, dash: [3.5, 3.5]),
-                    )
+            var zeroPath = Path()
+            zeroPath.move(to: CGPoint(x: 0, y: cMidY))
+            zeroPath.addLine(to: CGPoint(x: cw, y: cMidY))
+            ctx.stroke(
+                zeroPath,
+                with: .color(zeroLineColor),
+                style: StrokeStyle(lineWidth: 1, dash: [3.5, 3.5]),
+            )
 
-                    var curve = Path()
-                    var fill = Path()
-                    fill.move(to: CGPoint(x: 0, y: cMidY))
-                    for i in 0 ... Self.samples {
-                        let frac = Double(i) / Double(Self.samples)
-                        let t = -0.1 + frac * 1.2
-                        let val = Self.gaussianLevel(values: values, position: t)
-                        let x = cw * frac
-                        let y = cMidY - (val / spanDb) * cReach
-                        if i == 0 {
-                            curve.move(to: CGPoint(x: x, y: y))
-                        } else {
-                            curve.addLine(to: CGPoint(x: x, y: y))
-                        }
-                        fill.addLine(to: CGPoint(x: x, y: y))
-                    }
-                    fill.addLine(to: CGPoint(x: cw, y: cMidY))
-                    fill.closeSubpath()
-
-                    ctx.fill(
-                        fill,
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                fillTint.opacity(fillTopOpacity),
-                                fillTint.opacity(0.02),
-                                fillTint.opacity(fillTopOpacity * 0.9),
-                            ]),
-                            startPoint: CGPoint(x: 0, y: 0),
-                            endPoint: CGPoint(x: 0, y: ch),
-                        ),
-                    )
-
-                    if isEnabled {
-                        ctx.stroke(
-                            curve,
-                            with: .color(glowColor),
-                            style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round),
-                        )
-                        ctx.stroke(
-                            curve,
-                            with: .color(accent.opacity(0.18)),
-                            style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round),
-                        )
-                    }
-
-                    ctx.stroke(
-                        curve,
-                        with: .color(strokeColor),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round),
-                    )
-
-                    for edgeX in [CGFloat(0), cw] {
-                        let edgeT = edgeX == 0 ? -0.1 : 1.1
-                        let val = Self.gaussianLevel(values: values, position: edgeT)
-                        let ey = cMidY - (val / spanDb) * cReach
-                        let dir: CGFloat = edgeX == 0 ? 1 : -1
-                        var cap = Path()
-                        cap.move(to: CGPoint(x: edgeX, y: ey - 3.5))
-                        cap.addLine(to: CGPoint(x: edgeX + 4 * dir, y: ey))
-                        cap.addLine(to: CGPoint(x: edgeX, y: ey + 3.5))
-                        cap.closeSubpath()
-                        ctx.fill(cap, with: .color(strokeColor))
-                    }
+            var curve = Path()
+            var fill = Path()
+            fill.move(to: CGPoint(x: 0, y: cMidY))
+            for i in 0 ... Self.samples {
+                let frac = Double(i) / Double(Self.samples)
+                let x = cw * frac
+                let y = cMidY - (levels[i] / spanDb) * cReach
+                if i == 0 {
+                    curve.move(to: CGPoint(x: x, y: y))
+                } else {
+                    curve.addLine(to: CGPoint(x: x, y: y))
                 }
+                fill.addLine(to: CGPoint(x: x, y: y))
+            }
+            fill.addLine(to: CGPoint(x: cw, y: cMidY))
+            fill.closeSubpath()
 
-                ForEach(0 ..< AudioFXParameters.bandFrequencies.count, id: \.self) { index in
-                    let t = Double(index) / Double(AudioFXParameters.bandFrequencies.count - 1)
-                    let xRatio = (Double(index) + 0.5) / Double(AudioFXParameters.bandFrequencies.count)
-                    let x = w * xRatio
-                    let val = Self.gaussianLevel(values: values, position: t)
-                    let y = midY - (val / spanDb) * reach
-                    let isHot = draggingBand == index
+            ctx.fill(
+                fill,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        fillTint.opacity(fillTopOpacity),
+                        fillTint.opacity(0.02),
+                        fillTint.opacity(fillTopOpacity * 0.9),
+                    ]),
+                    startPoint: CGPoint(x: 0, y: 0),
+                    endPoint: CGPoint(x: 0, y: ch),
+                ),
+            )
 
-                    Circle()
-                        .fill(isHot && isEnabled ? Color.white : nodeColor)
-                        .frame(width: isHot ? 9.5 : 6.5, height: isHot ? 9.5 : 6.5)
-                        .shadow(color: isEnabled ? accent.opacity(0.55) : .clear, radius: isHot ? 6 : 3.5)
-                        .position(x: x, y: y)
+            if p > 0.005 {
+                ctx.stroke(
+                    curve,
+                    with: .color(accentGlowOuter),
+                    style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round),
+                )
+                ctx.stroke(
+                    curve,
+                    with: .color(accentGlowInner),
+                    style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round),
+                )
+            }
+
+            ctx.stroke(
+                curve,
+                with: .color(strokeColor),
+                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round),
+            )
+
+            for isLeft in [true, false] {
+                let edgeX: CGFloat = isLeft ? 0 : cw
+                let val = isLeft ? levels[0] : levels[Self.samples]
+                let ey = cMidY - (val / spanDb) * cReach
+                let dir: CGFloat = isLeft ? 1 : -1
+                var cap = Path()
+                cap.move(to: CGPoint(x: edgeX, y: ey - 3.5))
+                cap.addLine(to: CGPoint(x: edgeX + 4 * dir, y: ey))
+                cap.addLine(to: CGPoint(x: edgeX, y: ey + 3.5))
+                cap.closeSubpath()
+                ctx.fill(cap, with: .color(strokeColor))
+            }
+
+            // Draw nodes & halos straight inside Canvas (zero SwiftUI offscreen shadow layers).
+            let bandCount = AudioFXParameters.bandFrequencies.count
+            for index in 0 ..< bandCount {
+                let t = Double(index) / Double(bandCount - 1)
+                let x = cw * ((Double(index) + 0.5) / Double(bandCount))
+                let val = Self.gaussianLevel(values: values, position: t)
+                let y = cMidY - (val / spanDb) * cReach
+                let isHot = hotBand == index
+                if p > 0.01 {
+                    let haloR: CGFloat = isHot ? 9.0 : 6.2
+                    let haloRect = CGRect(x: x - haloR, y: y - haloR, width: haloR * 2, height: haloR * 2)
+                    ctx.fill(Path(ellipseIn: haloRect), with: .color(nodeHaloColor))
                 }
+                let r: CGFloat = isHot ? 4.75 : 3.25
+                let dotRect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                ctx.fill(Path(ellipseIn: dotRect), with: .color(isHot ? hotNodeColor : nodeColor))
             }
         }
         .allowsHitTesting(false)
     }
 }
 
-// MARK: - Subtle Dotted Level Strip
+// MARK: - Subtle Dotted Level Strip (single Canvas instead of 34 SwiftUI Circle views)
 
 private struct EQSpectrumDotsRow: View {
     let isPlaying: Bool
-    let isEnabled: Bool
-    let accent: Color
+    let enabledProgress: Double
+    let accentRGB: EQSRGB
 
     private static let dotCount = 34
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isPlaying || !isEnabled)) { _ in
-            let levels = (isPlaying && isEnabled) ? AudioFXEngine.shared.sampleLevels() : nil
-            HStack(spacing: 0) {
-                ForEach(0 ..< Self.dotCount, id: \.self) { i in
-                    Circle()
-                        .fill((isEnabled ? accent : Color.white).opacity(dotOpacity(for: i, levels: levels)))
-                        .frame(width: 4.5, height: 4.5)
-                        .frame(maxWidth: .infinity)
+        let p = max(0.0, min(1.0, enabledProgress))
+        let dotBase = eqLerpSRGB(.white, accentRGB, p).color
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isPlaying || p <= 0.005)) { _ in
+            let levels = (isPlaying && p > 0.005) ? AudioFXEngine.shared.sampleLevels() : nil
+            Canvas { ctx, size in
+                let diameter: CGFloat = 4.5
+                let step = size.width / CGFloat(Self.dotCount)
+                let y = (size.height - diameter) * 0.5
+                for i in 0 ..< Self.dotCount {
+                    let x = step * (CGFloat(i) + 0.5) - diameter * 0.5
+                    let alpha = dotOpacity(for: i, levels: levels, progress: p)
+                    ctx.fill(
+                        Path(ellipseIn: CGRect(x: x, y: y, width: diameter, height: diameter)),
+                        with: .color(dotBase.opacity(alpha)),
+                    )
                 }
             }
         }
+        .allowsHitTesting(false)
     }
 
-    private func dotOpacity(for index: Int, levels: [Float]?) -> Double {
-        guard isEnabled else { return 0.08 }
-        guard let levels, levels.count == 6 else { return 0.18 }
-        let t = Double(index) / Double(Self.dotCount - 1) * 5.0
-        let lo = min(5, max(0, Int(floor(t))))
-        let hi = min(5, lo + 1)
-        let frac = t - Double(lo)
-        let energy = Double(levels[lo]) * (1.0 - frac) + Double(levels[hi]) * frac
-        return 0.16 + min(0.72, energy * 0.85)
+    private func dotOpacity(for index: Int, levels: [Float]?, progress p: Double) -> Double {
+        let activeOpacity: Double
+        if let levels, levels.count == 6 {
+            let t = Double(index) / Double(Self.dotCount - 1) * 5.0
+            let lo = min(5, max(0, Int(floor(t))))
+            let hi = min(5, lo + 1)
+            let frac = t - Double(lo)
+            let energy = Double(levels[lo]) * (1.0 - frac) + Double(levels[hi]) * frac
+            activeOpacity = 0.16 + min(0.72, energy * 0.85)
+        } else {
+            activeOpacity = 0.18
+        }
+        return eqLerp(0.08, activeOpacity, p)
     }
 }
 
 // MARK: - 100% Native AppKit Vertical NSSlider (authentic Tahoe Liquid Glass knob & lens)
-// Driven frame-by-frame by EqualizerFullScreenInlineView's shared TimelineView on Preset & Reset.
+// Driven frame-by-frame by EqualizerFullScreenInlineView's shared TimelineView on Preset, Reset,
+// and ON/OFF toggle.
 
 private struct EQVerticalBandColumn: View {
     let label: String
     let valueDb: Double
-    let isEnabled: Bool
+    let isInteractive: Bool
+    let enabledProgress: Double
     let isHighlighted: Bool
-    let accent: Color
+    let trackFillRGB: EQSRGB
     let onChange: (Double) -> Void
     let onReset: () -> Void
     let onDragChanged: (Bool) -> Void
@@ -1094,31 +1337,45 @@ private struct EQVerticalBandColumn: View {
     @State private var isHovering = false
 
     var body: some View {
-        let accentNS = NSColor(accent).usingColorSpace(.sRGB) ?? .white
+        let p = max(0.0, min(1.0, enabledProgress))
+        let isLit = (isHovering || isHighlighted)
+        let labelOpacity = eqLerp(0.34, isLit ? 1.0 : 0.78, p)
+        let sliderRGB = (isLit && isInteractive) ? eqLerpSRGB(trackFillRGB, .white, 0.34) : trackFillRGB
+        let sliderAlpha = eqLerp(0.38, 1.0, p)
 
         VStack(spacing: 6) {
             Text(valueLabel)
                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity((isHovering || isHighlighted) ? (isEnabled ? 0.92 : 0.45) : 0.0))
+                .foregroundStyle(.white.opacity(isLit ? eqLerp(0.45, 0.92, p) : 0.0))
                 .frame(height: 13)
-                .animation(.easeOut(duration: 0.12), value: isHovering || isHighlighted)
+                .animation(.easeOut(duration: 0.12), value: isLit)
 
-            NativeVerticalEQSlider(
-                value: valueDb,
-                isEnabled: isEnabled,
-                accentColor: accentNS,
-                onChange: onChange,
-                onDragChanged: onDragChanged,
-            )
-            .frame(width: 30, height: 116)
-            .opacity(isEnabled ? 1.0 : 0.46)
+            ZStack {
+                Capsule()
+                    .fill(.white.opacity(isLit && isInteractive ? 0.11 : 0.0))
+                    .frame(width: 24, height: 112)
+                    .allowsHitTesting(false)
+                    .animation(.easeOut(duration: 0.14), value: isLit && isInteractive)
+
+                NativeVerticalEQSlider(
+                    value: valueDb,
+                    isInteractive: isInteractive,
+                    trackFillRGB: sliderRGB,
+                    alphaValue: sliderAlpha,
+                    forceColorSnap: p <= 0.001 || p >= 0.999 || isLit,
+                    onChange: onChange,
+                    onDragChanged: onDragChanged,
+                )
+                .frame(width: 30, height: 116)
+                .allowsHitTesting(isInteractive)
+            }
             .onHover { isHovering = $0 }
 
             Text(verbatim: label)
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(isEnabled ? (isHovering || isHighlighted ? 1.0 : 0.78) : 0.34))
+                .foregroundStyle(.white.opacity(labelOpacity))
                 .onTapGesture(count: 2) {
-                    guard isEnabled else { return }
+                    guard isInteractive else { return }
                     onReset()
                 }
         }
@@ -1132,8 +1389,10 @@ private struct EQVerticalBandColumn: View {
 
 private struct NativeVerticalEQSlider: NSViewRepresentable {
     let value: Double
-    let isEnabled: Bool
-    let accentColor: NSColor
+    let isInteractive: Bool
+    let trackFillRGB: EQSRGB
+    let alphaValue: Double
+    let forceColorSnap: Bool
     let onChange: (Double) -> Void
     let onDragChanged: (Bool) -> Void
 
@@ -1154,16 +1413,43 @@ private struct NativeVerticalEQSlider: NSViewRepresentable {
         slider.isContinuous = true
         slider.controlSize = .regular
         slider.appearance = NSAppearance(named: .darkAqua)
-        slider.isEnabled = isEnabled
-        slider.trackFillColor = isEnabled ? accentColor : NSColor.white.withAlphaComponent(0.24)
+        // Keep visually enabled so AppKit never swaps into its 1-frame disabled tint;
+        // interaction is gated smoothly via .allowsHitTesting + coordinator.isInteractive.
+        slider.isEnabled = true
+        slider.refusesFirstResponder = !isInteractive
+        slider.trackFillColor = trackFillRGB.nsColor
+        slider.alphaValue = alphaValue
         slider.doubleValue = value
+        context.coordinator.lastFillRGB = trackFillRGB
+        context.coordinator.lastAlpha = alphaValue
+        context.coordinator.lastInteractive = isInteractive
         return slider
     }
 
     func updateNSView(_ slider: NSSlider, context: Context) {
         context.coordinator.parent = self
-        slider.isEnabled = isEnabled
-        slider.trackFillColor = isEnabled ? accentColor : NSColor.white.withAlphaComponent(0.24)
+        if context.coordinator.lastInteractive != isInteractive {
+            slider.refusesFirstResponder = !isInteractive
+            context.coordinator.lastInteractive = isInteractive
+        }
+        if !isInteractive && context.coordinator.isUserDragging {
+            context.coordinator.isUserDragging = false
+            onDragChanged(false)
+        }
+        if abs(context.coordinator.lastAlpha - alphaValue) > 0.004 || forceColorSnap {
+            slider.alphaValue = alphaValue
+            context.coordinator.lastAlpha = alphaValue
+        }
+        let colorNeedsUpdate: Bool
+        if let last = context.coordinator.lastFillRGB {
+            colorNeedsUpdate = !last.isClose(to: trackFillRGB, tolerance: forceColorSnap ? 0.002 : 0.016)
+        } else {
+            colorNeedsUpdate = true
+        }
+        if colorNeedsUpdate {
+            slider.trackFillColor = trackFillRGB.nsColor
+            context.coordinator.lastFillRGB = trackFillRGB
+        }
         // Driven smoothly frame-by-frame by TimelineView during presets/Reset; never fight active drag.
         if !context.coordinator.isUserDragging && abs(slider.doubleValue - value) > 0.005 {
             slider.doubleValue = value
@@ -1173,12 +1459,19 @@ private struct NativeVerticalEQSlider: NSViewRepresentable {
     final class Coordinator: NSObject {
         var parent: NativeVerticalEQSlider
         var isUserDragging = false
+        var lastFillRGB: EQSRGB?
+        var lastAlpha: Double = -1
+        var lastInteractive = true
 
         init(parent: NativeVerticalEQSlider) {
             self.parent = parent
         }
 
         @objc func valueChanged(_ sender: NSSlider) {
+            guard parent.isInteractive else {
+                sender.doubleValue = parent.value
+                return
+            }
             let snapped = min(12.0, max(-12.0, (sender.doubleValue * 2.0).rounded() / 2.0))
             guard let event = NSApp.currentEvent else {
                 sender.doubleValue = snapped

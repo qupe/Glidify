@@ -166,6 +166,10 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         case unavailable(String)
     }
 
+    private struct SendableAudioUnit: @unchecked Sendable {
+        let raw: AudioUnit
+    }
+
     private struct SharedState {
         var params = AudioFXParameters()
         var targetCoeffs: [BiquadCoeffs] = Array(repeating: .identity, count: 6)
@@ -180,6 +184,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         var needsCoeffRefresh = true
         var lastPitchSemitones: Double = 0
         var isPitchActive = false
+        var pitchUnit: SendableAudioUnit?
     }
 
     // Lock-free access from IOProc uses short critical sections (copying a few floats/doubles).
@@ -291,6 +296,12 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         }
 
         if desiredPID == targetPID, desiredOutputUID == outputDeviceUID, status == .active {
+            if abs(parameters.pitchSemitones) >= 0.05 {
+                tapQueue.async { [weak self] in
+                    guard let self, self.isRunning, self.pitchUnit == nil else { return }
+                    self.setupPitchUnit(sampleRate: self.activeSampleRate)
+                }
+            }
             return
         }
 
@@ -396,7 +407,11 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         let sr = Self.readNominalSampleRate(objectID: createdAgg) ?? Self.readNominalSampleRate(objectID: targetOutputID) ?? 48000
         activeSampleRate = sr
         resetDSPState(sampleRate: sr)
-        setupPitchUnit(sampleRate: sr)
+        // Lazily initialize NewTimePitch only when pitch shift is actually active.
+        let wantsPitch = stateLock.withLock { abs($0.params.pitchSemitones) >= 0.05 }
+        if wantsPitch {
+            setupPitchUnit(sampleRate: sr)
+        }
 
         var procID: AudioDeviceIOProcID?
         let ioErr = AudioDeviceCreateIOProcIDWithBlock(&procID, createdAgg, nil) { [weak self] _, inInputData, _, outOutputData, _ in
@@ -566,14 +581,23 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         AudioUnitSetParameter(au, kNewTimePitchParam_Rate, kAudioUnitScope_Global, 0, 1.0, 0)
         AudioUnitSetParameter(au, kNewTimePitchParam_Pitch, kAudioUnitScope_Global, 0, 0.0, 0)
         pitchUnit = au
+        let boxed = SendableAudioUnit(raw: au)
+        stateLock.withLock { st in
+            st.pitchUnit = boxed
+        }
     }
 
     private func destroyPitchUnit() {
-        if let pitchUnit {
-            AudioUnitUninitialize(pitchUnit)
-            AudioComponentInstanceDispose(pitchUnit)
-        }
+        let old = stateLock.withLock { st -> SendableAudioUnit? in
+            let prev = st.pitchUnit
+            st.pitchUnit = nil
+            return prev
+        }?.raw ?? pitchUnit
         pitchUnit = nil
+        if let old {
+            AudioUnitUninitialize(old)
+            AudioComponentInstanceDispose(old)
+        }
     }
 
     private static let pitchInputCallback: AURenderCallback = { refCon, _, _, _, inNumberFrames, ioData in
@@ -764,8 +788,8 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         // 5) Optional real-time Pitch Shift (rate locked at 1.0 so Soloist never drifts).
         var srcOutL = scratchL
         var srcOutR = scratchR
-        if let pitchUnit, abs(targetPitch) >= 0.05 {
-            AudioUnitSetParameter(pitchUnit, kNewTimePitchParam_Pitch, kAudioUnitScope_Global, 0, Float(targetPitch * 100.0), 0)
+        if abs(targetPitch) >= 0.05, let activePitchUnit = stateLock.withLock({ $0.pitchUnit })?.raw {
+            AudioUnitSetParameter(activePitchUnit, kNewTimePitchParam_Pitch, kAudioUnitScope_Global, 0, Float(targetPitch * 100.0), 0)
             pitchReadOffset = 0
             pitchAvailableFrames = frameCount
 
@@ -781,12 +805,12 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             ts.mFlags = .sampleTimeValid
             ts.mSampleTime = pitchSampleTime
             pitchSampleTime += Float64(frameCount)
-            if AudioUnitRender(pitchUnit, &flags, &ts, 0, UInt32(frameCount), ablPtr) == noErr {
+            if AudioUnitRender(activePitchUnit, &flags, &ts, 0, UInt32(frameCount), ablPtr) == noErr {
                 srcOutL = pitchOutL
                 srcOutR = pitchOutR
             }
-        } else if let pitchUnit {
-            AudioUnitSetParameter(pitchUnit, kNewTimePitchParam_Pitch, kAudioUnitScope_Global, 0, 0.0, 0)
+        } else if let activePitchUnit = stateLock.withLock({ $0.pitchUnit })?.raw {
+            AudioUnitSetParameter(activePitchUnit, kNewTimePitchParam_Pitch, kAudioUnitScope_Global, 0, 0.0, 0)
         }
 
         // 6) Soft-knee limiter ceiling (~ -0.5 dBFS) so boosted EQ bands never clip harshly.
