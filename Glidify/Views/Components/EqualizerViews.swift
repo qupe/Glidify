@@ -56,6 +56,7 @@ private struct EQBandVector: VectorArithmetic, Equatable {
 }
 
 struct EqualizerFullScreenInlineView: View {
+    @Environment(WindowState.self) private var windowState
     @Bindable var settings: AudioSettingsController
     let palette: [Color]
     let isPlaying: Bool
@@ -224,15 +225,15 @@ struct EqualizerFullScreenInlineView: View {
                 closePresetMenu()
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                     settings.applyPreset(preset)
+                    bandAnimVersion &+= 1
                 }
-                bandAnimVersion &+= 1
             },
             onSelectCustom: { preset in
                 closePresetMenu()
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                     settings.applyCustomPreset(preset)
+                    bandAnimVersion &+= 1
                 }
-                bandAnimVersion &+= 1
             },
             onRequestSave: {
                 closePresetMenu()
@@ -382,8 +383,8 @@ struct EqualizerFullScreenInlineView: View {
                             onReset: {
                                 withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                                     settings.resetEQ()
+                                    bandAnimVersion &+= 1
                                 }
-                                bandAnimVersion &+= 1
                             },
                         )
 
@@ -403,28 +404,30 @@ struct EqualizerFullScreenInlineView: View {
                         .frame(height: 8)
 
                         HStack(spacing: 0) {
+                            let bandInteractionAllowed = eqActive && isVisible && !isPresetMenuOpen && !windowState.isCommandPalettePresented
                             ForEach(0 ..< AudioFXParameters.bandLabels.count, id: \.self) { index in
                                 EQVerticalBandColumn(
                                     label: AudioFXParameters.bandLabels[index],
                                     valueDb: settings.eqBandsDb.indices.contains(index) ? settings.eqBandsDb[index] : 0,
                                     animateVersion: bandAnimVersion,
-                                    isInteractive: eqActive,
+                                    isInteractive: bandInteractionAllowed,
                                     enabledProgress: eqProgress,
                                     isHighlighted: draggingBand == index,
-                                    trackFillRGB: bandBaseRGB,
-                                    onChange: { db in
-                                        settings.setBand(index, db: db)
-                                    },
-                                    onTrackClick: { db in
-                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                    trackFillColor: bandBaseRGB.color,
+                                    onChange: { db, animateCurve in
+                                        if animateCurve {
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                                settings.setBand(index, db: db)
+                                            }
+                                        } else {
                                             settings.setBand(index, db: db)
                                         }
                                     },
                                     onReset: {
                                         withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                                             settings.setBand(index, db: 0)
+                                            bandAnimVersion &+= 1
                                         }
-                                        bandAnimVersion &+= 1
                                     },
                                     onDragChanged: { dragging in
                                         draggingBand = dragging ? index : (draggingBand == index ? nil : draggingBand)
@@ -1267,7 +1270,11 @@ private struct EQSpectrumDotsRow: View {
     }
 }
 
-// MARK: - Native Vertical NSSlider with AppKit animator().doubleValue (matches Pitch feel without rotation hit-test bugs)
+// MARK: - Vertical Pitch/Gain Clone (unrotated SwiftUI Slider rotated via sublayerTransform + remapped mouse events)
+// On macOS 27 Tahoe, SwiftUI Slider is pure SwiftUI layers whose gesture ignores both SwiftUI
+// .rotationEffect and NSView.frameCenterRotation. Rotating a dedicated layer-hosting parent via
+// sublayerTransform and remapping mouse events around the slider center keeps the Slider itself
+// 100% horizontal and unmodified (identical Tahoe track glide, Liquid Glass lens, and springs).
 
 private struct EQVerticalBandColumn: View {
     let label: String
@@ -1276,9 +1283,8 @@ private struct EQVerticalBandColumn: View {
     let isInteractive: Bool
     let enabledProgress: Double
     let isHighlighted: Bool
-    let trackFillRGB: EQSRGB
-    let onChange: (Double) -> Void
-    let onTrackClick: (Double) -> Void
+    let trackFillColor: Color
+    let onChange: (Double, Bool) -> Void
     let onReset: () -> Void
     let onDragChanged: (Bool) -> Void
 
@@ -1288,7 +1294,7 @@ private struct EQVerticalBandColumn: View {
         let p = max(0.0, min(1.0, enabledProgress))
         let isLit = (isHovering || isHighlighted)
         let labelOpacity = eqLerp(0.34, isLit ? 1.0 : 0.78, p)
-        let sliderAlpha = eqLerp(0.38, 1.0, p)
+        let sliderOpacity = eqLerp(0.38, 1.0, p)
 
         VStack(spacing: 6) {
             Text(valueLabel)
@@ -1297,20 +1303,24 @@ private struct EQVerticalBandColumn: View {
                 .frame(height: 13)
                 .animation(.easeOut(duration: 0.12), value: isLit)
 
-            NativeVerticalEQSlider(
-                value: valueDb,
-                animateVersion: animateVersion,
-                isInteractive: isInteractive,
-                trackFillRGB: trackFillRGB,
-                alphaValue: sliderAlpha,
-                forceColorSnap: p <= 0.001 || p >= 0.999,
-                onChange: onChange,
-                onTrackClick: onTrackClick,
-                onDragChanged: onDragChanged,
-            )
-            .frame(width: 30, height: 116)
-            .allowsHitTesting(isInteractive)
-            .onHover { isHovering = $0 }
+            // Hover stays on the 32x116 column while the AppKit host spans 116x116 so remapped
+            // horizontal clicks (-12...+12) are never clipped by AppKitPlatformViewHost's width.
+            Color.clear
+                .frame(width: 32, height: 116)
+                .contentShape(.rect)
+                .overlay {
+                    RotatedPitchSliderHost(
+                        value: valueDb,
+                        animateVersion: animateVersion,
+                        isInteractive: isInteractive,
+                        tintColor: trackFillColor,
+                        opacity: sliderOpacity,
+                        onChange: onChange,
+                        onDragChanged: onDragChanged,
+                    )
+                    .frame(width: 116, height: 116)
+                }
+                .onHover { isHovering = $0 }
 
             Text(verbatim: label)
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
@@ -1329,190 +1339,389 @@ private struct EQVerticalBandColumn: View {
 }
 
 @MainActor
-private final class VerticalEQNSSlider: NSSlider {
-    var isInteractionAllowed = true
-    var onTrackClick: ((Double) -> Void)?
+@Observable
+private final class NestedBandSliderState {
+    var value: Double
+    var tintColor: Color
+    var opacity: Double
+    var isInteractive: Bool
 
-    override func mouseDown(with event: NSEvent) {
-        guard isInteractionAllowed else { return }
-        let local = convert(event.locationInWindow, from: nil)
-        let knobCenterY = resolvedKnobCenterY()
-        if abs(local.y - knobCenterY) <= 16 {
-            // Direct knob grab uses authentic macOS Tahoe vertical NSSlider drag & lens.
-            super.mouseDown(with: event)
-            return
-        }
-        // Track click animates smoothly via native NSSlider animator().doubleValue instead of blocking/snapping.
-        let target = valueForTrackY(local.y)
-        onTrackClick?(target)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.28
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            ctx.allowsImplicitAnimation = true
-            self.animator().doubleValue = target
-        }
-    }
-
-    private func resolvedKnobCenterY() -> CGFloat {
-        if let cell = cell as? NSSliderCell {
-            let kr = cell.knobRect(flipped: isFlipped)
-            if kr.height > 1 { return kr.midY }
-        }
-        let span = max(1, maxValue - minValue)
-        let frac = max(0, min(1, (doubleValue - minValue) / span))
-        let usableTop: CGFloat = 10
-        let usableBottom = max(usableTop + 1, bounds.height - 10)
-        return isFlipped
-            ? usableBottom - CGFloat(frac) * (usableBottom - usableTop)
-            : usableTop + CGFloat(frac) * (usableBottom - usableTop)
-    }
-
-    private func valueForTrackY(_ y: CGFloat) -> Double {
-        let usableTop: CGFloat
-        let usableBottom: CGFloat
-        if let cell = cell as? NSSliderCell {
-            let br = cell.barRect(flipped: isFlipped)
-            if br.height > 20 {
-                usableTop = br.minY + 9
-                usableBottom = br.maxY - 9
-            } else {
-                usableTop = 10
-                usableBottom = max(11, bounds.height - 10)
-            }
-        } else {
-            usableTop = 10
-            usableBottom = max(11, bounds.height - 10)
-        }
-        let span = max(1, usableBottom - usableTop)
-        let rawFrac = isFlipped ? (usableBottom - y) / span : (y - usableTop) / span
-        let frac = max(0.0, min(1.0, Double(rawFrac)))
-        let raw = minValue + frac * (maxValue - minValue)
-        return min(maxValue, max(minValue, (raw * 2.0).rounded() / 2.0))
+    init(value: Double, tintColor: Color, opacity: Double, isInteractive: Bool) {
+        self.value = value
+        self.tintColor = tintColor
+        self.opacity = opacity
+        self.isInteractive = isInteractive
     }
 }
 
-private struct NativeVerticalEQSlider: NSViewRepresentable {
+private struct NestedPitchStyleBandSlider: View {
+    @Bindable var state: NestedBandSliderState
+    let onChange: (Double, Bool) -> Void
+    let onDragChanged: (Bool) -> Void
+
+    @State private var isEditing = false
+    @State private var didEmitInCurrentEdit = false
+
+    var body: some View {
+        Slider(
+            value: Binding(
+                get: { state.value },
+                set: { raw in
+                    guard state.isInteractive else { return }
+                    let snapped = min(12.0, max(-12.0, (raw * 2.0).rounded() / 2.0))
+                    // Tahoe fires onEditingChanged(true) before the first value emit on track clicks.
+                    let isTrackClickJump = (!isEditing || !didEmitInCurrentEdit) && abs(snapped - state.value) > 0.8
+                    if isEditing { didEmitInCurrentEdit = true }
+                    state.value = snapped
+                    onChange(snapped, isTrackClickJump)
+                },
+            ),
+            in: -12 ... 12,
+            onEditingChanged: { editing in
+                isEditing = editing
+                didEmitInCurrentEdit = false
+                onDragChanged(editing)
+            },
+        )
+        .tint(state.tintColor)
+        .opacity(state.opacity)
+        .focusable(false)
+        .frame(width: 116, height: 28)
+        .preferredColorScheme(.dark)
+    }
+}
+
+@MainActor
+private final class PassthroughSliderHostingView<Content: View>: NSHostingView<Content> {
+    var allowHitTesting = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard allowHitTesting else { return nil }
+        return super.hitTest(point)
+    }
+}
+
+@MainActor
+private final class VerticalSliderEventRouter {
+    static let shared = VerticalSliderEventRouter()
+
+    private struct WeakHost {
+        weak var value: RotatedSliderHostView?
+    }
+
+    private var hosts: [WeakHost] = []
+    private var monitor: Any?
+    private weak var activeHost: RotatedSliderHostView?
+    private var resignObserver: NSObjectProtocol?
+
+    func register(_ host: RotatedSliderHostView) {
+        hosts.removeAll { $0.value == nil || $0.value === host }
+        hosts.append(WeakHost(value: host))
+        ensureMonitor()
+    }
+
+    func unregister(_ host: RotatedSliderHostView) {
+        if activeHost === host {
+            releaseActiveHost()
+        }
+        hosts.removeAll { $0.value == nil || $0.value === host }
+        if hosts.isEmpty {
+            removeMonitor()
+        }
+    }
+
+    private func ensureMonitor() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp],
+        ) { [weak self] event in
+            self?.route(event) ?? event
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.releaseActiveHost()
+            }
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+    }
+
+    private func releaseActiveHost() {
+        activeHost?.setAllowHitTesting(false)
+        activeHost = nil
+    }
+
+    private func route(_ event: NSEvent) -> NSEvent {
+        hosts.removeAll { $0.value == nil }
+
+        switch event.type {
+        case .leftMouseDown:
+            releaseActiveHost()
+            guard let eventWindow = event.window else { return event }
+            let location = event.locationInWindow
+            for entry in hosts {
+                guard let host = entry.value,
+                      host.window === eventWindow,
+                      host.isInteractionAllowed,
+                      !host.isHiddenOrHasHiddenAncestor,
+                      host.alphaValue > 0.01
+                else { continue }
+                let local = host.convert(location, from: nil)
+                let grabRect = NSRect(
+                    x: host.bounds.midX - 18,
+                    y: host.bounds.minY - 4,
+                    width: 36,
+                    height: host.bounds.height + 8,
+                )
+                guard grabRect.contains(local) else { continue }
+                let clampedX = min(max(local.x, host.bounds.minX), host.bounds.maxX - 0.5)
+                let clampedY = min(max(local.y, host.bounds.minY), host.bounds.maxY - 0.5)
+                guard host.visibleRect.contains(NSPoint(x: clampedX, y: clampedY)) else { continue }
+                activeHost = host
+                host.setAllowHitTesting(true)
+                return host.remapToHorizontal(event, clampX: true)
+            }
+            return event
+
+        case .leftMouseDragged:
+            guard let activeHost, activeHost.window === event.window else { return event }
+            return activeHost.remapToHorizontal(event, clampX: false)
+
+        case .leftMouseUp:
+            guard let activeHost else { return event }
+            let mapped = activeHost.window === event.window ? activeHost.remapToHorizontal(event, clampX: false) : event
+            let hostToRelease = activeHost
+            self.activeHost = nil
+            DispatchQueue.main.async { [weak hostToRelease] in
+                guard self.activeHost !== hostToRelease else { return }
+                hostToRelease?.setAllowHitTesting(false)
+            }
+            return mapped
+
+        default:
+            return event
+        }
+    }
+}
+
+@MainActor
+private final class RotatedSliderHostView: NSView {
+    let hostingView: PassthroughSliderHostingView<AnyView>
+    private let rotationLayerView = NSView()
+    private var lastBoundsSize: CGSize = .zero
+    var isInteractionAllowed = true
+
+    init(hostingView: PassthroughSliderHostingView<AnyView>) {
+        self.hostingView = hostingView
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        // Layer-hosting parent owns sublayerTransform so AppKit never resets it on window resize.
+        let rotationLayer = CALayer()
+        rotationLayer.backgroundColor = NSColor.clear.cgColor
+        rotationLayer.masksToBounds = false
+        rotationLayerView.layer = rotationLayer
+        rotationLayerView.wantsLayer = true
+        rotationLayerView.layerContentsRedrawPolicy = .never
+        addSubview(rotationLayerView)
+        rotationLayerView.addSubview(hostingView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            VerticalSliderEventRouter.shared.register(self)
+        } else {
+            VerticalSliderEventRouter.shared.unregister(self)
+        }
+    }
+
+    func setAllowHitTesting(_ allowed: Bool) {
+        hostingView.allowHitTesting = allowed
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard hostingView.allowHitTesting else { return nil }
+        return hostingView.hitTest(convert(point, from: superview))
+    }
+
+    func remapToHorizontal(_ event: NSEvent, clampX: Bool) -> NSEvent {
+        let mid = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
+        let rawDy = event.locationInWindow.y - mid.y
+        let half = max(0, bounds.height * 0.5 - 1)
+        let dy = clampX ? max(-half, min(half, rawDy)) : rawDy
+        // Inverse of +90 deg rotation snapped to the track centerline (y = mid.y) so clicks
+        // anywhere inside the 36pt column hit SwiftUI Slider's 16pt vertical hitbox cleanly.
+        let mapped = NSPoint(x: mid.x + dy, y: mid.y)
+        return NSEvent.mouseEvent(
+            with: event.type,
+            location: mapped,
+            modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp,
+            windowNumber: event.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: event.clickCount,
+            pressure: event.pressure,
+        ) ?? event
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0, bounds.height > 0, bounds.size != lastBoundsSize else { return }
+        lastBoundsSize = bounds.size
+        let thickness: CGFloat = 28
+        let length = bounds.height
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rotationLayerView.frame = bounds
+        hostingView.frame = NSRect(
+            x: (bounds.width - length) * 0.5,
+            y: (bounds.height - thickness) * 0.5,
+            width: length,
+            height: thickness,
+        )
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx, cy, 0)
+        t = CATransform3DRotate(t, .pi / 2.0, 0, 0, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        rotationLayerView.layer?.sublayerTransform = t
+        CATransaction.commit()
+    }
+}
+
+private struct RotatedPitchSliderHost: NSViewRepresentable {
     let value: Double
     let animateVersion: Int
     let isInteractive: Bool
-    let trackFillRGB: EQSRGB
-    let alphaValue: Double
-    let forceColorSnap: Bool
-    let onChange: (Double) -> Void
-    let onTrackClick: (Double) -> Void
+    let tintColor: Color
+    let opacity: Double
+    let onChange: (Double, Bool) -> Void
     let onDragChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    func makeNSView(context: Context) -> VerticalEQNSSlider {
-        let slider = VerticalEQNSSlider(
-            value: value,
-            minValue: -12,
-            maxValue: 12,
-            target: context.coordinator,
-            action: #selector(Coordinator.valueChanged(_:)),
+        Coordinator(
+            state: NestedBandSliderState(
+                value: value,
+                tintColor: tintColor,
+                opacity: opacity,
+                isInteractive: isInteractive,
+            ),
+            onChange: onChange,
+            onDragChanged: onDragChanged,
+            animateVersion: animateVersion,
         )
-        slider.isVertical = true
-        slider.sliderType = .linear
-        slider.isContinuous = true
-        slider.controlSize = .regular
-        slider.appearance = NSAppearance(named: .darkAqua)
-        slider.isEnabled = true
-        slider.refusesFirstResponder = !isInteractive
-        slider.isInteractionAllowed = isInteractive
-        slider.trackFillColor = trackFillRGB.nsColor
-        slider.alphaValue = alphaValue
-        slider.doubleValue = value
-        slider.onTrackClick = { [weak coordinator = context.coordinator] target in
-            coordinator?.parent.onTrackClick(target)
-        }
-        context.coordinator.lastFillRGB = trackFillRGB
-        context.coordinator.lastAlpha = alphaValue
-        context.coordinator.lastInteractive = isInteractive
-        context.coordinator.lastAnimateVersion = animateVersion
-        return slider
     }
 
-    func updateNSView(_ slider: VerticalEQNSSlider, context: Context) {
-        context.coordinator.parent = self
-        slider.isInteractionAllowed = isInteractive
-        if context.coordinator.lastInteractive != isInteractive {
-            slider.refusesFirstResponder = !isInteractive
-            context.coordinator.lastInteractive = isInteractive
+    func makeNSView(context: Context) -> RotatedSliderHostView {
+        let coordinator = context.coordinator
+        let root = AnyView(
+            NestedPitchStyleBandSlider(
+                state: coordinator.state,
+                onChange: { db, animateCurve in
+                    coordinator.onChange(db, animateCurve)
+                },
+                onDragChanged: { editing in
+                    coordinator.isUserDragging = editing
+                    coordinator.onDragChanged(editing)
+                },
+            ),
+        )
+        let hv = PassthroughSliderHostingView(rootView: root)
+        hv.sizingOptions = []
+        hv.safeAreaRegions = []
+        hv.wantsLayer = true
+        hv.layer?.backgroundColor = NSColor.clear.cgColor
+        hv.layer?.masksToBounds = false
+        hv.appearance = NSAppearance(named: .darkAqua)
+        let host = RotatedSliderHostView(hostingView: hv)
+        host.isInteractionAllowed = isInteractive
+        return host
+    }
+
+    func updateNSView(_ host: RotatedSliderHostView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onChange = onChange
+        coordinator.onDragChanged = onDragChanged
+        host.isInteractionAllowed = isInteractive
+
+        let targetVal = value
+        let targetTint = tintColor
+        let targetOpacity = opacity
+        let targetInteractive = isInteractive
+        let versionChanged = coordinator.lastAnimateVersion != animateVersion
+        if versionChanged {
+            coordinator.lastAnimateVersion = animateVersion
         }
-        if !isInteractive && context.coordinator.isUserDragging {
-            context.coordinator.isUserDragging = false
-            onDragChanged(false)
+        let shouldAnimate = versionChanged || context.transaction.animation != nil
+        if shouldAnimate {
+            coordinator.pendingAnimatedValue = targetVal
         }
-        if abs(context.coordinator.lastAlpha - alphaValue) > 0.004 || forceColorSnap {
-            slider.alphaValue = alphaValue
-            context.coordinator.lastAlpha = alphaValue
-        }
-        let colorNeedsUpdate: Bool
-        if let last = context.coordinator.lastFillRGB {
-            colorNeedsUpdate = !last.isClose(to: trackFillRGB, tolerance: forceColorSnap ? 0.002 : 0.016)
-        } else {
-            colorNeedsUpdate = true
-        }
-        if colorNeedsUpdate {
-            slider.trackFillColor = trackFillRGB.nsColor
-            context.coordinator.lastFillRGB = trackFillRGB
-        }
-        if context.coordinator.lastAnimateVersion != animateVersion {
-            context.coordinator.lastAnimateVersion = animateVersion
-            if !context.coordinator.isUserDragging && abs(slider.doubleValue - value) > 0.005 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.34
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                    ctx.allowsImplicitAnimation = true
-                    slider.animator().doubleValue = value
+
+        DispatchQueue.main.async { [weak coordinator] in
+            guard let coordinator else { return }
+            let st = coordinator.state
+            if st.isInteractive != targetInteractive { st.isInteractive = targetInteractive }
+            st.tintColor = targetTint
+            if abs(st.opacity - targetOpacity) > 0.004 { st.opacity = targetOpacity }
+
+            if !coordinator.isUserDragging {
+                if let pending = coordinator.pendingAnimatedValue, abs(pending - targetVal) < 0.005 {
+                    coordinator.pendingAnimatedValue = nil
+                    if abs(st.value - targetVal) > 0.005 {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            st.value = targetVal
+                        }
+                    }
+                } else if coordinator.pendingAnimatedValue == nil && abs(st.value - targetVal) > 0.01 {
+                    st.value = targetVal
                 }
             }
         }
     }
 
-    final class Coordinator: NSObject {
-        var parent: NativeVerticalEQSlider
+    @MainActor
+    final class Coordinator {
+        let state: NestedBandSliderState
+        var onChange: (Double, Bool) -> Void
+        var onDragChanged: (Bool) -> Void
         var isUserDragging = false
-        var lastFillRGB: EQSRGB?
-        var lastAlpha: Double = -1
-        var lastInteractive = true
-        var lastAnimateVersion = 0
+        var lastAnimateVersion: Int
+        var pendingAnimatedValue: Double?
 
-        init(parent: NativeVerticalEQSlider) {
-            self.parent = parent
-        }
-
-        @objc func valueChanged(_ sender: NSSlider) {
-            guard parent.isInteractive else {
-                sender.doubleValue = parent.value
-                return
-            }
-            let snapped = min(12.0, max(-12.0, (sender.doubleValue * 2.0).rounded() / 2.0))
-            guard let event = NSApp.currentEvent else {
-                sender.doubleValue = snapped
-                parent.onChange(snapped)
-                return
-            }
-            switch event.type {
-            case .leftMouseDown, .leftMouseDragged:
-                if !isUserDragging {
-                    isUserDragging = true
-                    parent.onDragChanged(true)
-                }
-                sender.doubleValue = snapped
-                parent.onChange(snapped)
-            case .leftMouseUp:
-                sender.doubleValue = snapped
-                parent.onChange(snapped)
-                isUserDragging = false
-                parent.onDragChanged(false)
-            default:
-                sender.doubleValue = snapped
-                parent.onChange(snapped)
-            }
+        init(
+            state: NestedBandSliderState,
+            onChange: @escaping (Double, Bool) -> Void,
+            onDragChanged: @escaping (Bool) -> Void,
+            animateVersion: Int,
+        ) {
+            self.state = state
+            self.onChange = onChange
+            self.onDragChanged = onDragChanged
+            self.lastAnimateVersion = animateVersion
         }
     }
 }
