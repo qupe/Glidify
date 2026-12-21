@@ -509,15 +509,29 @@ private struct NavigationHistoryMenuItems: View {
 
 /// Borderless AppKit text field subclass used inside `TopBarSearchPill` so ⌘F and click-outside
 /// resignation locate it cleanly without AppKit `NSSearchFieldCell` icon/text overlap bugs.
-final class GlidifyToolbarSearchTextField: NSTextField {
+class GlidifyBaseSearchTextField: NSTextField {
+    var onFocusChange: ((Bool) -> Void)?
+
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted, let editor = currentEditor() as? NSTextView {
-            editor.insertionPointColor = .white
+        if accepted {
+            if let editor = currentEditor() as? NSTextView {
+                editor.insertionPointColor = .labelColor
+            }
+            onFocusChange?(true)
         }
         return accepted
     }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        onFocusChange?(false)
+    }
 }
+
+final class GlidifyToolbarSearchTextField: GlidifyBaseSearchTextField {}
+
+final class GlidifyLocalSearchTextField: GlidifyBaseSearchTextField {}
 
 /// Focuses the toolbar's always-visible `.searchable` field. SwiftUI offers no API
 /// to focus an always-visible search field, so we make the underlying text field
@@ -541,7 +555,7 @@ func focusToolbarSearchField() {
 /// Play/Pause. In an AppKit window, the list clicked on would have taken the focus.
 func endSearchEditing(onClickOf event: NSEvent) {
     guard let window = event.window else { return }
-    let activeField: NSTextField? = if let f = (window.firstResponder as? NSText)?.delegate as? GlidifyToolbarSearchTextField {
+    let activeField: NSTextField? = if let f = (window.firstResponder as? NSText)?.delegate as? GlidifyBaseSearchTextField {
         f
     } else if let f = (window.firstResponder as? NSText)?.delegate as? NSSearchField {
         f
@@ -553,6 +567,7 @@ func endSearchEditing(onClickOf event: NSEvent) {
     let hitTarget = field.superview?.superview ?? field
     guard !hitTarget.bounds.contains(hitTarget.convert(event.locationInWindow, from: nil)) else { return }
     window.makeFirstResponder(nil)
+    (field as? GlidifyBaseSearchTextField)?.onFocusChange?(false)
 }
 
 private func firstSearchField(in view: NSView?) -> NSTextField? {

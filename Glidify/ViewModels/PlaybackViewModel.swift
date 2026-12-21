@@ -72,12 +72,32 @@ final class PlaybackViewModel {
         var canRepeat: Bool
     }
 
+    /// Active playback source: remote/Soloist Spotify stream or offline local audio file.
+    enum ActivePlaybackSource: Equatable {
+        case spotify
+        case local
+    }
+
+    private(set) var activeSource: ActivePlaybackSource = .spotify
+    private(set) var localQueue: [LocalTrack] = []
+    private(set) var localQueueIndex: Int = 0
+    private(set) var localShuffle = false
+    private(set) var localRepeatMode: RepeatMode = .off
+
+    var isPlayingLocal: Bool {
+        activeSource == .local
+    }
+
+    var currentLocalTrack: LocalTrack? {
+        activeSource == .local ? LocalAudioEngine.shared.currentTrack : nil
+    }
+
     var isPlaying: Bool {
-        shown?.isPlaying ?? false
+        activeSource == .local ? LocalAudioEngine.shared.isPlaying : (shown?.isPlaying ?? false)
     }
 
     var currentTrackUri: String? {
-        shown?.trackUri
+        activeSource == .local ? LocalAudioEngine.shared.currentTrack?.uri : shown?.trackUri
     }
 
     /// The error the now-playing bar shows in place of the track's title. Views set it too,
@@ -127,6 +147,9 @@ final class PlaybackViewModel {
     /// ready for this Mac (even before playback starts). A user drag stays locked smoothly until
     /// released plus a brief settle window so stale cluster echoes never snap the thumb back.
     var sliderVolume: Double {
+        if activeSource == .local {
+            return LocalAudioEngine.shared.volume
+        }
         let targetId = effectiveVolumeDeviceId
         if let dragged = draggedVolume,
            dragged.deviceId == targetId,
@@ -151,6 +174,9 @@ final class PlaybackViewModel {
 
     /// Whether the slider moves nothing: no device is active and Soloist is unavailable/disabled.
     var sliderRefused: Bool {
+        if activeSource == .local {
+            return false
+        }
         if let device = effectiveVolumeDevice {
             return device.disableVolume
         }
@@ -191,6 +217,10 @@ final class PlaybackViewModel {
             SleepTimerController.shared.clearPendingVolumeRestore()
         }
         let clamped = min(1, max(0, newVolume))
+        if activeSource == .local {
+            LocalAudioEngine.shared.setVolume(clamped)
+            return
+        }
         guard !sliderRefused else { return }
         let targetId = effectiveVolumeDeviceId
         guard !targetId.isEmpty else { return }
@@ -243,11 +273,11 @@ final class PlaybackViewModel {
     private var draggedVolumeLockUntil: Date = .distantPast
 
     var isShuffleEnabled: Bool {
-        shown?.shuffle ?? false
+        activeSource == .local ? localShuffle : (shown?.shuffle ?? false)
     }
 
     var repeatMode: RepeatMode {
-        shown?.repeatMode ?? .off
+        activeSource == .local ? localRepeatMode : (shown?.repeatMode ?? .off)
     }
 
     /// Whether the client has completed at least one usable initialization: the session that
@@ -574,6 +604,10 @@ final class PlaybackViewModel {
     /// cluster reports what it plays, and the bar and the queue follow it through the player
     /// model.
     private func start(_ command: ConnectCommand, directFallbackUri: String? = nil) async {
+        if activeSource == .local {
+            LocalAudioEngine.shared.stop()
+            activeSource = .spotify
+        }
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
         playRequestGeneration &+= 1
@@ -815,9 +849,150 @@ final class PlaybackViewModel {
         handlePlaybackStateUpdate(player.playback)
     }
 
+    // MARK: - Local Offline Playback
+
+    func playLocal(track: LocalTrack, in list: [LocalTrack]? = nil, shuffled: Bool = false) {
+        SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        pendingStartupPlaybackTask?.cancel()
+        pendingStartupPlaybackTask = nil
+        playRequestGeneration &+= 1
+        isLoading = false
+        errorMessage = nil
+
+        if activeSource == .spotify, (shown?.isPlaying ?? false) {
+            sendTransportCommand(.pause)
+        }
+
+        let baseList = (list?.isEmpty == false) ? list! : (localQueue.contains(track) ? localQueue : [track])
+        localShuffle = shuffled
+        if shuffled {
+            var remaining = baseList.filter { $0.id != track.id }
+            remaining.shuffle()
+            localQueue = [track] + remaining
+            localQueueIndex = 0
+        } else {
+            localQueue = baseList
+            localQueueIndex = baseList.firstIndex(where: { $0.id == track.id }) ?? 0
+        }
+
+        let engine = LocalAudioEngine.shared
+        engine.onTrackEnded = { [weak self] in
+            self?.handleLocalTrackEnded()
+        }
+
+        do {
+            let prevDur = Double(displayedDurationMs ?? trackDurationMs)
+            let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+            activeSource = .local
+            _ = try engine.play(track: track)
+            emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
+            updateNowPlayingInfo()
+            updateNowPlayingPosition()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func playLocalShuffled(in list: [LocalTrack]) {
+        guard let picked = list.randomElement() else { return }
+        playLocal(track: picked, in: list, shuffled: true)
+    }
+
+    func playLocalNext(_ track: LocalTrack) {
+        guard activeSource == .local, !localQueue.isEmpty else {
+            playLocal(track: track)
+            return
+        }
+        let insertIndex = min(localQueueIndex + 1, localQueue.count)
+        localQueue.insert(track, at: insertIndex)
+    }
+
+    func enqueueLocal(_ track: LocalTrack) {
+        guard activeSource == .local, !localQueue.isEmpty else {
+            playLocal(track: track)
+            return
+        }
+        localQueue.append(track)
+    }
+
+    func stopLocalAndSwitchToSpotify() {
+        guard activeSource == .local else { return }
+        LocalAudioEngine.shared.stop()
+        activeSource = .spotify
+        updateNowPlayingInfo()
+        updateNowPlayingPosition()
+    }
+
+    private func handleLocalTrackEnded() {
+        guard activeSource == .local else { return }
+        if localRepeatMode == .track, let current = LocalAudioEngine.shared.currentTrack {
+            playLocal(track: current, in: localQueue, shuffled: localShuffle)
+            return
+        }
+        if localQueueIndex + 1 < localQueue.count {
+            advanceLocal(by: 1)
+        } else if localRepeatMode == .context, !localQueue.isEmpty {
+            localQueueIndex = 0
+            playCurrentLocalQueueIndex()
+        } else {
+            updateNowPlayingPosition()
+        }
+    }
+
+    private func advanceLocal(by delta: Int) {
+        guard !localQueue.isEmpty else { return }
+        let nextIndex: Int
+        if delta > 0 {
+            if localQueueIndex + 1 < localQueue.count {
+                nextIndex = localQueueIndex + 1
+            } else if localRepeatMode == .context {
+                nextIndex = 0
+            } else {
+                return
+            }
+        } else {
+            if LocalAudioEngine.shared.currentPositionMs > 3000 {
+                LocalAudioEngine.shared.seek(toMs: 0)
+                updateNowPlayingPosition()
+                return
+            }
+            if localQueueIndex > 0 {
+                nextIndex = localQueueIndex - 1
+            } else if localRepeatMode == .context {
+                nextIndex = localQueue.count - 1
+            } else {
+                LocalAudioEngine.shared.seek(toMs: 0)
+                updateNowPlayingPosition()
+                return
+            }
+        }
+        localQueueIndex = nextIndex
+        playCurrentLocalQueueIndex()
+    }
+
+    private func playCurrentLocalQueueIndex() {
+        guard localQueue.indices.contains(localQueueIndex) else { return }
+        let track = localQueue[localQueueIndex]
+        let prevDur = Double(LocalAudioEngine.shared.durationMs)
+        let prevFrac = prevDur > 0 ? Double(LocalAudioEngine.shared.currentPositionMs) / prevDur : 0
+        do {
+            _ = try LocalAudioEngine.shared.play(track: track)
+            emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
+            updateNowPlayingInfo()
+            updateNowPlayingPosition()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func next() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        if activeSource == .local {
+            advanceLocal(by: 1)
+            return
+        }
         skip(.next)
     }
 
@@ -830,6 +1005,10 @@ final class PlaybackViewModel {
     func previous() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        if activeSource == .local {
+            advanceLocal(by: -1)
+            return
+        }
         skip(.previous) { [weak self] error in
             guard error.isNoPreviousTrack else { return }
             self?.seek(to: 0)
@@ -898,6 +1077,11 @@ final class PlaybackViewModel {
     }
 
     func seek(to positionMs: UInt32) {
+        if activeSource == .local {
+            LocalAudioEngine.shared.seek(toMs: positionMs)
+            updateNowPlayingPosition()
+            return
+        }
         // Update anchor immediately for smooth UI feedback during scrubbing
         anchorPosition(positionMs, optimistic: true)
         updateNowPlayingPosition()
@@ -919,6 +1103,11 @@ final class PlaybackViewModel {
     func pause() {
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
+        if activeSource == .local {
+            LocalAudioEngine.shared.pause()
+            updateNowPlayingPosition()
+            return
+        }
         // The cluster reports the paused state; nothing is asserted here.
         sendTransportCommand(.pause)
     }
@@ -929,6 +1118,11 @@ final class PlaybackViewModel {
     func resume() {
         SleepTimerController.shared.restoreVolumeBeforePlaybackIfNeeded()
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
+        if activeSource == .local {
+            LocalAudioEngine.shared.resume()
+            updateNowPlayingPosition()
+            return
+        }
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
 
@@ -1031,27 +1225,44 @@ final class PlaybackViewModel {
     }
 
     func setShuffle(_ enabled: Bool) {
+        if activeSource == .local {
+            localShuffle = enabled
+            if enabled, let current = LocalAudioEngine.shared.currentTrack {
+                var rest = localQueue.filter { $0.id != current.id }
+                rest.shuffle()
+                localQueue = [current] + rest
+                localQueueIndex = 0
+            }
+            return
+        }
         sendTransportCommand(.shuffle(enabled))
     }
 
     /// Steps repeat on to its next mode; see `RepeatMode.next`.
     func cycleRepeat() {
+        if activeSource == .local {
+            localRepeatMode = localRepeatMode.next
+            return
+        }
         sendTransportCommand(.repeatMode(repeatMode.next))
     }
 
     /// Whether Next goes anywhere; see `PlaybackState.canSkipNext`.
     var hasNext: Bool {
-        shown?.canSkipNext ?? false
+        if activeSource == .local {
+            return !localQueue.isEmpty && (localQueueIndex + 1 < localQueue.count || localRepeatMode != .off)
+        }
+        return shown?.canSkipNext ?? false
     }
 
     /// Whether shuffle may be switched on; see `PlaybackState.canShuffle`.
     var canShuffle: Bool {
-        shown?.canShuffle ?? true
+        activeSource == .local ? localQueue.count > 1 : (shown?.canShuffle ?? true)
     }
 
     /// Whether repeat may be switched on; see `PlaybackState.canRepeat`.
     var canRepeat: Bool {
-        shown?.canRepeat ?? true
+        activeSource == .local ? true : (shown?.canRepeat ?? true)
     }
 
     // MARK: - Media Keys & Now Playing
@@ -1221,19 +1432,26 @@ final class PlaybackViewModel {
     /// The id of the track the bar shows, as the cluster names it, whose store entry holds the
     /// displayed metadata.
     var currentTrackId: String? {
-        shown?.trackId
+        activeSource == .local ? LocalAudioEngine.shared.currentTrack?.id : shown?.trackId
     }
 
     /// The store's entry for the track the bar shows, for the bar and Control Center alike; nil
     /// until its metadata has loaded.
     var currentTrack: Track? {
-        currentTrackId.flatMap { store?.tracks[$0] }
+        if activeSource == .local {
+            return LocalAudioEngine.shared.currentTrack?.asTrack
+        }
+        return currentTrackId.flatMap { store?.tracks[$0] }
     }
 
     /// The current track's length as the bar's scrubber and Control Center show it, or nil
     /// while none is known; see `displayedDuration(reportedMs:storedMs:)`.
     var displayedDurationMs: UInt32? {
-        Self.displayedDuration(reportedMs: trackDurationMs, storedMs: currentTrack?.durationMs)
+        if activeSource == .local {
+            let dur = LocalAudioEngine.shared.durationMs
+            return dur > 0 ? dur : nil
+        }
+        return Self.displayedDuration(reportedMs: trackDurationMs, storedMs: currentTrack?.durationMs)
     }
 
     /// The length the cluster reports, which is authoritative, or the store's until it reports
@@ -1365,7 +1583,13 @@ final class PlaybackViewModel {
     private func downloadAlbumArt(from url: URL) {
         Task {
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let data: Data
+                if url.isFileURL {
+                    data = try Data(contentsOf: url)
+                } else {
+                    let (downloaded, _) = try await URLSession.shared.data(from: url)
+                    data = downloaded
+                }
                 guard let image = NSImage(data: data) else { return }
 
                 // Update Now Playing on main actor
@@ -1475,6 +1699,7 @@ final class PlaybackViewModel {
 
     /// Perform the actual seek operation (called after debouncing)
     private func performSeek(to positionMs: UInt32) {
+        guard activeSource != .local else { return }
         let issued = sendTransportCommand(.seek(toMs: Int(positionMs)), promisesPosition: true)
 
         // seek(to:) already moved the anchor so scrubbing feels immediate. If the command
@@ -1488,6 +1713,7 @@ final class PlaybackViewModel {
 
     /// Handle a playback state published by the client.
     private func handlePlaybackStateUpdate(_ state: PlaybackState?) {
+        guard activeSource != .local else { return }
         guard let state else {
             // Nothing is reported any more: the session went. The bar keeps the track, and the
             // clock stops where it had got to.
@@ -1627,6 +1853,9 @@ final class PlaybackViewModel {
     /// Computed position using anchor interpolation - UI should bind to this
     /// Read by the bar's TimelineView on each tick
     var interpolatedPositionMs: UInt32 {
+        if activeSource == .local {
+            return LocalAudioEngine.shared.currentPositionMs
+        }
         guard positionRuns else { return clampedToTrack(positionAnchorMs) }
         let elapsed = Self.positionClockNow() - positionAnchorTime
         let elapsedMs = UInt32(max(0, min(elapsed * 1000, Double(UInt32.max - 1))))
@@ -1695,6 +1924,7 @@ final class PlaybackViewModel {
     /// Toggles the current track's favorite status, for the now-playing bar's heart and the Like
     /// menu item (⌘L), which works without the bar.
     func toggleCurrentTrackFavorite() async {
+        guard !isPlayingLocal else { return }
         guard let trackId = currentTrackId, let trackService else { return }
 
         do {

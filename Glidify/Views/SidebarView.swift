@@ -14,6 +14,7 @@ enum NavigationItem: Hashable, Identifiable {
     case playlists
     case albums
     case artists
+    case localFiles
     case queue
     case speakers
     case profile
@@ -26,6 +27,7 @@ enum NavigationItem: Hashable, Identifiable {
         case .playlists: "playlists"
         case .albums: "albums"
         case .artists: "artists"
+        case .localFiles: "localFiles"
         case .queue: "queue"
         case .speakers: "speakers"
         case .profile: "profile"
@@ -46,6 +48,8 @@ enum NavigationItem: Hashable, Identifiable {
             String(localized: "nav.albums")
         case .artists:
             String(localized: "nav.artists")
+        case .localFiles:
+            String(localized: "nav.local_files")
         case .queue:
             String(localized: "nav.queue")
         case .speakers:
@@ -69,6 +73,8 @@ enum NavigationItem: Hashable, Identifiable {
             "square.stack.fill"
         case .artists:
             "mic.fill"
+        case .localFiles:
+            "folder.fill"
         case .queue:
             "text.line.first.and.arrowtriangle.forward"
         case .speakers:
@@ -87,7 +93,11 @@ struct SidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private static let mainNavItems: [NavigationItem] = [.startpage, .searchResults, .queue, .speakers]
-    private static let libraryNavItems: [NavigationItem] = [.favorites, .playlists, .albums, .artists]
+    private var libraryNavItems: [NavigationItem] {
+        LocalLibraryStore.shared.showInSidebar
+            ? [.favorites, .playlists, .albums, .artists, .localFiles]
+            : [.favorites, .playlists, .albums, .artists]
+    }
 
     @State private var hoveredItem: NavigationItem?
     @State private var isProfileHovered = false
@@ -114,7 +124,7 @@ struct SidebarView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 4)
 
-                ForEach(Self.libraryNavItems) { item in
+                ForEach(libraryNavItems) { item in
                     navigationRow(for: item)
                 }
             }
@@ -125,6 +135,11 @@ struct SidebarView: View {
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: hoveredItem)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: selection)
+        .onChange(of: LocalLibraryStore.shared.showInSidebar) { _, visible in
+            if !visible && selection == .localFiles {
+                selection = .startpage
+            }
+        }
         .tint(accentColor)
         .safeAreaInset(edge: .bottom) {
             footer

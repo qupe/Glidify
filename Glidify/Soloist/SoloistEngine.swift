@@ -160,6 +160,64 @@ final class SoloistEngine {
         root.appending(path: "data")
     }
 
+    /// Max Soloist audio cache size in MB (0 = unlimited, >= 100 otherwise).
+    nonisolated static let cacheSizeMBKey = "soloistCacheSizeMB"
+    nonisolated static let cacheSizePresetsMB: [Int] = [256, 512, 1024, 2048, 0]
+
+    nonisolated static var cacheSizeMB: Int {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: cacheSizeMBKey) != nil else { return 512 }
+        let raw = defaults.integer(forKey: cacheSizeMBKey)
+        if raw == 0 { return 0 }
+        return max(100, min(16_384, raw))
+    }
+
+    static var cacheDirectoryURL: URL {
+        root.appending(path: "cache")
+    }
+
+    nonisolated static func currentCacheUsageBytes() -> Int64 {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "Glidify/Soloist/cache")
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey],
+            options: [.skipsHiddenFiles],
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]),
+                  vals.isRegularFile == true
+            else { continue }
+            total += Int64(vals.totalFileAllocatedSize ?? vals.fileSize ?? 0)
+        }
+        return total
+    }
+
+    func updateCacheLimitMB(_ mb: Int) async {
+        let normalized = mb == 0 ? 0 : max(100, min(16_384, mb))
+        UserDefaults.standard.set(normalized, forKey: Self.cacheSizeMBKey)
+        if process != nil {
+            await stop()
+            await start()
+        }
+    }
+
+    func clearAudioCache() async {
+        let wasRunning = process != nil
+        if wasRunning {
+            await stop()
+        }
+        let cacheURL = Self.cacheDirectoryURL
+        try? FileManager.default.removeItem(at: cacheURL)
+        try? FileManager.default.createDirectory(at: cacheURL, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cacheURL.path)
+        if wasRunning && Self.isSetUp {
+            await start()
+        }
+    }
+
     private static func makePrivateDirectories() throws {
         for directory in [root, data, root.appending(path: "cache")] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -251,7 +309,7 @@ final class SoloistEngine {
             "-k", key,
             "-D", Self.data.path,
             "-C", Self.root.appending(path: "cache").path,
-            "-z", "512",
+            "-z", String(Self.cacheSizeMB),
             "-i", String(initialVolume),
             "-w", "127.0.0.1:0",
         ] + Self.outputArguments(outputDevice)

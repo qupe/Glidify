@@ -95,7 +95,7 @@ struct DetailTopBar: View {
                 return ("artist:\(artistId):\(artist.name)", Text(artist.name))
             }
             return nil
-        case .startpage, .favorites, .queue, .speakers, .profile, .searchResults, nil:
+        case .startpage, .favorites, .queue, .speakers, .profile, .searchResults, .localFiles, nil:
             return nil
         }
     }
@@ -791,17 +791,19 @@ struct TopBarSearchPill: View {
     @Binding var text: String
     let prompt: String
     let scale: CGFloat
+    var isGlobalToolbar = true
     let onSubmit: () -> Void
 
     @State private var isHovered = false
     @State private var isFocused = false
+    @State private var localFocusToken = 0
 
     var body: some View {
         HStack(spacing: 7 * scale) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13 * scale, weight: isFocused ? .semibold : .medium))
-                .foregroundStyle(isFocused ? Color.primary.opacity(0.92) : Color.secondary)
-                .scaleEffect(isFocused ? 1.06 : 1.0)
+                .font(.system(size: 13 * scale, weight: .medium))
+                .foregroundStyle(isFocused ? Color.primary.opacity(0.68) : Color.secondary)
+                .scaleEffect(isFocused ? 1.04 : 1.0)
 
             ZStack(alignment: .leading) {
                 if text.isEmpty {
@@ -819,6 +821,8 @@ struct TopBarSearchPill: View {
                     text: $text,
                     isFocused: $isFocused,
                     fontSize: 13 * scale,
+                    isGlobalToolbar: isGlobalToolbar,
+                    focusToken: localFocusToken,
                     onSubmit: onSubmit,
                 )
                 .frame(height: 20 * scale)
@@ -856,7 +860,11 @@ struct TopBarSearchPill: View {
         .animation(.easeOut(duration: 0.16), value: text.isEmpty)
         .onHover { isHovered = $0 }
         .onTapGesture {
-            focusToolbarSearchField()
+            if isGlobalToolbar {
+                focusToolbarSearchField()
+            } else {
+                localFocusToken &+= 1
+            }
         }
     }
 }
@@ -865,10 +873,13 @@ private struct SearchTextFieldRepresentable: NSViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     let fontSize: CGFloat
+    let isGlobalToolbar: Bool
+    let focusToken: Int
     let onSubmit: () -> Void
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SearchTextFieldRepresentable
+        var lastFocusToken = 0
 
         init(_ parent: SearchTextFieldRepresentable) {
             self.parent = parent
@@ -906,16 +917,17 @@ private struct SearchTextFieldRepresentable: NSViewRepresentable {
                 }
                 return true
             }
-            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                if !parent.text.isEmpty {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        parent.text = ""
+                if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                    if !parent.text.isEmpty {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            parent.text = ""
+                        }
+                    } else {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        parent.isFocused = false
                     }
-                } else {
-                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    return true
                 }
-                return true
-            }
             return false
         }
     }
@@ -924,8 +936,8 @@ private struct SearchTextFieldRepresentable: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> GlidifyToolbarSearchTextField {
-        let field = GlidifyToolbarSearchTextField()
+    func makeNSView(context: Context) -> GlidifyBaseSearchTextField {
+        let field: GlidifyBaseSearchTextField = isGlobalToolbar ? GlidifyToolbarSearchTextField() : GlidifyLocalSearchTextField()
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -935,18 +947,43 @@ private struct SearchTextFieldRepresentable: NSViewRepresentable {
         field.font = .systemFont(ofSize: fontSize)
         field.textColor = .labelColor
         field.delegate = context.coordinator
+        field.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            DispatchQueue.main.async {
+                guard let coordinator else { return }
+                if coordinator.parent.isFocused != focused {
+                    coordinator.parent.isFocused = focused
+                }
+            }
+        }
         return field
     }
 
-    func updateNSView(_ field: GlidifyToolbarSearchTextField, context: Context) {
+    func updateNSView(_ field: GlidifyBaseSearchTextField, context: Context) {
         context.coordinator.parent = self
+        field.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            DispatchQueue.main.async {
+                guard let coordinator else { return }
+                if coordinator.parent.isFocused != focused {
+                    coordinator.parent.isFocused = focused
+                }
+            }
+        }
         if abs((field.font?.pointSize ?? 13) - fontSize) > 0.25 {
             field.font = .systemFont(ofSize: fontSize)
         }
         if field.stringValue != text {
             field.stringValue = text
         }
+        if !isGlobalToolbar, focusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = focusToken
+            DispatchQueue.main.async {
+                field.window?.makeFirstResponder(field)
+            }
+        }
         let currentlyFocused = (field.window?.firstResponder as? NSText)?.delegate === field
+        if currentlyFocused, let editor = field.currentEditor() as? NSTextView {
+            editor.insertionPointColor = .labelColor
+        }
         if isFocused != currentlyFocused {
             DispatchQueue.main.async {
                 self.isFocused = currentlyFocused

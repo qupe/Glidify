@@ -39,6 +39,9 @@ struct FullScreenPlayerView: View {
 
     private var hasLyricsForTrack: Bool {
         guard let track else { return false }
+        if LocalTrackURI.isLocal(track.uri) {
+            return false
+        }
         if case .unavailable = lyricsStore.state(for: track.id) {
             return false
         }
@@ -195,7 +198,7 @@ struct FullScreenPlayerView: View {
             await loadArtworkIfNeeded()
         }
         .task(id: track?.id) {
-            guard let track else { return }
+            guard let track, !LocalTrackURI.isLocal(track.uri) else { return }
             await lyricsStore.loadIfNeeded(
                 trackId: track.id,
                 imageURL: track.images.variants.first?.url,

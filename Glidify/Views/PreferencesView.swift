@@ -24,12 +24,12 @@ struct PreferencesView: View {
 
             Tab("preferences.lyrics", systemImage: "quote.bubble") {
                 LyricsSettingsView()
-                    .settingsPage(height: 580)
+                    .settingsPage(height: 700)
             }
 
             Tab("preferences.storage", systemImage: "internaldrive") {
                 StorageSettingsView()
-                    .settingsPage(height: 460)
+                    .settingsPage(height: 660)
             }
 
             Tab("preferences.shortcuts", systemImage: "command") {
@@ -479,12 +479,22 @@ private struct LyricsSettingsView: View {
     @State private var tokenInput = ""
     @State private var isEditingToken = false
     @State private var saveError: String?
+    @State private var selectedDictPairId = ""
 
     var body: some View {
         Form {
             Section {
+                Picker("lyrics.settings.target_language", selection: Bindable(prefs).targetLanguageCode) {
+                    Text(verbatim: LyricsLanguageCatalog.displayName(for: LyricsLanguageCatalog.autoCode))
+                        .tag(LyricsLanguageCatalog.autoCode)
+                    Divider()
+                    ForEach(LyricsLanguageCatalog.supportedTargetCodes, id: \.self) { code in
+                        Text(verbatim: LyricsLanguageCatalog.displayName(for: code))
+                            .tag(code)
+                    }
+                }
                 Toggle("lyrics.settings.dual_subtitles", isOn: Bindable(prefs).dualSubtitlesEnabled)
-                Toggle("lyrics.settings.translate_genius", isOn: Bindable(prefs).geniusTranslateToRussian)
+                Toggle("lyrics.settings.translate_genius", isOn: Bindable(prefs).translateGeniusAnnotations)
             } header: {
                 Text("lyrics.settings.translation_section")
             }
@@ -492,7 +502,7 @@ private struct LyricsSettingsView: View {
             LyricsTimingSection(prefs: prefs)
 
             Section {
-                offlineDictionaryRow
+                offlineDictionarySection
             } header: {
                 Text("lyrics.settings.dictionary_section")
             } footer: {
@@ -557,60 +567,202 @@ private struct LyricsSettingsView: View {
         .formStyle(.grouped)
         .onAppear {
             dictionary.refreshState()
+            syncSelectedDictPairIfNeeded(forceTargetMatch: true)
+        }
+        .onChange(of: prefs.targetLanguageCode) { _, _ in
+            syncSelectedDictPairIfNeeded(forceTargetMatch: true)
+        }
+        .onChange(of: dictionary.catalogPairs.count) { _, _ in
+            syncSelectedDictPairIfNeeded(forceTargetMatch: false)
+        }
+    }
+
+    private func syncSelectedDictPairIfNeeded(forceTargetMatch: Bool) {
+        let targetPairs = dictionary.pairs(forTarget: prefs.effectiveTargetLanguage)
+        if !forceTargetMatch,
+           !selectedDictPairId.isEmpty,
+           dictionary.catalogPairs.contains(where: { $0.id == selectedDictPairId })
+        {
+            return
+        }
+        if forceTargetMatch, targetPairs.contains(where: { $0.id == selectedDictPairId }) {
+            return
+        }
+        if let installedForTarget = targetPairs.first(where: { dictionary.isInstalled(pairId: $0.id) }) {
+            selectedDictPairId = installedForTarget.id
+        } else if let first = targetPairs.first ?? dictionary.catalogPairs.first {
+            selectedDictPairId = first.id
+        }
+    }
+
+    private func isDictionaryPairActive(_ pairId: String) -> Bool {
+        guard let pairTarget = dictionary.targetLanguageCode(forPairId: pairId) else { return false }
+        let activeTarget = prefs.effectiveTargetLanguage
+        if pairTarget == activeTarget { return true }
+        guard let pairIso = FreeDictLanguageMap.bcpToIso3[pairTarget],
+              let activeIso = FreeDictLanguageMap.bcpToIso3[activeTarget]
+        else { return false }
+        return pairIso == activeIso
+    }
+
+    private func activateDictionaryLanguage(pairId: String) {
+        guard let target = dictionary.targetLanguageCode(forPairId: pairId) else { return }
+        selectedDictPairId = pairId
+        if !isDictionaryPairActive(pairId) {
+            prefs.targetLanguageCode = target
         }
     }
 
     @ViewBuilder
-    private var offlineDictionaryRow: some View {
-        switch dictionary.state {
+    private var offlineDictionarySection: some View {
+        let installed = dictionary.installedList()
+        let activeDownloadIds = dictionary.pairStates.compactMap { id, st -> String? in
+            if case .downloading = st { return id }
+            if case .failed = st { return id }
+            return nil
+        }.sorted()
+        let target3 = FreeDictLanguageMap.bcpToIso3[prefs.effectiveTargetLanguage]
+        let targetPairs = dictionary.pairs(forTarget: prefs.effectiveTargetLanguage)
+        let otherPairs = dictionary.catalogPairs.filter { $0.target3 != target3 }
+
+        if !dictionary.catalogPairs.isEmpty {
+            HStack(spacing: 8) {
+                Picker("lyrics.settings.dictionary_pair", selection: $selectedDictPairId) {
+                    if !targetPairs.isEmpty {
+                        Section(LyricsLanguageCatalog.localizedName(for: prefs.effectiveTargetLanguage)) {
+                            ForEach(targetPairs) { pair in
+                                Text(verbatim: pairLabel(pair)).tag(pair.id)
+                            }
+                        }
+                    }
+                    if !otherPairs.isEmpty {
+                        Section(String(localized: "lyrics.settings.dictionary_all_pairs")) {
+                            ForEach(otherPairs) { pair in
+                                Text(verbatim: pairLabel(pair)).tag(pair.id)
+                            }
+                        }
+                    }
+                }
+                .labelsHidden()
+
+                dictionaryActionControl(for: selectedDictPairId, includeUseToggle: true)
+                    .layoutPriority(1)
+            }
+        }
+
+        ForEach(activeDownloadIds.filter { id in !installed.contains(where: { $0.pairId == id }) && id != selectedDictPairId }, id: \.self) { pairId in
+            offlinePairRow(pairId: pairId)
+        }
+
+        if !installed.isEmpty {
+            ForEach(installed, id: \.pairId) { meta in
+                offlinePairRow(pairId: meta.pairId)
+            }
+        } else {
+            Text("lyrics.settings.dictionary_not_installed")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func pairLabel(_ pair: FreeDictPairInfo) -> String {
+        let sizeStr = pair.sizeBytes > 0
+            ? " · " + ByteCountFormatter.string(fromByteCount: pair.sizeBytes, countStyle: .file)
+            : ""
+        let installedMark = dictionary.isInstalled(pairId: pair.id) ? " ✓" : ""
+        return "\(pair.displayName)\(sizeStr)\(installedMark)"
+    }
+
+    @ViewBuilder
+    private func dictionaryActionControl(for pairId: String, includeUseToggle: Bool = false) -> some View {
+        switch dictionary.state(for: pairId) {
+        case .notInstalled:
+            Button("lyrics.settings.dictionary_download") {
+                dictionary.downloadDictionary(pairId: pairId)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+        case let .downloading(progress, _):
+            HStack(spacing: 8) {
+                ProgressView(value: progress, total: 1.0)
+                    .frame(width: 72)
+                Button("action.cancel", role: .cancel) {
+                    dictionary.cancelDownload(pairId: pairId)
+                }
+                .controlSize(.small)
+            }
+
+        case .installed:
+            HStack(spacing: 6) {
+                if includeUseToggle {
+                    if isDictionaryPairActive(pairId) {
+                        Text("lyrics.settings.dictionary_active")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.08), in: .capsule)
+                    } else {
+                        Button("lyrics.settings.dictionary_use") {
+                            activateDictionaryLanguage(pairId: pairId)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                Button("lyrics.settings.dictionary_redownload") {
+                    dictionary.downloadDictionary(pairId: pairId)
+                }
+                .controlSize(.small)
+                Button("lyrics.settings.dictionary_remove", role: .destructive) {
+                    dictionary.deleteDictionary(pairId: pairId)
+                }
+                .controlSize(.small)
+            }
+
+        case .failed:
+            Button("common.try_again") {
+                dictionary.downloadDictionary(pairId: pairId)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private func offlinePairRow(pairId: String) -> some View {
+        let title = dictionary.displayName(forPairId: pairId)
+        switch dictionary.state(for: pairId) {
         case .notInstalled:
             LabeledContent {
-                Button("lyrics.settings.dictionary_download") {
-                    dictionary.downloadDictionary()
-                }
-                .buttonStyle(.borderedProminent)
+                dictionaryActionControl(for: pairId)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("lyrics.settings.dictionary_title")
-                    Text("lyrics.settings.dictionary_not_installed")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(verbatim: title)
             }
 
         case let .downloading(progress, stage):
             LabeledContent {
-                HStack(spacing: 10) {
-                    ProgressView(value: progress, total: 1.0)
-                        .frame(width: 110)
-                    Button("action.cancel", role: .cancel) {
-                        dictionary.cancelDownload()
-                    }
-                }
+                dictionaryActionControl(for: pairId)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(dictionaryStageTitle(stage))
-                    Text(verbatim: "\(Int((progress * 100).rounded()))%")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    Text(verbatim: title)
+                    HStack(spacing: 4) {
+                        Text(dictionaryStageTitle(stage))
+                        Text(verbatim: "\(Int((progress * 100).rounded()))%")
+                    }
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                 }
             }
 
         case let .installed(_, entryCount, sizeBytes):
             let formattedSize = ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
             LabeledContent {
-                HStack(spacing: 8) {
-                    Button("lyrics.settings.dictionary_redownload") {
-                        dictionary.downloadDictionary()
-                    }
-                    Button("lyrics.settings.dictionary_remove", role: .destructive) {
-                        dictionary.deleteDictionary()
-                    }
-                }
+                dictionaryActionControl(for: pairId, includeUseToggle: true)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("lyrics.settings.dictionary_title")
+                    Text(verbatim: title)
                     Text("lyrics.settings.dictionary_installed \(entryCount) \(formattedSize)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -619,12 +771,10 @@ private struct LyricsSettingsView: View {
 
         case let .failed(message):
             LabeledContent {
-                Button("common.try_again") {
-                    dictionary.downloadDictionary()
-                }
+                dictionaryActionControl(for: pairId)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("lyrics.settings.dictionary_title")
+                    Text(verbatim: title)
                     Text(verbatim: message)
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -1100,7 +1250,12 @@ private struct DiscordRPCSettingsSection: View {
 private struct StorageSettingsView: View {
     private let cachePrefs = CachePreferences.shared
     private let cacheManager = SmartCacheManager.shared
+    private let localLibrary = LocalLibraryStore.shared
     @State private var didClearRecently = false
+    @State private var soloistCacheBytes: Int64 = 0
+    @State private var soloistLimitMB: Int = SoloistEngine.cacheSizeMB
+    @State private var isClearingSoloist = false
+    @State private var didClearSoloist = false
 
     private static let formatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -1216,12 +1371,126 @@ private struct StorageSettingsView: View {
             } header: {
                 Text("preferences.cache.usage_section")
             }
+
+            Section {
+                Picker("preferences.soloist_cache.limit", selection: Binding(
+                    get: { soloistLimitMB },
+                    set: { newValue in
+                        soloistLimitMB = newValue
+                        Task {
+                            await SoloistEngine.shared.updateCacheLimitMB(newValue)
+                            await refreshSoloistCacheSize()
+                        }
+                    },
+                )) {
+                    ForEach(SoloistEngine.cacheSizePresetsMB, id: \.self) { mb in
+                        Text(verbatim: mb == 0 ? String(localized: "preferences.soloist_cache.unlimited") : (mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"))
+                            .tag(mb)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                LabeledContent("preferences.soloist_cache.usage") {
+                    HStack(spacing: 10) {
+                        if didClearSoloist {
+                            Text("preferences.cache.cleared")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                                .transition(.opacity)
+                        }
+                        Text(verbatim: formatted(soloistCacheBytes))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                        Button("preferences.cache.clear", role: .destructive) {
+                            guard !isClearingSoloist else { return }
+                            isClearingSoloist = true
+                            Task {
+                                await SoloistEngine.shared.clearAudioCache()
+                                await refreshSoloistCacheSize()
+                                isClearingSoloist = false
+                                withAnimation(.easeInOut(duration: 0.2)) { didClearSoloist = true }
+                                try? await Task.sleep(for: .seconds(2))
+                                withAnimation(.easeInOut(duration: 0.25)) { didClearSoloist = false }
+                            }
+                        }
+                        .disabled(isClearingSoloist || soloistCacheBytes == 0)
+                    }
+                }
+            } header: {
+                Text("preferences.soloist_cache.section")
+            } footer: {
+                Text("preferences.soloist_cache.footer")
+            }
+
+            Section {
+                Toggle("local.settings.show_in_sidebar", isOn: Bindable(localLibrary).showInSidebar)
+
+                if localLibrary.folders.isEmpty {
+                    Text("local.settings.no_folders")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(localLibrary.folders) { folder in
+                        LabeledContent {
+                            HStack(spacing: 8) {
+                                Text(verbatim: "\(localLibrary.trackCount(inFolder: folder.id)) · \(formatted(localLibrary.sizeBytes(inFolder: folder.id)))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Button {
+                                    localLibrary.rescanFolder(id: folder.id)
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(localLibrary.isScanning)
+                                Button(role: .destructive) {
+                                    localLibrary.removeFolder(id: folder.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        } label: {
+                            Text(verbatim: folder.displayName)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                HStack {
+                    Button("local.add_folder") {
+                        localLibrary.presentAddFolderPanel()
+                    }
+                    if !localLibrary.folders.isEmpty {
+                        Button("local.rescan") {
+                            localLibrary.rescanAllFolders()
+                        }
+                        .disabled(localLibrary.isScanning)
+                    }
+                    Spacer()
+                    Text(verbatim: formatted(localLibrary.totalSizeBytes))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            } header: {
+                Text("local.settings.section")
+            } footer: {
+                Text("local.settings.footer")
+            }
         }
         .formStyle(.grouped)
-        .scrollDisabled(true)
         .task {
             await cacheManager.refreshUsage()
+            await refreshSoloistCacheSize()
         }
+    }
+
+    private func refreshSoloistCacheSize() async {
+        let bytes = await Task.detached(priority: .utility) {
+            SoloistEngine.currentCacheUsageBytes()
+        }.value
+        soloistCacheBytes = bytes
     }
 }
 

@@ -1,10 +1,9 @@
 //
 //  OfflineDictionaryService.swift
-//  Spotifly
+//  Glidify
 //
-//  On-demand downloadable FreeDict (WikiDict) English–Russian SQLite dictionary:
-//  ~64,000 headwords with IPA transcriptions, parts of speech, Russian translations,
-//  and English glosses, running in <1 ms with virtually zero RAM overhead.
+//  On-demand downloadable FreeDict / WikiDict SQLite dictionaries for ANY available
+//  language pair (174+ real pairs from freedict.org), running in <1 ms offline.
 //
 
 import Foundation
@@ -25,6 +24,59 @@ enum OfflineDictionaryState: Sendable, Equatable {
     case failed(String)
 }
 
+nonisolated struct OfflineDictionaryMetadata: Sendable, Equatable {
+    let pairId: String
+    let version: String
+    let entryCount: Int
+    let sizeBytes: Int64
+}
+
+nonisolated struct FreeDictPairInfo: Codable, Sendable, Identifiable, Equatable, Hashable {
+    let id: String          // e.g. "eng-rus"
+    let source3: String     // e.g. "eng"
+    let target3: String     // e.g. "rus"
+    let source2: String     // e.g. "en"
+    let target2: String     // e.g. "ru"
+    let headwords: Int
+    let sizeBytes: Int64
+    let version: String
+    let archiveURLString: String
+
+    var archiveURL: URL? {
+        URL(string: archiveURLString)
+    }
+
+    var displayName: String {
+        "\(LyricsLanguageCatalog.localizedName(for: source2)) → \(LyricsLanguageCatalog.localizedName(for: target2))"
+    }
+}
+
+nonisolated enum FreeDictLanguageMap {
+    static let bcpToIso3: [String: String] = [
+        "en": "eng", "ru": "rus", "fr": "fra", "de": "deu", "es": "spa",
+        "it": "ita", "pt": "por", "ja": "jpn", "ko": "kor",
+        "zh-Hans": "zho", "zh-Hant": "zho", "zh": "zho",
+        "uk": "ukr", "pl": "pol", "tr": "tur", "nl": "nld", "sv": "swe",
+        "ar": "ara", "hi": "hin", "vi": "vie", "id": "ind", "he": "heb",
+        "cs": "ces", "ro": "ron", "el": "ell", "th": "tha",
+    ]
+
+    static let iso3ToBcp: [String: String] = [
+        "eng": "en", "rus": "ru", "fra": "fr", "deu": "de", "spa": "es",
+        "ita": "it", "por": "pt", "jpn": "ja", "kor": "ko", "zho": "zh-Hans",
+        "ukr": "uk", "pol": "pl", "tur": "tr", "nld": "nl", "swe": "sv",
+        "ara": "ar", "hin": "hi", "vie": "vi", "ind": "id", "heb": "he",
+        "ces": "cs", "ron": "ro", "ell": "el", "tha": "th",
+    ]
+
+    static func pairId(from sourceCode: String, to targetCode: String) -> String? {
+        let s2 = LyricsLanguageCatalog.normalize(sourceCode)
+        let t2 = LyricsLanguageCatalog.normalize(targetCode)
+        guard let s3 = bcpToIso3[s2], let t3 = bcpToIso3[t2], s3 != t3 else { return nil }
+        return "\(s3)-\(t3)"
+    }
+}
+
 struct OfflineDictionaryLookupResult: Sendable {
     let lookupWord: String
     let phonetic: String?
@@ -37,17 +89,79 @@ struct OfflineDictionaryLookupResult: Sendable {
 final class OfflineDictionaryStore {
     static let shared = OfflineDictionaryStore()
 
-    private(set) var state: OfflineDictionaryState = .notInstalled
-    private var downloadTask: Task<Void, Never>?
+    private(set) var catalogPairs: [FreeDictPairInfo] = OfflineDictionaryStore.seedFallbackPairs
+    private(set) var isLoadingCatalog = false
+    private(set) var installedMetadata: [String: OfflineDictionaryMetadata] = [:]
+    private(set) var pairStates: [String: OfflineDictionaryState] = [:]
+
+    private var downloadTasks: [String: Task<Void, Never>] = [:]
+    private var didFetchLiveCatalog = false
 
     var isInstalled: Bool {
-        if case .installed = state { return true }
-        return false
+        !installedMetadata.isEmpty
     }
 
-    var isBusy: Bool {
-        if case .downloading = state { return true }
-        return false
+    func isInstalled(pairId: String) -> Bool {
+        installedMetadata[pairId] != nil
+    }
+
+    func isPairInstalled(source: String, target: String) -> Bool {
+        guard let id = FreeDictLanguageMap.pairId(from: source, to: target) else { return false }
+        return installedMetadata[id] != nil
+    }
+
+    func state(for pairId: String) -> OfflineDictionaryState {
+        if let active = pairStates[pairId] {
+            return active
+        }
+        if let meta = installedMetadata[pairId] {
+            return .installed(version: meta.version, entryCount: meta.entryCount, sizeBytes: meta.sizeBytes)
+        }
+        return .notInstalled
+    }
+
+    func pairInfo(for pairId: String) -> FreeDictPairInfo? {
+        catalogPairs.first { $0.id == pairId }
+    }
+
+    func targetLanguageCode(forPairId pairId: String) -> String? {
+        if let info = pairInfo(for: pairId) {
+            return info.target2
+        }
+        let parts = pairId.split(separator: "-")
+        guard parts.count == 2 else { return nil }
+        return FreeDictLanguageMap.iso3ToBcp[String(parts[1])]
+    }
+
+    func displayName(forPairId pairId: String) -> String {
+        if let info = pairInfo(for: pairId) {
+            return info.displayName
+        }
+        let parts = pairId.split(separator: "-")
+        if parts.count == 2,
+           let src2 = FreeDictLanguageMap.iso3ToBcp[String(parts[0])],
+           let tgt2 = FreeDictLanguageMap.iso3ToBcp[String(parts[1])]
+        {
+            return "\(LyricsLanguageCatalog.localizedName(for: src2)) → \(LyricsLanguageCatalog.localizedName(for: tgt2))"
+        }
+        return pairId.uppercased()
+    }
+
+    func pairs(forTarget targetCode: String) -> [FreeDictPairInfo] {
+        let norm = LyricsLanguageCatalog.normalize(targetCode)
+        guard let tgt3 = FreeDictLanguageMap.bcpToIso3[norm] else { return [] }
+        return catalogPairs
+            .filter { $0.target3 == tgt3 }
+            .sorted { lhs, rhs in
+                if lhs.source3 == "eng" && rhs.source3 != "eng" { return true }
+                if rhs.source3 == "eng" && lhs.source3 != "eng" { return false }
+                if lhs.headwords != rhs.headwords { return lhs.headwords > rhs.headwords }
+                return lhs.id < rhs.id
+            }
+    }
+
+    func installedList() -> [OfflineDictionaryMetadata] {
+        installedMetadata.values.sorted { $0.pairId < $1.pairId }
     }
 
     private init() {
@@ -55,72 +169,97 @@ final class OfflineDictionaryStore {
     }
 
     func refreshState() {
-        guard !isBusy else { return }
         Task {
-            if let meta = await OfflineDictionaryDatabase.shared.readMetadata() {
-                if !isBusy {
-                    state = .installed(version: meta.version, entryCount: meta.entryCount, sizeBytes: meta.sizeBytes)
+            let scanned = await OfflineDictionaryDatabase.shared.scanInstalledMetadata()
+            installedMetadata = scanned
+            for (pairId, meta) in scanned {
+                if case .downloading = pairStates[pairId] { continue }
+                pairStates[pairId] = .installed(version: meta.version, entryCount: meta.entryCount, sizeBytes: meta.sizeBytes)
+            }
+            for key in Array(pairStates.keys) where scanned[key] == nil {
+                if case .installed = pairStates[key] {
+                    pairStates.removeValue(forKey: key)
                 }
-            } else if !isBusy {
-                state = .notInstalled
+            }
+        }
+        if !didFetchLiveCatalog && !isLoadingCatalog {
+            fetchCatalogIfNeeded()
+        }
+    }
+
+    func fetchCatalogIfNeeded(force: Bool = false) {
+        guard !isLoadingCatalog, (force || !didFetchLiveCatalog) else { return }
+        isLoadingCatalog = true
+        Task {
+            defer { isLoadingCatalog = false }
+            let fetched = await Self.fetchCatalog()
+            if !fetched.isEmpty {
+                catalogPairs = fetched
+                didFetchLiveCatalog = true
             }
         }
     }
 
-    func downloadDictionary() {
-        guard !isBusy else { return }
+    func downloadDictionary(pairId: String = "eng-rus") {
+        if case .downloading = pairStates[pairId] { return }
 
-        downloadTask?.cancel()
-        state = .downloading(progress: 0.02, stage: .fetchingCatalog)
+        downloadTasks[pairId]?.cancel()
+        pairStates[pairId] = .downloading(progress: 0.02, stage: .fetchingCatalog)
+        let knownInfo = pairInfo(for: pairId)
 
-        downloadTask = Task { [weak self] in
-            guard self != nil else { return }
+        downloadTasks[pairId] = Task { [weak self] in
+            defer { self?.downloadTasks[pairId] = nil }
             do {
-                let installedMeta = try await Self.fetchUnpackAndIndex { progress, stage in
+                let installedMeta = try await Self.fetchUnpackAndIndex(
+                    pairId: pairId,
+                    knownInfo: knownInfo,
+                ) { progress, stage in
                     await MainActor.run {
                         let store = OfflineDictionaryStore.shared
-                        guard store.isBusy else { return }
-                        store.state = .downloading(progress: progress, stage: stage)
+                        if case .downloading = store.pairStates[pairId] {
+                            store.pairStates[pairId] = .downloading(progress: progress, stage: stage)
+                        }
                     }
                 }
                 guard !Task.isCancelled else { return }
-                self?.state = .installed(
+                self?.installedMetadata[pairId] = installedMeta
+                self?.pairStates[pairId] = .installed(
                     version: installedMeta.version,
                     entryCount: installedMeta.entryCount,
                     sizeBytes: installedMeta.sizeBytes,
                 )
                 WordInsightStore.shared.invalidateAll()
             } catch is CancellationError {
-                self?.state = .notInstalled
+                self?.pairStates.removeValue(forKey: pairId)
                 self?.refreshState()
             } catch {
-                self?.state = .failed(error.localizedDescription)
+                self?.pairStates[pairId] = .failed(error.localizedDescription)
             }
-            self?.downloadTask = nil
         }
     }
 
-    func cancelDownload() {
-        downloadTask?.cancel()
-        downloadTask = nil
-        state = .notInstalled
+    func cancelDownload(pairId: String) {
+        downloadTasks[pairId]?.cancel()
+        downloadTasks.removeValue(forKey: pairId)
+        pairStates.removeValue(forKey: pairId)
         refreshState()
     }
 
-    func deleteDictionary() {
-        downloadTask?.cancel()
-        downloadTask = nil
+    func deleteDictionary(pairId: String) {
+        downloadTasks[pairId]?.cancel()
+        downloadTasks.removeValue(forKey: pairId)
         Task {
-            await OfflineDictionaryDatabase.shared.deleteDatabase()
-            state = .notInstalled
+            await OfflineDictionaryDatabase.shared.deleteDatabase(pairId: pairId)
+            installedMetadata.removeValue(forKey: pairId)
+            pairStates.removeValue(forKey: pairId)
             WordInsightStore.shared.invalidateAll()
         }
     }
 
-    // MARK: - Pipeline
+    // MARK: - Catalog & Pipeline
 
-    private struct CatalogEntry: Decodable {
-        struct Release: Decodable {
+    private nonisolated struct CatalogEntry: Decodable, Sendable {
+        struct Release: Decodable, Sendable {
             let URL: String
             let platform: String
             let version: String?
@@ -129,10 +268,12 @@ final class OfflineDictionaryStore {
 
         let name: String
         let edition: String?
+        let headwords: String?
         let releases: [Release]?
     }
 
     private enum PipelineError: LocalizedError {
+        case pairNotFound(String)
         case invalidArchive
         case unpackFailed(Int32)
         case teiNotFound
@@ -140,34 +281,101 @@ final class OfflineDictionaryStore {
 
         var errorDescription: String? {
             switch self {
+            case let .pairNotFound(id): "Dictionary \(id) was not found in FreeDict catalog."
             case .invalidArchive: "Downloaded dictionary archive is invalid or incomplete."
             case let .unpackFailed(code): "Could not unpack dictionary archive (tar exited \(code))."
-            case .teiNotFound: "Could not find eng-rus.tei inside dictionary archive."
+            case .teiNotFound: "Could not find .tei dictionary file inside archive."
             case let .sqliteFailed(msg): "Dictionary index error: \(msg)"
             }
         }
     }
 
     private nonisolated static let catalogURL = URL(string: "https://freedict.org/freedict-database.json")!
-    private nonisolated static let fallbackSourceURL = URL(
-        string: "https://download.freedict.org/dictionaries/eng-rus/2026.12.07/freedict-eng-rus-2026.12.07.src.tar.xz",
-    )!
-    private nonisolated static let fallbackVersion = "2026.12.07"
+
+    private nonisolated static let seedFallbackPairs: [FreeDictPairInfo] = [
+        FreeDictPairInfo(id: "eng-rus", source3: "eng", target3: "rus", source2: "en", target2: "ru", headwords: 64670, sizeBytes: 2_873_548, version: "2026.12.07", archiveURLString: "https://download.freedict.org/dictionaries/eng-rus/2026.12.07/freedict-eng-rus-2026.12.07.src.tar.xz"),
+        FreeDictPairInfo(id: "eng-fra", source3: "eng", target3: "fra", source2: "en", target2: "fr", headwords: 8799, sizeBytes: 212_948, version: "0.1.6", archiveURLString: "https://download.freedict.org/dictionaries/eng-fra/0.1.6/freedict-eng-fra-0.1.6.src.tar.xz"),
+        FreeDictPairInfo(id: "eng-deu", source3: "eng", target3: "deu", source2: "en", target2: "de", headwords: 460315, sizeBytes: 16_742_600, version: "1.9-fd1", archiveURLString: "https://download.freedict.org/dictionaries/eng-deu/1.9-fd1/freedict-eng-deu-1.9-fd1.src.tar.xz"),
+        FreeDictPairInfo(id: "eng-spa", source3: "eng", target3: "spa", source2: "en", target2: "es", headwords: 68800, sizeBytes: 2_798_444, version: "2026.12.07", archiveURLString: "https://download.freedict.org/dictionaries/eng-spa/2026.12.07/freedict-eng-spa-2026.12.07.src.tar.xz"),
+        FreeDictPairInfo(id: "eng-ita", source3: "eng", target3: "ita", source2: "en", target2: "it", headwords: 55859, sizeBytes: 2_184_800, version: "2026.12.07", archiveURLString: "https://download.freedict.org/dictionaries/eng-ita/2026.12.07/freedict-eng-ita-2026.12.07.src.tar.xz"),
+        FreeDictPairInfo(id: "eng-jpn", source3: "eng", target3: "jpn", source2: "en", target2: "ja", headwords: 40269, sizeBytes: 1_661_960, version: "2026.12.07", archiveURLString: "https://download.freedict.org/dictionaries/eng-jpn/2026.12.07/freedict-eng-jpn-2026.12.07.src.tar.xz"),
+        FreeDictPairInfo(id: "rus-eng", source3: "rus", target3: "eng", source2: "ru", target2: "en", headwords: 42779, sizeBytes: 939_640, version: "2026.12.07", archiveURLString: "https://download.freedict.org/dictionaries/rus-eng/2026.12.07/freedict-rus-eng-2026.12.07.src.tar.xz"),
+        FreeDictPairInfo(id: "fra-eng", source3: "fra", target3: "eng", source2: "fr", target2: "en", headwords: 8505, sizeBytes: 214_980, version: "0.4.1", archiveURLString: "https://download.freedict.org/dictionaries/fra-eng/0.4.1/freedict-fra-eng-0.4.1.src.tar.xz"),
+        FreeDictPairInfo(id: "deu-eng", source3: "deu", target3: "eng", source2: "de", target2: "en", headwords: 517534, sizeBytes: 18_183_480, version: "1.9-fd1", archiveURLString: "https://download.freedict.org/dictionaries/deu-eng/1.9-fd1/freedict-deu-eng-1.9-fd1.src.tar.xz"),
+        FreeDictPairInfo(id: "spa-eng", source3: "spa", target3: "eng", source2: "es", target2: "en", headwords: 4502, sizeBytes: 121_624, version: "0.3.1", archiveURLString: "https://download.freedict.org/dictionaries/spa-eng/0.3.1/freedict-spa-eng-0.3.1.src.tar.xz"),
+        FreeDictPairInfo(id: "jpn-eng", source3: "jpn", target3: "eng", source2: "ja", target2: "en", headwords: 173747, sizeBytes: 6_149_000, version: "0.1", archiveURLString: "https://download.freedict.org/dictionaries/jpn-eng/0.1/freedict-jpn-eng-0.1.src.tar.xz"),
+    ]
+
+    private nonisolated static func fetchCatalog() async -> [FreeDictPairInfo] {
+        var req = URLRequest(url: catalogURL, timeoutInterval: 12)
+        req.assumesHTTP3Capable = false
+        req.setValue("Glidify/1.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode),
+              let entries = try? JSONDecoder().decode([CatalogEntry].self, from: data)
+        else { return [] }
+
+        var pairs: [FreeDictPairInfo] = []
+        pairs.reserveCapacity(180)
+        for entry in entries {
+            let parts = entry.name.split(separator: "-")
+            guard parts.count == 2 else { continue }
+            let src3 = String(parts[0])
+            let tgt3 = String(parts[1])
+            guard let src2 = FreeDictLanguageMap.iso3ToBcp[src3],
+                  let tgt2 = FreeDictLanguageMap.iso3ToBcp[tgt3],
+                  let srcRel = entry.releases?.first(where: { $0.platform == "src" }),
+                  !srcRel.URL.isEmpty
+            else { continue }
+
+            let hw = Int(entry.headwords ?? "") ?? 0
+            let sz = Int64(srcRel.size ?? "") ?? 0
+            let ver = srcRel.version ?? entry.edition ?? "FreeDict"
+            pairs.append(FreeDictPairInfo(
+                id: entry.name,
+                source3: src3,
+                target3: tgt3,
+                source2: src2,
+                target2: tgt2,
+                headwords: hw,
+                sizeBytes: sz,
+                version: ver,
+                archiveURLString: srcRel.URL,
+            ))
+        }
+        return pairs.sorted { $0.id < $1.id }
+    }
 
     private nonisolated static func fetchUnpackAndIndex(
+        pairId: String,
+        knownInfo: FreeDictPairInfo?,
         onProgress: @escaping @Sendable (Double, OfflineDictionaryStage) async -> Void,
-    ) async throws -> (version: String, entryCount: Int, sizeBytes: Int64) {
-        let (archiveURL, version, expectedBytes) = await resolveReleaseInfo()
+    ) async throws -> OfflineDictionaryMetadata {
+        let info: FreeDictPairInfo
+        if let knownInfo, knownInfo.archiveURL != nil {
+            info = knownInfo
+        } else {
+            let live = await fetchCatalog()
+            guard let matched = live.first(where: { $0.id == pairId }) else {
+                throw PipelineError.pairNotFound(pairId)
+            }
+            info = matched
+        }
+        guard let archiveURL = info.archiveURL else {
+            throw PipelineError.pairNotFound(pairId)
+        }
         try Task.checkCancellation()
         await onProgress(0.06, .downloadingArchive)
 
         let fm = FileManager.default
-        let workDir = fm.temporaryDirectory.appendingPathComponent("glidify-dict-\(UUID().uuidString)", isDirectory: true)
+        let workDir = fm.temporaryDirectory.appendingPathComponent("glidify-dict-\(pairId)-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: workDir) }
 
-        let tarPath = workDir.appendingPathComponent("eng-rus.src.tar.xz")
-        try await downloadFile(from: archiveURL, to: tarPath, expectedBytesHint: expectedBytes) { fraction in
+        let tarPath = workDir.appendingPathComponent("\(pairId).src.tar.xz")
+        let expectedHint = max(info.sizeBytes, 200_000)
+        try await downloadFile(from: archiveURL, to: tarPath, expectedBytesHint: expectedHint) { fraction in
             await onProgress(0.06 + fraction * 0.58, .downloadingArchive)
         }
         try Task.checkCancellation()
@@ -185,39 +393,32 @@ final class OfflineDictionaryStore {
         await onProgress(0.76, .indexing)
         let dbDir = OfflineDictionaryDatabase.databaseDirectoryURL
         try fm.createDirectory(at: dbDir, withIntermediateDirectories: true)
-        let tempSQLite = workDir.appendingPathComponent("freedict-eng-rus.sqlite.tmp")
+        let tempSQLite = workDir.appendingPathComponent("freedict-\(pairId).sqlite.tmp")
 
-        let entryCount = try await buildSQLiteDatabase(teiURL: teiURL, sqliteURL: tempSQLite, version: version) { parsedCount in
-            let frac = min(1.0, Double(parsedCount) / 65_000.0)
+        let expectedCount = max(Double(info.headwords), 15_000.0)
+        let entryCount = try await buildSQLiteDatabase(
+            teiURL: teiURL,
+            sqliteURL: tempSQLite,
+            version: info.version,
+            targetLang2: info.target2,
+            targetLang3: info.target3,
+        ) { parsedCount in
+            let frac = min(1.0, Double(parsedCount) / expectedCount)
             await onProgress(0.76 + frac * 0.22, .indexing)
         }
         try Task.checkCancellation()
 
-        let finalSQLite = OfflineDictionaryDatabase.databaseURL
-        await OfflineDictionaryDatabase.shared.replaceDatabase(fromTemporaryURL: tempSQLite)
+        let finalSQLite = OfflineDictionaryDatabase.databaseURL(for: pairId)
+        await OfflineDictionaryDatabase.shared.replaceDatabase(pairId: pairId, fromTemporaryURL: tempSQLite)
 
         let attrs = try? fm.attributesOfItem(atPath: finalSQLite.path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        return (version: version, entryCount: entryCount, sizeBytes: sizeBytes)
-    }
-
-    private nonisolated static func resolveReleaseInfo() async -> (url: URL, version: String, expectedBytes: Int64) {
-        var req = URLRequest(url: catalogURL, timeoutInterval: 10)
-        req.assumesHTTP3Capable = false
-        req.setValue("Glidify/1.0", forHTTPHeaderField: "User-Agent")
-
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
-           let http = resp as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode),
-           let catalog = try? JSONDecoder().decode([CatalogEntry].self, from: data),
-           let engRus = catalog.first(where: { $0.name == "eng-rus" }),
-           let srcRelease = engRus.releases?.first(where: { $0.platform == "src" }),
-           let url = URL(string: srcRelease.URL)
-        {
-            let bytes = Int64(srcRelease.size ?? "") ?? 2_900_000
-            let ver = srcRelease.version ?? engRus.edition ?? fallbackVersion
-            return (url, ver, bytes)
-        }
-        return (fallbackSourceURL, fallbackVersion, 2_900_000)
+        return OfflineDictionaryMetadata(
+            pairId: pairId,
+            version: info.version,
+            entryCount: entryCount,
+            sizeBytes: sizeBytes,
+        )
     }
 
     private nonisolated static func downloadFile(
@@ -226,7 +427,7 @@ final class OfflineDictionaryStore {
         expectedBytesHint: Int64,
         onProgress: @escaping @Sendable (Double) async -> Void,
     ) async throws {
-        var req = URLRequest(url: remoteURL, timeoutInterval: 120)
+        var req = URLRequest(url: remoteURL, timeoutInterval: 180)
         req.assumesHTTP3Capable = false
         req.setValue("Glidify/1.0", forHTTPHeaderField: "User-Agent")
 
@@ -262,7 +463,7 @@ final class OfflineDictionaryStore {
         if !buffer.isEmpty {
             try handle.write(contentsOf: buffer)
         }
-        guard received > 100_000 else {
+        guard received > 20_000 else {
             throw PipelineError.invalidArchive
         }
         await onProgress(1.0)
@@ -306,12 +507,19 @@ final class OfflineDictionaryStore {
         teiURL: URL,
         sqliteURL: URL,
         version: String,
+        targetLang2: String,
+        targetLang3: String,
         onEntriesParsed: @escaping @Sendable (Int) async -> Void,
     ) async throws -> Int {
         return try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let stream = InputStream(url: teiURL)!
-            let builder = try FreeDictSQLiteBuilder(sqliteURL: sqliteURL, version: version) { count in
+            let builder = try FreeDictSQLiteBuilder(
+                sqliteURL: sqliteURL,
+                version: version,
+                targetLang2: targetLang2,
+                targetLang3: targetLang3,
+            ) { count in
                 if count % 2500 == 0 {
                     Task { await onEntriesParsed(count) }
                 }
@@ -326,13 +534,12 @@ final class OfflineDictionaryStore {
             if !ok, let parseErr = parser.parserError {
                 throw parseErr
             }
-            let total = try builder.finalizeDatabase()
-            return total
+            return try builder.finalizeDatabase()
         }.value
     }
 }
 
-// MARK: - Streaming TEI -> SQLite Builder
+// MARK: - Streaming TEI -> SQLite Builder (Multilingual)
 
 private nonisolated struct StoredSense: Codable, Sendable {
     let r: [String]
@@ -343,12 +550,14 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
     private var db: OpaquePointer?
     private var insertStmt: OpaquePointer?
     private let version: String
+    private let targetLang2: String
+    private let targetLang3: String
+    private let stripCombiningAcute: Bool
     private let onEntryCount: @Sendable (Int) -> Void
 
     private(set) var buildError: Error?
     private var entryCount = 0
 
-    // Per-entry parser state
     private var inEntry = false
     private var inForm = false
     private var inGramGrp = false
@@ -360,7 +569,7 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
     private var posValue = ""
 
     private struct MutableSense {
-        var ru: [String] = []
+        var translations: [String] = []
         var defs: [String] = []
     }
 
@@ -372,8 +581,17 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(sqliteURL: URL, version: String, onEntryCount: @escaping @Sendable (Int) -> Void) throws {
+    init(
+        sqliteURL: URL,
+        version: String,
+        targetLang2: String,
+        targetLang3: String,
+        onEntryCount: @escaping @Sendable (Int) -> Void,
+    ) throws {
         self.version = version
+        self.targetLang2 = LyricsLanguageCatalog.normalize(targetLang2)
+        self.targetLang3 = targetLang3.lowercased()
+        self.stripCombiningAcute = (self.targetLang2 == "ru" || self.targetLang2 == "uk")
         self.onEntryCount = onEntryCount
         super.init()
 
@@ -476,8 +694,6 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
         return elementName
     }
 
-    // MARK: XMLParserDelegate
-
     func parser(
         _ parser: XMLParser,
         didStartElement elementName: String,
@@ -516,8 +732,13 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
             }
         case "cit" where inEntry && senseDepth >= 1:
             let citType = attributeDict["type"]
-            let lang = attributeDict["xml:lang"] ?? attributeDict["lang"]
-            if citType == "trans", (lang == nil || lang == "ru") {
+            let lang = (attributeDict["xml:lang"] ?? attributeDict["lang"])?.lowercased()
+            let matchesTarget = lang == nil
+                || lang == targetLang2
+                || lang == targetLang3
+                || (lang?.hasPrefix(targetLang2 + "-") == true)
+                || (targetLang2.hasPrefix("zh") && lang?.hasPrefix("zh") == true)
+            if citType == "trans", matchesTarget {
                 inTransCit = true
             }
         case "orth" where inForm,
@@ -566,9 +787,9 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
             }
         case "quote" where inTransCit:
             if let captured {
-                let cleaned = Self.cleanRussianWord(captured)
+                let cleaned = cleanTargetWord(captured)
                 if !cleaned.isEmpty {
-                    currentTopSense?.ru.append(cleaned)
+                    currentTopSense?.translations.append(cleaned)
                 }
             }
         case "def" where senseDepth >= 1:
@@ -583,7 +804,7 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
             inGramGrp = false
         case "sense" where inEntry:
             if senseDepth == 1, let sense = currentTopSense {
-                if !sense.ru.isEmpty {
+                if !sense.translations.isEmpty {
                     completedSenses.append(sense)
                 }
                 currentTopSense = nil
@@ -605,16 +826,16 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
         encodedSenses.reserveCapacity(completedSenses.count)
 
         for sense in completedSenses {
-            var dedupRu: [String] = []
+            var dedup: [String] = []
             var seen = Set<String>()
-            for ru in sense.ru {
-                if seen.insert(ru.lowercased()).inserted {
-                    dedupRu.append(ru)
+            for tr in sense.translations {
+                if seen.insert(tr.lowercased()).inserted {
+                    dedup.append(tr)
                 }
             }
-            guard !dedupRu.isEmpty else { continue }
+            guard !dedup.isEmpty else { continue }
             let joinedDef = sense.defs.first(where: { !$0.isEmpty })
-            encodedSenses.append(StoredSense(r: dedupRu, d: joinedDef))
+            encodedSenses.append(StoredSense(r: dedup, d: joinedDef))
         }
         guard !encodedSenses.isEmpty,
               let jsonData = try? JSONEncoder().encode(encodedSenses),
@@ -649,10 +870,12 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
         }
     }
 
-    private static func cleanRussianWord(_ raw: String) -> String {
-        raw.precomposedStringWithCanonicalMapping
-            .replacingOccurrences(of: "\u{0301}", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private func cleanTargetWord(_ raw: String) -> String {
+        var s = raw.precomposedStringWithCanonicalMapping
+        if stripCombiningAcute {
+            s = s.replacingOccurrences(of: "\u{0301}", with: "")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func pickBestPhonetic(from prons: [String]) -> String {
@@ -666,7 +889,7 @@ private nonisolated final class FreeDictSQLiteBuilder: NSObject, XMLParserDelega
     }
 }
 
-// MARK: - Fast Read-Only SQLite Lookup Actor
+// MARK: - Multi-Pair Read-Only SQLite Lookup Actor
 
 actor OfflineDictionaryDatabase {
     static let shared = OfflineDictionaryDatabase()
@@ -679,48 +902,61 @@ actor OfflineDictionaryDatabase {
             .appendingPathComponent("Dictionaries", isDirectory: true)
     }
 
-    nonisolated static var databaseURL: URL {
-        databaseDirectoryURL.appendingPathComponent("freedict-eng-rus.sqlite")
+    nonisolated static func databaseURL(for pairId: String) -> URL {
+        databaseDirectoryURL.appendingPathComponent("freedict-\(pairId).sqlite")
     }
 
-    private var db: OpaquePointer?
+    private var connections: [String: OpaquePointer] = [:]
 
-    private func openReadOnlyIfNeeded() -> OpaquePointer? {
-        if let db { return db }
-        let url = Self.databaseURL
+    private func openReadOnlyIfNeeded(pairId: String) -> OpaquePointer? {
+        if let db = connections[pairId] { return db }
+        let url = Self.databaseURL(for: pairId)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         var handle: OpaquePointer?
         if sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle {
-            db = handle
+            connections[pairId] = handle
             return handle
         }
         if let handle { sqlite3_close(handle) }
         return nil
     }
 
-    private func closeConnection() {
-        if let db {
+    private func closeConnection(pairId: String) {
+        if let db = connections.removeValue(forKey: pairId) {
             sqlite3_close(db)
-            self.db = nil
         }
     }
 
-    func replaceDatabase(fromTemporaryURL tempURL: URL) {
-        closeConnection()
+    func replaceDatabase(pairId: String, fromTemporaryURL tempURL: URL) {
+        closeConnection(pairId: pairId)
         let fm = FileManager.default
         try? fm.createDirectory(at: Self.databaseDirectoryURL, withIntermediateDirectories: true)
-        let destURL = Self.databaseURL
+        let destURL = Self.databaseURL(for: pairId)
         try? fm.removeItem(at: destURL)
         try? fm.moveItem(at: tempURL, to: destURL)
     }
 
-    func deleteDatabase() {
-        closeConnection()
-        try? FileManager.default.removeItem(at: Self.databaseURL)
+    func deleteDatabase(pairId: String) {
+        closeConnection(pairId: pairId)
+        try? FileManager.default.removeItem(at: Self.databaseURL(for: pairId))
     }
 
-    func readMetadata() -> (version: String, entryCount: Int, sizeBytes: Int64)? {
-        guard let db = openReadOnlyIfNeeded() else { return nil }
+    func scanInstalledMetadata() -> [String: OfflineDictionaryMetadata] {
+        let dir = Self.databaseDirectoryURL
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return [:] }
+        var result: [String: OfflineDictionaryMetadata] = [:]
+        for name in names where name.hasPrefix("freedict-") && name.hasSuffix(".sqlite") {
+            let pairId = String(name.dropFirst("freedict-".count).dropLast(".sqlite".count))
+            if let meta = readMetadata(pairId: pairId) {
+                result[pairId] = meta
+            }
+        }
+        return result
+    }
+
+    func readMetadata(pairId: String) -> OfflineDictionaryMetadata? {
+        guard let db = openReadOnlyIfNeeded(pairId: pairId) else { return nil }
         let sql = "SELECT key, value FROM meta WHERE key IN ('version', 'entry_count');"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
@@ -735,9 +971,9 @@ actor OfflineDictionaryDatabase {
             if key == "entry_count", let count = Int(val) { entryCount = count }
         }
         guard entryCount > 0 else { return nil }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: Self.databaseURL.path)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: Self.databaseURL(for: pairId).path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        return (version, entryCount, sizeBytes)
+        return OfflineDictionaryMetadata(pairId: pairId, version: version, entryCount: entryCount, sizeBytes: sizeBytes)
     }
 
     private struct DBEntryRow {
@@ -750,17 +986,20 @@ actor OfflineDictionaryDatabase {
     }
 
     func lookup(
+        pairId: String,
         primaryQuery: String,
         mappedBase: String?,
         lemmaQuery: String?,
         matchingPOS posRaw: String?,
+        isEnglishSource: Bool,
     ) -> OfflineDictionaryLookupResult? {
-        guard let db = openReadOnlyIfNeeded() else { return nil }
+        guard let db = openReadOnlyIfNeeded(pairId: pairId) else { return nil }
 
         let rankedCandidates = Self.buildRankedCandidates(
             primary: primaryQuery,
             mappedBase: mappedBase,
             lemma: lemmaQuery,
+            deinflectEnglish: isEnglishSource,
         )
         guard !rankedCandidates.isEmpty else { return nil }
 
@@ -812,12 +1051,10 @@ actor OfflineDictionaryDatabase {
             return lhs.senses.count > rhs.senses.count
         }
 
-        // Only keep rows sharing the winning surface form (or its inflected/lemma sibling) so unrelated stems don't mix.
         let winningLower = sortedRows[0].wordLower
         let matchingFormRows = sortedRows.filter { $0.wordLower == winningLower }
         let orderedRows = matchingFormRows.isEmpty ? sortedRows : matchingFormRows
 
-        // Breadth-first collection of top Russian translations across prioritized POS senses.
         var topTranslations: [String] = []
         var seenTrans = Set<String>()
         var round = 0
@@ -844,13 +1081,13 @@ actor OfflineDictionaryDatabase {
         for (rowIdx, row) in orderedRows.enumerated() {
             let localizedPOS = Self.localizeFreeDictPOS(row.pos)
             for (senseIdx, s) in row.senses.enumerated() {
-                let ruSummary = s.r.prefix(4).joined(separator: ", ")
-                let defEn = s.d?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let summary = s.r.prefix(4).joined(separator: ", ")
+                let defSrc = s.d?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 builtSenses.append(WordSense(
-                    id: "freedict-\(rowIdx)-\(senseIdx)",
+                    id: "freedict-\(pairId)-\(rowIdx)-\(senseIdx)",
                     partOfSpeech: localizedPOS,
-                    definitionEn: defEn,
-                    definitionRu: ruSummary,
+                    definitionSource: defSrc,
+                    definitionTranslated: summary,
                     example: nil,
                     synonyms: [],
                 ))
@@ -877,6 +1114,7 @@ actor OfflineDictionaryDatabase {
         primary: String,
         mappedBase: String?,
         lemma: String?,
+        deinflectEnglish: Bool,
     ) -> [(word: String, tier: Int)] {
         var result: [(word: String, tier: Int)] = []
         var seen = Set<String>()
@@ -893,10 +1131,12 @@ actor OfflineDictionaryDatabase {
         push(primary.replacingOccurrences(of: "'", with: ""), tier: 96)
         push(lemma, tier: 90)
 
-        let basesToStem = [mappedBase, lemma, primary].compactMap { $0?.lowercased() }
-        for base in basesToStem {
-            for stem in deinflect(base) {
-                push(stem, tier: 72)
+        if deinflectEnglish {
+            let basesToStem = [mappedBase, lemma, primary].compactMap { $0?.lowercased() }
+            for base in basesToStem {
+                for stem in deinflect(base) {
+                    push(stem, tier: 72)
+                }
             }
         }
         return result
@@ -905,15 +1145,9 @@ actor OfflineDictionaryDatabase {
     private static func deinflect(_ word: String) -> [String] {
         var out: [String] = []
         let clean = word.replacingOccurrences(of: "’", with: "'")
-        if clean.hasSuffix("'s"), clean.count > 3 {
-            out.append(String(clean.dropLast(2)))
-        }
-        if clean.hasSuffix("ies"), clean.count > 4 {
-            out.append(String(clean.dropLast(3)) + "y")
-        }
-        if clean.hasSuffix("ied"), clean.count > 4 {
-            out.append(String(clean.dropLast(3)) + "y")
-        }
+        if clean.hasSuffix("'s"), clean.count > 3 { out.append(String(clean.dropLast(2))) }
+        if clean.hasSuffix("ies"), clean.count > 4 { out.append(String(clean.dropLast(3)) + "y") }
+        if clean.hasSuffix("ied"), clean.count > 4 { out.append(String(clean.dropLast(3)) + "y") }
         if clean.hasSuffix("ves"), clean.count > 4 {
             out.append(String(clean.dropLast(3)) + "f")
             out.append(String(clean.dropLast(3)) + "fe")
@@ -922,24 +1156,18 @@ actor OfflineDictionaryDatabase {
             out.append(String(clean.dropLast(2)))
             out.append(String(clean.dropLast(1)))
         }
-        if clean.hasSuffix("s"), clean.count > 2, !clean.hasSuffix("ss") {
-            out.append(String(clean.dropLast(1)))
-        }
+        if clean.hasSuffix("s"), clean.count > 2, !clean.hasSuffix("ss") { out.append(String(clean.dropLast(1))) }
         if clean.hasSuffix("ed"), clean.count > 4 {
             let root = String(clean.dropLast(2))
             out.append(root)
             out.append(root + "e")
-            if let last = root.last, root.dropLast().last == last {
-                out.append(String(root.dropLast()))
-            }
+            if let last = root.last, root.dropLast().last == last { out.append(String(root.dropLast())) }
         }
         if clean.hasSuffix("ing"), clean.count > 5 {
             let root = String(clean.dropLast(3))
             out.append(root)
             out.append(root + "e")
-            if let last = root.last, root.dropLast().last == last {
-                out.append(String(root.dropLast()))
-            }
+            if let last = root.last, root.dropLast().last == last { out.append(String(root.dropLast())) }
         }
         if clean.hasSuffix("er"), clean.count > 4 {
             out.append(String(clean.dropLast(2)))
@@ -949,9 +1177,7 @@ actor OfflineDictionaryDatabase {
             out.append(String(clean.dropLast(3)))
             out.append(String(clean.dropLast(2)))
         }
-        if clean.hasSuffix("ly"), clean.count > 4 {
-            out.append(String(clean.dropLast(2)))
-        }
+        if clean.hasSuffix("ly"), clean.count > 4 { out.append(String(clean.dropLast(2))) }
         return out
     }
 
@@ -978,18 +1204,18 @@ actor OfflineDictionaryDatabase {
 
     private static func localizeFreeDictPOS(_ raw: String) -> String {
         switch raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "n", "noun": "сущ."
-        case "v", "verb": "гл."
-        case "adj", "adjective": "прил."
-        case "adv", "adverb": "нареч."
-        case "pron", "pronoun": "мест."
-        case "prep", "preposition": "предл."
-        case "conj", "conjunction": "союз"
-        case "interj", "interjection": "межд."
-        case "num", "numeral": "числ."
-        case "art", "det", "determiner": "арт."
-        case "part", "particle": "част."
-        case "phrase": "фраза"
+        case "n", "noun": String(localized: "lyrics.pos.noun")
+        case "v", "verb": String(localized: "lyrics.pos.verb")
+        case "adj", "adjective": String(localized: "lyrics.pos.adjective")
+        case "adv", "adverb": String(localized: "lyrics.pos.adverb")
+        case "pron", "pronoun": String(localized: "lyrics.pos.pronoun")
+        case "prep", "preposition": String(localized: "lyrics.pos.preposition")
+        case "conj", "conjunction": String(localized: "lyrics.pos.conjunction")
+        case "interj", "interjection": String(localized: "lyrics.pos.interjection")
+        case "num", "numeral": String(localized: "lyrics.pos.number")
+        case "art", "det", "determiner": String(localized: "lyrics.pos.determiner")
+        case "part", "particle": String(localized: "lyrics.pos.particle")
+        case "phrase": String(localized: "lyrics.pos.phrase")
         default: raw
         }
     }

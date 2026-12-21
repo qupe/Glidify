@@ -172,8 +172,12 @@ struct DevicesBarPopoverView: View {
     }
 
     private func switchTo(_ device: Device) {
-        guard !device.isActive, !device.isRestricted, transferringDeviceId == nil else {
-            if device.isActive { onDismiss() }
+        let wasLocal = PlaybackViewModel.shared.isPlayingLocal
+        if wasLocal {
+            PlaybackViewModel.shared.stopLocalAndSwitchToSpotify()
+        }
+        guard (!device.isActive || wasLocal), !device.isRestricted, transferringDeviceId == nil else {
+            if device.isActive && !wasLocal { onDismiss() }
             return
         }
         withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {

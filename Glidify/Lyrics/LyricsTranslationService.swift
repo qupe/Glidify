@@ -2,8 +2,8 @@
 //  LyricsTranslationService.swift
 //  Spotifly
 //
-//  Shared lyrics intelligence preferences, smart Russian volume estimator, persistent cache,
-//  and optimized Apple macOS offline Translation (with batched MyMemory fallback).
+//  Shared lyrics intelligence preferences, multilingual width estimator, persistent v2 cache,
+//  and Apple macOS offline Translation (with Google GTX & MyMemory fallbacks).
 //
 
 import CoreServices
@@ -12,13 +12,110 @@ import NaturalLanguage
 import Observation
 @preconcurrency import Translation
 
+nonisolated struct TranslationLanguagePair: Hashable, Sendable, Equatable {
+    let source: String
+    let target: String
+
+    var key: String { "\(source)->\(target)" }
+}
+
+nonisolated enum LyricsLanguageCatalog {
+    static let autoCode = "auto"
+
+    /// Curated target languages shown in Settings → Lyrics.
+    static let supportedTargetCodes: [String] = [
+        "en", "ru", "fr", "de", "es", "it", "pt", "ja", "ko",
+        "zh-Hans", "zh-Hant", "uk", "pl", "tr", "nl", "sv",
+        "ar", "hi", "vi", "id", "he", "cs", "ro", "el", "th",
+    ]
+
+    static func normalize(_ raw: String?) -> String {
+        guard let raw else { return "en" }
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+        guard !cleaned.isEmpty else { return "en" }
+        let lower = cleaned.lowercased()
+        if lower == autoCode {
+            return systemLanguageCode()
+        }
+        if lower.hasPrefix("zh") {
+            if lower.contains("hant") || lower.contains("-tw") || lower.contains("-hk") || lower.contains("-mo") {
+                return "zh-Hant"
+            }
+            return "zh-Hans"
+        }
+        if let dash = cleaned.firstIndex(of: "-") {
+            return String(cleaned[..<dash]).lowercased()
+        }
+        return lower
+    }
+
+    static func systemLanguageCode() -> String {
+        if let preferred = Locale.preferredLanguages.first {
+            let code = normalize(preferred)
+            if code != autoCode { return code }
+        }
+        return "en"
+    }
+
+    static func displayName(for code: String) -> String {
+        if code == autoCode {
+            let resolved = systemLanguageCode()
+            let resolvedName = localizedName(for: resolved)
+            return String(localized: "lyrics.settings.target_auto \(resolvedName)")
+        }
+        return localizedName(for: code)
+    }
+
+    static func localizedName(for code: String) -> String {
+        let locale = Locale.current
+        if let full = locale.localizedString(forIdentifier: code), !full.isEmpty {
+            return full.prefix(1).uppercased() + full.dropFirst()
+        }
+        if let base = locale.localizedString(forLanguageCode: code), !base.isEmpty {
+            return base.prefix(1).uppercased() + base.dropFirst()
+        }
+        return code.uppercased()
+    }
+
+    static func shortBadge(for code: String) -> String {
+        let normalized = normalize(code)
+        if normalized.hasPrefix("zh") { return "ZH" }
+        return String(normalized.prefix(2)).uppercased()
+    }
+
+    static func googleCode(for code: String) -> String {
+        switch normalize(code) {
+        case "zh-Hans": "zh-CN"
+        case "zh-Hant": "zh-TW"
+        case let other: other
+        }
+    }
+
+    static func myMemoryCode(for code: String) -> String {
+        switch normalize(code) {
+        case "zh-Hans": "zh-CN"
+        case "zh-Hant": "zh-TW"
+        case let other: other
+        }
+    }
+
+    static func isCJK(_ code: String) -> Bool {
+        let n = normalize(code)
+        return n == "ja" || n == "ko" || n == "zh-Hans" || n == "zh-Hant"
+    }
+}
+
 @MainActor
 @Observable
 final class LyricsPreferences {
     static let shared = LyricsPreferences()
 
     private enum Keys {
-        static let geniusTranslateToRussian = "lyricsGeniusTranslateToRussian"
+        static let legacyGeniusTranslateToRussian = "lyricsGeniusTranslateToRussian"
+        static let translateGeniusAnnotations = "lyricsTranslateGeniusAnnotations.v1"
+        static let targetLanguageCode = "lyricsTargetLanguageCode.v1"
         static let dualSubtitlesEnabled = "lyricsDualSubtitlesEnabled"
         static let globalOffsetMs = "lyricsGlobalOffsetMs.v1"
         static let perTrackOffsetsMs = "lyricsPerTrackOffsetsMs.v1"
@@ -29,8 +126,27 @@ final class LyricsPreferences {
     static let minGlobalOffsetMs = -5_000
     static let maxGlobalOffsetMs = 5_000
 
-    var geniusTranslateToRussian: Bool {
-        didSet { UserDefaults.standard.set(geniusTranslateToRussian, forKey: Keys.geniusTranslateToRussian) }
+    var translateGeniusAnnotations: Bool {
+        didSet {
+            UserDefaults.standard.set(translateGeniusAnnotations, forKey: Keys.translateGeniusAnnotations)
+            UserDefaults.standard.set(translateGeniusAnnotations, forKey: Keys.legacyGeniusTranslateToRussian)
+        }
+    }
+
+    /// `"auto"` to follow macOS language, or a normalized BCP-47 code such as `"ru"`, `"en"`, `"fr"`, `"ja"`.
+    var targetLanguageCode: String {
+        didSet {
+            guard targetLanguageCode != oldValue else { return }
+            UserDefaults.standard.set(targetLanguageCode, forKey: Keys.targetLanguageCode)
+            LyricsTranslationStore.shared.handleTargetLanguageChanged()
+            WordInsightStore.shared.invalidateAll()
+        }
+    }
+
+    var effectiveTargetLanguage: String {
+        targetLanguageCode == LyricsLanguageCatalog.autoCode
+            ? LyricsLanguageCatalog.systemLanguageCode()
+            : LyricsLanguageCatalog.normalize(targetLanguageCode)
     }
 
     var dualSubtitlesEnabled: Bool {
@@ -54,7 +170,12 @@ final class LyricsPreferences {
 
     private init() {
         let defaults = UserDefaults.standard
-        geniusTranslateToRussian = defaults.object(forKey: Keys.geniusTranslateToRussian) as? Bool ?? true
+        if let saved = defaults.object(forKey: Keys.translateGeniusAnnotations) as? Bool {
+            translateGeniusAnnotations = saved
+        } else {
+            translateGeniusAnnotations = defaults.object(forKey: Keys.legacyGeniusTranslateToRussian) as? Bool ?? true
+        }
+        targetLanguageCode = defaults.string(forKey: Keys.targetLanguageCode) ?? LyricsLanguageCatalog.autoCode
         dualSubtitlesEnabled = defaults.object(forKey: Keys.dualSubtitlesEnabled) as? Bool ?? false
         globalOffsetMs = max(
             Self.minGlobalOffsetMs,
@@ -113,13 +234,14 @@ final class LyricsPreferences {
     }
 }
 
-/// Lightweight O(n) estimator that approximates Russian dual-subtitle width and line count from
-/// the English source text so skeletons closely match final rendered dimensions.
+/// Lightweight O(n) estimator that approximates dual-subtitle width and line count from
+/// the source text and target language family so skeletons closely match final rendered dimensions.
 enum LyricsTranslationEstimator {
     static func estimateLineWidths(
         for sourceText: String,
         maxWidth: CGFloat,
         fontSize: CGFloat,
+        targetLanguage: String = "ru",
     ) -> [CGFloat] {
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -137,18 +259,29 @@ enum LyricsTranslationEstimator {
             }
         }
 
+        let target = LyricsLanguageCatalog.normalize(targetLanguage)
         let avgWordLen = Double(charCount) / Double(max(wordCount, 1))
-        // Short function-word English phrases expand more in Russian (~1.22x) than Latinate terms (~1.07x).
-        let expansion: Double = if avgWordLen < 4.3 {
-            1.22
-        } else if avgWordLen > 6.5 {
-            1.07
+        let expansion: Double
+        let glyphFactor: Double
+        if LyricsLanguageCatalog.isCJK(target) {
+            expansion = 0.52
+            glyphFactor = 0.94
+        } else if target == "en" || target == "nl" || target == "sv" || target == "tr" {
+            expansion = avgWordLen < 4.3 ? 1.0 : 0.92
+            glyphFactor = 0.54
         } else {
-            1.15
+            expansion = if avgWordLen < 4.3 {
+                1.20
+            } else if avgWordLen > 6.5 {
+                1.07
+            } else {
+                1.14
+            }
+            glyphFactor = 0.56
         }
 
         let estimatedChars = Double(charCount) * expansion
-        let glyphAdvance = Double(fontSize) * 0.56
+        let glyphAdvance = Double(fontSize) * glyphFactor
         let estimatedTotalWidth = max(Double(fontSize) * 3.2, estimatedChars * glyphAdvance)
 
         let usableWidth = max(Double(maxWidth), Double(fontSize) * 6.0)
@@ -193,17 +326,24 @@ enum LyricsTranslationEstimator {
     }
 }
 
-/// Caches Russian translations of lyric lines & Genius annotations across memory + disk.
+/// Caches multilingual translations of lyric lines & Genius annotations across memory + disk,
+/// keyed by `source->target|text` on disk with an O(1) `(target, text)` lookup index for SwiftUI rows.
 @MainActor
 @Observable
 final class LyricsTranslationStore {
     static let shared = LyricsTranslationStore()
 
+    /// Primary persisted maps keyed by `"\(source)->\(target)|\(text)"`.
     private(set) var lineTranslations: [String: String] = [:]
     private(set) var textTranslations: [String: String] = [:]
+    /// Secondary in-memory index keyed by `"\(target)|\(trimmed)"` for O(1) row lookups without per-row NLP.
+    private var lineByTargetAndText: [String: String] = [:]
+    private(set) var detectedSourceByTrackId: [String: String] = [:]
     private(set) var failedLines: Set<String> = []
     private(set) var activeSongTrackIds: Set<String> = []
-    private(set) var applePackNeedsDownloadForSource: String?
+    private(set) var applePackNeedsDownloadPair: TranslationLanguagePair?
+    /// Incremented whenever the user changes target language so views re-trigger cleanly.
+    private(set) var targetLanguageRevision: UInt64 = 0
 
     private var inFlightLines: Set<String> = []
     private var inFlightTexts: Set<String> = []
@@ -219,6 +359,7 @@ final class LyricsTranslationStore {
             guard let self else { return }
             for (k, v) in loaded.lines where self.lineTranslations[k] == nil {
                 self.lineTranslations[k] = v
+                self.indexLineLookup(cacheKey: k, value: v)
             }
             if let order = loaded.lineOrder, !order.isEmpty {
                 var seen = Set<String>()
@@ -246,11 +387,23 @@ final class LyricsTranslationStore {
         }
     }
 
+    func handleTargetLanguageChanged() {
+        for task in songBatchTasks.values {
+            task.cancel()
+        }
+        songBatchTasks.removeAll()
+        activeSongTrackIds.removeAll()
+        failedLines.removeAll()
+        applePackNeedsDownloadPair = nil
+        targetLanguageRevision &+= 1
+    }
+
     func clearDiskAndMemoryCache() {
         diskSaveTask?.cancel()
         diskSaveTask = nil
         lineTranslations.removeAll()
         textTranslations.removeAll()
+        lineByTargetAndText.removeAll()
         lineOrder.removeAll()
         textOrder.removeAll()
         failedLines.removeAll()
@@ -266,8 +419,29 @@ final class LyricsTranslationStore {
         if let pruned {
             lineTranslations = pruned.lines
             textTranslations = pruned.texts
+            rebuildLineLookupIndex()
             lineOrder = pruned.lineOrder ?? Array(pruned.lines.keys)
             textOrder = pruned.textOrder ?? Array(pruned.texts.keys)
+        }
+    }
+
+    nonisolated static func pairCacheKey(source: String, target: String, payload: String) -> String {
+        "\(LyricsLanguageCatalog.normalize(source))->\(LyricsLanguageCatalog.normalize(target))|\(payload)"
+    }
+
+    private func indexLineLookup(cacheKey: String, value: String) {
+        guard let pipeIdx = cacheKey.firstIndex(of: "|"),
+              let arrowRange = cacheKey[..<pipeIdx].range(of: "->")
+        else { return }
+        let target = String(cacheKey[arrowRange.upperBound ..< pipeIdx])
+        let text = String(cacheKey[cacheKey.index(after: pipeIdx)...])
+        lineByTargetAndText["\(target)|\(text)"] = value
+    }
+
+    private func rebuildLineLookupIndex() {
+        lineByTargetAndText.removeAll(keepingCapacity: true)
+        for (k, v) in lineTranslations {
+            indexLineLookup(cacheKey: k, value: v)
         }
     }
 
@@ -293,72 +467,192 @@ final class LyricsTranslationStore {
         }
     }
 
-    nonisolated static func isLikelyRussian(_ text: String) -> Bool {
+    nonisolated static func detectLanguageCode(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else { return "en" }
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(trimmed)
-        if recognizer.dominantLanguage == .russian {
+        if let lang = recognizer.dominantLanguage, lang != .undetermined {
+            return LyricsLanguageCatalog.normalize(lang.rawValue)
+        }
+        // Script fallback when NaturalLanguage is unsure on very short lyric fragments.
+        var cyrillic = 0
+        var hangul = 0
+        var kana = 0
+        var han = 0
+        var arabic = 0
+        var hebrew = 0
+        var greek = 0
+        var thai = 0
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (0x0400 ... 0x04FF).contains(v) { cyrillic += 1 }
+            else if (0xAC00 ... 0xD7AF).contains(v) || (0x1100 ... 0x11FF).contains(v) { hangul += 1 }
+            else if (0x3040 ... 0x30FF).contains(v) { kana += 1 }
+            else if (0x4E00 ... 0x9FFF).contains(v) { han += 1 }
+            else if (0x0600 ... 0x06FF).contains(v) { arabic += 1 }
+            else if (0x0590 ... 0x05FF).contains(v) { hebrew += 1 }
+            else if (0x0370 ... 0x03FF).contains(v) { greek += 1 }
+            else if (0x0E00 ... 0x0E7F).contains(v) { thai += 1 }
+        }
+        if kana > 0 { return "ja" }
+        if hangul > 0 { return "ko" }
+        if han > 0 { return "zh-Hans" }
+        if cyrillic > 0 { return "ru" }
+        if arabic > 0 { return "ar" }
+        if hebrew > 0 { return "he" }
+        if greek > 0 { return "el" }
+        if thai > 0 { return "th" }
+        return "en"
+    }
+
+    /// Samples lines from the start, middle, and end so bilingual songs aren't misclassified by one verse.
+    nonisolated static func detectTrackLanguage(from texts: [String]) -> String {
+        guard !texts.isEmpty else { return "en" }
+        let maxSamples = 9
+        let sampled: [String]
+        if texts.count <= maxSamples {
+            sampled = texts
+        } else {
+            let stride = max(1, texts.count / maxSamples)
+            sampled = Swift.stride(from: 0, to: texts.count, by: stride).prefix(maxSamples).map { texts[$0] }
+        }
+        let combined = sampled.joined(separator: " ")
+        return detectLanguageCode(combined)
+    }
+
+    /// Checks whether `text` is already in `target` (safe for click-card & async contexts).
+    nonisolated static func isSameLanguage(_ text: String, target: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let normalizedTarget = LyricsLanguageCatalog.normalize(target)
+        if isLikelyTargetScriptFast(trimmed, target: normalizedTarget) {
             return true
         }
-        let cyrillicCount = trimmed.unicodeScalars.filter { (0x0400 ... 0x04FF).contains($0.value) }.count
-        return cyrillicCount * 2 > max(trimmed.count, 1)
-    }
-
-    nonisolated static func detectLanguageCode(_ text: String) -> String {
         let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        guard let lang = recognizer.dominantLanguage else { return "en" }
-        switch lang {
-        case .russian: return "ru"
-        case .spanish: return "es"
-        case .french: return "fr"
-        case .german: return "de"
-        case .italian: return "it"
-        case .portuguese: return "pt"
-        case .japanese: return "ja"
-        case .korean: return "ko"
-        case .simplifiedChinese, .traditionalChinese: return "zh"
-        case .ukrainian: return "uk"
-        case .polish: return "pl"
-        case .turkish: return "tr"
-        default: return "en"
+        recognizer.processString(trimmed)
+        guard let dominant = recognizer.dominantLanguage, dominant != .undetermined else {
+            return false
         }
-    }
-
-    func translation(forLineText text: String) -> String? {
-        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lineTranslations[key]
+        let detected = LyricsLanguageCatalog.normalize(dominant.rawValue)
+        if detected == normalizedTarget {
+            let confidence = recognizer.languageHypotheses(withMaximum: 2)[dominant] ?? 0
+            return confidence >= 0.60
+        }
+        // Treat Simplified/Traditional Chinese as same only if exact variant matches.
+        return false
     }
 
     /// Zero-allocation Unicode script check safe to call in SwiftUI view bodies.
-    nonisolated static func isLikelyRussianFast(_ text: String) -> Bool {
-        var cyrillic = 0
+    /// Returns true only for unambiguous non-Latin scripts; Latin languages rely on track-level detection.
+    nonisolated static func isLikelyTargetScriptFast(_ text: String, target: String) -> Bool {
+        let norm = LyricsLanguageCatalog.normalize(target)
+        var targetHits = 0
+        var kana = 0
+        var hangul = 0
         var letters = 0
         for scalar in text.unicodeScalars {
-            if (0x0400 ... 0x04FF).contains(scalar.value) {
-                cyrillic += 1
+            let v = scalar.value
+            let isLetter = CharacterSet.letters.contains(scalar)
+            if (0x3040 ... 0x30FF).contains(v) {
+                kana += 1
                 letters += 1
-            } else if CharacterSet.letters.contains(scalar) {
+                if norm == "ja" { targetHits += 1 }
+            } else if (0xAC00 ... 0xD7AF).contains(v) || (0x1100 ... 0x11FF).contains(v) {
+                hangul += 1
+                letters += 1
+                if norm == "ko" { targetHits += 1 }
+            } else if (0x4E00 ... 0x9FFF).contains(v) {
+                letters += 1
+                if norm == "zh-Hans" || norm == "zh-Hant" || norm == "ja" { targetHits += 1 }
+            } else if (0x0400 ... 0x04FF).contains(v) {
+                letters += 1
+                if norm == "ru" || norm == "uk" { targetHits += 1 }
+            } else if (0x0600 ... 0x06FF).contains(v) {
+                letters += 1
+                if norm == "ar" { targetHits += 1 }
+            } else if (0x0590 ... 0x05FF).contains(v) {
+                letters += 1
+                if norm == "he" { targetHits += 1 }
+            } else if (0x0370 ... 0x03FF).contains(v) {
+                letters += 1
+                if norm == "el" { targetHits += 1 }
+            } else if (0x0E00 ... 0x0E7F).contains(v) {
+                letters += 1
+                if norm == "th" { targetHits += 1 }
+            } else if isLetter {
                 letters += 1
             }
         }
-        return letters > 0 && cyrillic * 2 > letters
-    }
-
-    func shouldShowDualSkeleton(for text: String) -> Bool {
-        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !Self.isLikelyRussianFast(key) else { return false }
-        return lineTranslations[key] == nil && !failedLines.contains(key)
-    }
-
-    func isLinePendingTranslation(_ text: String, trackId: String?) -> Bool {
-        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !Self.isLikelyRussianFast(key) else { return false }
-        if lineTranslations[key] != nil || failedLines.contains(key) {
+        guard letters > 0 else { return false }
+        switch norm {
+        case "ru", "uk", "ar", "he", "el", "th":
+            return targetHits * 2 > letters
+        case "ko":
+            return hangul * 3 > letters
+        case "ja":
+            return kana > 0 || (targetHits * 2 > letters && hangul == 0)
+        case "zh-Hans", "zh-Hant":
+            return targetHits * 2 > letters && kana == 0 && hangul == 0
+        default:
             return false
         }
-        if inFlightLines.contains(key) {
+    }
+
+    func translation(forLineText text: String, trackId: String? = nil, targetCode: String? = nil) -> String? {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        if let trackId, let source = detectedSourceByTrackId[trackId] {
+            if source == target && !hasNonTargetScript(key, target: target) {
+                return nil
+            }
+            if let exact = lineTranslations[Self.pairCacheKey(source: source, target: target, payload: key)] {
+                return exact
+            }
+        }
+        return lineByTargetAndText["\(target)|\(key)"]
+    }
+
+    private nonisolated func hasNonTargetScript(_ text: String, target: String) -> Bool {
+        let norm = LyricsLanguageCatalog.normalize(target)
+        var latin = 0
+        var cyrillic = 0
+        var cjk = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x0041 ... 0x024F).contains(v) { latin += 1 }
+            else if (0x0400 ... 0x04FF).contains(v) { cyrillic += 1 }
+            else if (0x3040 ... 0x30FF).contains(v) || (0x4E00 ... 0x9FFF).contains(v) || (0xAC00 ... 0xD7AF).contains(v) { cjk += 1 }
+        }
+        switch norm {
+        case "ru", "uk": return (latin + cjk) > cyrillic
+        case "ja", "ko", "zh-Hans", "zh-Hant": return (latin + cyrillic) > cjk
+        default: return (cyrillic + cjk) > latin
+        }
+    }
+
+    func shouldShowDualSkeleton(for text: String, trackId: String? = nil, targetCode: String? = nil) -> Bool {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        guard !Self.isLikelyTargetScriptFast(key, target: target) else { return false }
+        if let trackId, let source = detectedSourceByTrackId[trackId], source == target, !hasNonTargetScript(key, target: target) {
+            return false
+        }
+        let failKey = "\(target)|\(key)"
+        return translation(forLineText: key, trackId: trackId, targetCode: target) == nil && !failedLines.contains(failKey)
+    }
+
+    func isLinePendingTranslation(_ text: String, trackId: String?, targetCode: String? = nil) -> Bool {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        guard !Self.isLikelyTargetScriptFast(key, target: target) else { return false }
+        if translation(forLineText: key, trackId: trackId, targetCode: target) != nil || failedLines.contains("\(target)|\(key)") {
+            return false
+        }
+        if inFlightLines.contains("\(target)|\(key)") {
             return true
         }
         if let trackId, activeSongTrackIds.contains(trackId) {
@@ -367,89 +661,120 @@ final class LyricsTranslationStore {
         return false
     }
 
-    func translatedAnnotation(forKey key: String) -> String? {
-        textTranslations[key]
+    func translatedAnnotation(forKey baseKey: String, source: String, target: String) -> String? {
+        textTranslations[Self.pairCacheKey(source: source, target: target, payload: baseKey)]
     }
 
-    func markApplePackInstalled(sourceCode: String) {
-        if applePackNeedsDownloadForSource == sourceCode {
-            applePackNeedsDownloadForSource = nil
+    func markApplePackInstalled(pair: TranslationLanguagePair) {
+        if applePackNeedsDownloadPair == pair {
+            applePackNeedsDownloadPair = nil
         }
         Task {
-            await LyricsTranslatorBackend.shared.invalidateAvailability(from: sourceCode, to: "ru")
+            await LyricsTranslatorBackend.shared.invalidateAvailability(from: pair.source, to: pair.target)
         }
     }
 
-    func ensureLineTranslated(_ text: String, sourceHint: String? = nil) async -> String? {
+    func ensureLineTranslated(_ text: String, sourceHint: String? = nil, targetCode: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !Self.isLikelyRussianFast(trimmed) else { return nil }
-        if let cached = lineTranslations[trimmed] {
-            touchLineLRU(trimmed)
+        guard !trimmed.isEmpty else { return nil }
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        let source = LyricsLanguageCatalog.normalize(sourceHint ?? Self.detectLanguageCode(trimmed))
+        if source == target { return nil }
+
+        let fullKey = Self.pairCacheKey(source: source, target: target, payload: trimmed)
+        let failKey = "\(target)|\(trimmed)"
+        if let cached = lineTranslations[fullKey] {
+            touchLineLRU(fullKey)
             return cached
         }
-        if inFlightLines.contains(trimmed) {
+        if inFlightLines.contains(failKey) {
             for _ in 0 ..< 30 {
                 try? await Task.sleep(for: .milliseconds(60))
-                if let cached = lineTranslations[trimmed] { return cached }
-                if !inFlightLines.contains(trimmed) { break }
+                if let cached = lineTranslations[fullKey] { return cached }
+                if !inFlightLines.contains(failKey) { break }
             }
-            return lineTranslations[trimmed]
+            return lineTranslations[fullKey]
         }
 
-        inFlightLines.insert(trimmed)
-        defer { inFlightLines.remove(trimmed) }
+        inFlightLines.insert(failKey)
+        defer { inFlightLines.remove(failKey) }
 
-        let langCode = sourceHint ?? Self.detectLanguageCode(trimmed)
-        if let translated = await LyricsTranslatorBackend.shared.translate(trimmed, from: langCode, to: "ru") {
-            failedLines.remove(trimmed)
-            lineTranslations[trimmed] = translated
-            touchLineLRU(trimmed)
+        if let translated = await LyricsTranslatorBackend.shared.translate(trimmed, from: source, to: target) {
+            failedLines.remove(failKey)
+            lineTranslations[fullKey] = translated
+            lineByTargetAndText[failKey] = translated
+            touchLineLRU(fullKey)
             scheduleDiskPersist()
             return translated
         }
-        failedLines.insert(trimmed)
+        failedLines.insert(failKey)
         return nil
     }
 
     func ensureSongTranslated(trackId: String, lines: [TimedLyricLine], priorityIndex: Int? = nil) {
-        guard songBatchTasks[trackId] == nil else { return }
+        let target = LyricsPreferences.shared.effectiveTargetLanguage
+        let taskKey = "\(trackId)|\(target)"
+        guard songBatchTasks[taskKey] == nil else { return }
+
+        let nonInstrumentalTexts = lines.compactMap { line -> String? in
+            guard !line.isInstrumental else { return nil }
+            let trimmed = line.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard !nonInstrumentalTexts.isEmpty else { return }
+
+        let trackSource = Self.detectTrackLanguage(from: nonInstrumentalTexts)
+        detectedSourceByTrackId[trackId] = trackSource
 
         let indexedTranslatable = lines.enumerated().compactMap { index, line -> (index: Int, text: String)? in
             guard !line.isInstrumental else { return nil }
             let trimmed = line.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !Self.isLikelyRussianFast(trimmed) else { return nil }
+            guard !trimmed.isEmpty, !Self.isLikelyTargetScriptFast(trimmed, target: target) else { return nil }
+            if trackSource == target && !hasNonTargetScript(trimmed, target: target) {
+                return nil
+            }
             return (index, trimmed)
         }
-        guard !indexedTranslatable.isEmpty else { return }
+        guard !indexedTranslatable.isEmpty else {
+            applePackNeedsDownloadPair = nil
+            return
+        }
 
         // Deduplicate lines while keeping the earliest occurrence index for priority ordering.
         var seen = Set<String>()
         let uniqueIndexed = indexedTranslatable.filter { seen.insert($0.text).inserted }
-        let sample = uniqueIndexed.prefix(6).map(\.text).joined(separator: " ")
-        let sourceHint = Self.detectLanguageCode(sample)
-        guard sourceHint != "ru" else { return }
+        let sourceHint = trackSource == target
+            ? Self.detectTrackLanguage(from: uniqueIndexed.map(\.text))
+            : trackSource
+        guard sourceHint != target else {
+            applePackNeedsDownloadPair = nil
+            return
+        }
 
-        let pendingIndexed = uniqueIndexed.filter { lineTranslations[$0.text] == nil }
+        let pendingIndexed = uniqueIndexed.filter {
+            lineTranslations[Self.pairCacheKey(source: sourceHint, target: target, payload: $0.text)] == nil
+        }
         guard !pendingIndexed.isEmpty else { return }
 
         let orderedPending = Self.prioritize(pendingIndexed, around: priorityIndex ?? 0)
         for item in orderedPending {
-            failedLines.remove(item)
+            failedLines.remove("\(target)|\(item)")
         }
 
+        let pair = TranslationLanguagePair(source: sourceHint, target: target)
         activeSongTrackIds.insert(trackId)
-        songBatchTasks[trackId] = Task { [weak self] in
+        songBatchTasks[taskKey] = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.songBatchTasks[trackId] = nil
+                self.songBatchTasks[taskKey] = nil
                 self.activeSongTrackIds.remove(trackId)
             }
 
-            let status = await LyricsTranslatorBackend.shared.availabilityStatus(from: sourceHint, to: "ru")
+            let status = await LyricsTranslatorBackend.shared.availabilityStatus(from: sourceHint, to: target)
             if status == .supported {
-                self.applePackNeedsDownloadForSource = sourceHint
-            } else if status == .installed, self.applePackNeedsDownloadForSource == sourceHint {
-                self.applePackNeedsDownloadForSource = nil
+                self.applePackNeedsDownloadPair = pair
+            } else if status == .installed, self.applePackNeedsDownloadPair == pair {
+                self.applePackNeedsDownloadPair = nil
             }
 
             // Fast path: stream on-device Apple Translation wave-by-wave starting at priority lines.
@@ -458,89 +783,106 @@ final class LyricsTranslationStore {
                 let firstWave = Array(orderedPending[..<firstWaveCount])
                 let remainder = Array(orderedPending[firstWaveCount...])
 
-                let firstOk = await self.streamOnDevice(firstWave, sourceHint: sourceHint)
+                let firstOk = await self.streamOnDevice(firstWave, sourceHint: sourceHint, targetCode: target)
                 if !remainder.isEmpty, !Task.isCancelled, firstOk {
                     for start in stride(from: 0, to: remainder.count, by: 20) {
                         if Task.isCancelled { return }
                         let chunk = Array(remainder[start ..< min(start + 20, remainder.count)])
-                        _ = await self.streamOnDevice(chunk, sourceHint: sourceHint)
+                        _ = await self.streamOnDevice(chunk, sourceHint: sourceHint, targetCode: target)
                     }
                 }
                 if firstOk {
-                    self.markRemainingFailedIfUntranslated(orderedPending)
+                    self.markRemainingFailedIfUntranslated(orderedPending, sourceHint: sourceHint, targetCode: target)
                     self.scheduleDiskPersist()
                     return
                 }
             }
 
-            // Online fallback: batched MyMemory requests (up to ~380 chars per request) for 4-6x speedup.
-            let batches = Self.packBatches(orderedPending, maxBatchChars: 380)
+            // Online fallback: batched Google GTX first (fast, no tight anonymous quota), then MyMemory.
+            let batches = Self.packBatches(orderedPending, maxBatchChars: 420)
             for batch in batches {
                 if Task.isCancelled { return }
                 let translatedMap = await LyricsTranslatorBackend.shared.translateBatchFallback(
                     batch,
                     from: sourceHint,
-                    to: "ru",
+                    to: target,
                 )
                 let span = PerfProbe.beginSpan("Lyrics.translateBatch", detail: "\(translatedMap.count) lines")
                 if !translatedMap.isEmpty {
                     var nextFailed = self.failedLines
                     var nextTranslations = self.lineTranslations
-                    for (orig, ru) in translatedMap {
-                        nextFailed.remove(orig)
-                        nextTranslations[orig] = ru
-                        self.touchLineLRU(orig)
+                    var nextIndex = self.lineByTargetAndText
+                    for (orig, translated) in translatedMap {
+                        let fullKey = Self.pairCacheKey(source: sourceHint, target: target, payload: orig)
+                        let failKey = "\(target)|\(orig)"
+                        nextFailed.remove(failKey)
+                        nextTranslations[fullKey] = translated
+                        nextIndex[failKey] = translated
+                        self.touchLineLRU(fullKey)
                     }
                     self.failedLines = nextFailed
                     self.lineTranslations = nextTranslations
+                    self.lineByTargetAndText = nextIndex
                 }
                 PerfProbe.endSpan(span)
             }
-            self.markRemainingFailedIfUntranslated(orderedPending)
+            self.markRemainingFailedIfUntranslated(orderedPending, sourceHint: sourceHint, targetCode: target)
             self.scheduleDiskPersist()
         }
     }
 
-    private func streamOnDevice(_ lines: [String], sourceHint: String) async -> Bool {
+    private func streamOnDevice(_ lines: [String], sourceHint: String, targetCode: String) async -> Bool {
         guard !lines.isEmpty else { return true }
         var pendingBuffer: [(String, String)] = []
-        let ok = await LyricsTranslatorBackend.shared.streamBatchOnDevice(lines, from: sourceHint, to: "ru") { [weak self] orig, ru in
+        let ok = await LyricsTranslatorBackend.shared.streamBatchOnDevice(lines, from: sourceHint, to: targetCode) { [weak self] orig, translated in
             guard let self else { return }
-            pendingBuffer.append((orig, ru))
+            pendingBuffer.append((orig, translated))
             if pendingBuffer.count >= 6 {
                 let batch = pendingBuffer
                 pendingBuffer.removeAll(keepingCapacity: true)
                 var nextFailed = self.failedLines
                 var nextTranslations = self.lineTranslations
+                var nextIndex = self.lineByTargetAndText
                 for (o, r) in batch {
-                    nextFailed.remove(o)
-                    nextTranslations[o] = r
-                    self.touchLineLRU(o)
+                    let fullKey = Self.pairCacheKey(source: sourceHint, target: targetCode, payload: o)
+                    let failKey = "\(targetCode)|\(o)"
+                    nextFailed.remove(failKey)
+                    nextTranslations[fullKey] = r
+                    nextIndex[failKey] = r
+                    self.touchLineLRU(fullKey)
                 }
                 self.failedLines = nextFailed
                 self.lineTranslations = nextTranslations
+                self.lineByTargetAndText = nextIndex
             }
         }
         if !pendingBuffer.isEmpty {
             var nextFailed = failedLines
             var nextTranslations = lineTranslations
+            var nextIndex = lineByTargetAndText
             for (o, r) in pendingBuffer {
-                nextFailed.remove(o)
-                nextTranslations[o] = r
-                touchLineLRU(o)
+                let fullKey = Self.pairCacheKey(source: sourceHint, target: targetCode, payload: o)
+                let failKey = "\(targetCode)|\(o)"
+                nextFailed.remove(failKey)
+                nextTranslations[fullKey] = r
+                nextIndex[failKey] = r
+                touchLineLRU(fullKey)
             }
             failedLines = nextFailed
             lineTranslations = nextTranslations
+            lineByTargetAndText = nextIndex
         }
         return ok
     }
 
-    private func markRemainingFailedIfUntranslated(_ lines: [String]) {
-        let missing = lines.filter { lineTranslations[$0] == nil }
+    private func markRemainingFailedIfUntranslated(_ lines: [String], sourceHint: String, targetCode: String) {
+        let missing = lines.filter {
+            lineTranslations[Self.pairCacheKey(source: sourceHint, target: targetCode, payload: $0)] == nil
+        }
         guard !missing.isEmpty else { return }
         var nextFailed = failedLines
         for line in missing {
-            nextFailed.insert(line)
+            nextFailed.insert("\(targetCode)|\(line)")
         }
         failedLines = nextFailed
     }
@@ -588,31 +930,34 @@ final class LyricsTranslationStore {
         return batches
     }
 
-    func ensureLongTextTranslated(_ text: String, cacheKey: String) async -> String? {
+    func ensureLongTextTranslated(_ text: String, cacheKey: String, sourceHint: String? = nil, targetCode: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if Self.isLikelyRussianFast(trimmed) { return trimmed }
-        if let cached = textTranslations[cacheKey] { return cached }
-        if inFlightTexts.contains(cacheKey) {
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        let source = LyricsLanguageCatalog.normalize(sourceHint ?? Self.detectLanguageCode(trimmed))
+        if source == target { return nil }
+
+        let fullKey = Self.pairCacheKey(source: source, target: target, payload: cacheKey)
+        if let cached = textTranslations[fullKey] { return cached }
+        if inFlightTexts.contains(fullKey) {
             for _ in 0 ..< 40 {
                 try? await Task.sleep(for: .milliseconds(75))
-                if let cached = textTranslations[cacheKey] { return cached }
-                if !inFlightTexts.contains(cacheKey) { break }
+                if let cached = textTranslations[fullKey] { return cached }
+                if !inFlightTexts.contains(fullKey) { break }
             }
-            return textTranslations[cacheKey]
+            return textTranslations[fullKey]
         }
 
-        inFlightTexts.insert(cacheKey)
-        defer { inFlightTexts.remove(cacheKey) }
+        inFlightTexts.insert(fullKey)
+        defer { inFlightTexts.remove(fullKey) }
 
-        let sourceHint = Self.detectLanguageCode(trimmed)
         let pieces = Self.splitBySentences(trimmed, maxChunkLength: 420)
         var results = Array<String?>(repeating: nil, count: pieces.count)
 
         await withTaskGroup(of: (Int, String?).self) { group in
             for (index, piece) in pieces.enumerated() {
                 group.addTask {
-                    let translated = await LyricsTranslatorBackend.shared.translate(piece, from: sourceHint, to: "ru")
+                    let translated = await LyricsTranslatorBackend.shared.translate(piece, from: source, to: target)
                     return (index, translated)
                 }
             }
@@ -622,9 +967,9 @@ final class LyricsTranslationStore {
         }
 
         let combined = results.compactMap(\.self).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !combined.isEmpty {
-            textTranslations[cacheKey] = combined
-            touchTextLRU(cacheKey)
+        if !combined.isEmpty, combined.caseInsensitiveCompare(trimmed) != .orderedSame {
+            textTranslations[fullKey] = combined
+            touchTextLRU(fullKey)
             scheduleDiskPersist()
             return combined
         }
@@ -772,8 +1117,11 @@ private actor LyricsTranslatorBackend {
         return translationSession
     }
 
-    func warmUpEnglishToRussianIfInstalled() async {
-        _ = await warmInstalledSession(from: "en", to: "ru")
+    func warmUpIfInstalled(from sourceCode: String, to targetCode: String) async {
+        _ = await warmInstalledSession(
+            from: LyricsLanguageCatalog.normalize(sourceCode),
+            to: LyricsLanguageCatalog.normalize(targetCode),
+        )
     }
 
     func streamBatchOnDevice(
@@ -842,11 +1190,14 @@ private actor LyricsTranslatorBackend {
 
     private func translateViaGoogleGTX(_ text: String, from sourceCode: String, to targetCode: String) async -> String? {
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
-        let src = sourceCode == targetCode ? "auto" : sourceCode
+        let normSrc = LyricsLanguageCatalog.normalize(sourceCode)
+        let normTgt = LyricsLanguageCatalog.normalize(targetCode)
+        let src = normSrc == normTgt ? "auto" : LyricsLanguageCatalog.googleCode(for: normSrc)
+        let tgt = LyricsLanguageCatalog.googleCode(for: normTgt)
         components?.queryItems = [
             URLQueryItem(name: "client", value: "gtx"),
             URLQueryItem(name: "sl", value: src),
-            URLQueryItem(name: "tl", value: targetCode),
+            URLQueryItem(name: "tl", value: tgt),
             URLQueryItem(name: "dt", value: "t"),
             URLQueryItem(name: "q", value: text),
         ]
@@ -878,25 +1229,43 @@ private actor LyricsTranslatorBackend {
         }
     }
 
-    /// Batches multiple short lines into one MyMemory call via indexed line markers, falling back
-    /// to per-line parallel requests if marker alignment fails.
+    /// Batches multiple short lines into one Google GTX call via indexed markers, falling back to
+    /// MyMemory batch and then per-line parallel requests if marker alignment fails.
     func translateBatchFallback(_ lines: [String], from sourceCode: String, to targetCode: String) async -> [String: String] {
         guard !lines.isEmpty else { return [:] }
         if lines.count == 1, let single = lines.first {
-            if let ru = await translateViaMyMemory(single, from: sourceCode, to: targetCode) {
-                return [single: ru]
+            if let gtx = await translateViaGoogleGTX(single, from: sourceCode, to: targetCode) {
+                return [single: gtx]
+            }
+            if let mm = await translateViaMyMemory(single, from: sourceCode, to: targetCode) {
+                return [single: mm]
             }
             return [:]
         }
 
         let taggedPayload = lines.enumerated().map { "[\($0.offset + 1)] \($0.element)" }.joined(separator: "\n")
-        if let translatedBlock = await translateViaMyMemory(taggedPayload, from: sourceCode, to: targetCode) {
-            let parsed = Self.parseTaggedBatch(translatedBlock, expectedCount: lines.count)
+        if let gtxBlock = await translateViaGoogleGTX(taggedPayload, from: sourceCode, to: targetCode) {
+            let parsed = Self.parseTaggedBatch(gtxBlock, expectedCount: lines.count)
             if parsed.count == lines.count {
                 var result: [String: String] = [:]
                 for (index, orig) in lines.enumerated() {
-                    if let ru = parsed[index + 1], !ru.isEmpty {
-                        result[orig] = ru
+                    if let translated = parsed[index + 1], !translated.isEmpty {
+                        result[orig] = translated
+                    }
+                }
+                if result.count == lines.count {
+                    return result
+                }
+            }
+        }
+
+        if let mmBlock = await translateViaMyMemory(taggedPayload, from: sourceCode, to: targetCode) {
+            let parsed = Self.parseTaggedBatch(mmBlock, expectedCount: lines.count)
+            if parsed.count == lines.count {
+                var result: [String: String] = [:]
+                for (index, orig) in lines.enumerated() {
+                    if let translated = parsed[index + 1], !translated.isEmpty {
+                        result[orig] = translated
                     }
                 }
                 if result.count == lines.count {
@@ -910,12 +1279,15 @@ private actor LyricsTranslatorBackend {
         await withTaskGroup(of: (String, String?).self) { group in
             for line in lines {
                 group.addTask {
-                    let ru = await self.translateViaMyMemory(line, from: sourceCode, to: targetCode)
-                    return (line, ru)
+                    if let gtx = await self.translateViaGoogleGTX(line, from: sourceCode, to: targetCode) {
+                        return (line, gtx)
+                    }
+                    let mm = await self.translateViaMyMemory(line, from: sourceCode, to: targetCode)
+                    return (line, mm)
                 }
             }
-            for await (orig, ru) in group {
-                if let ru { fallback[orig] = ru }
+            for await (orig, translated) in group {
+                if let translated { fallback[orig] = translated }
             }
         }
         return fallback
@@ -941,10 +1313,13 @@ private actor LyricsTranslatorBackend {
 
     private func translateViaMyMemory(_ text: String, from sourceCode: String, to targetCode: String) async -> String? {
         var components = URLComponents(string: "https://api.mymemory.translated.net/get")
-        let src = sourceCode == targetCode ? "en" : sourceCode
+        let normSrc = LyricsLanguageCatalog.normalize(sourceCode)
+        let normTgt = LyricsLanguageCatalog.normalize(targetCode)
+        let src = LyricsLanguageCatalog.myMemoryCode(for: normSrc == normTgt ? "en" : normSrc)
+        let tgt = LyricsLanguageCatalog.myMemoryCode(for: normTgt)
         components?.queryItems = [
             URLQueryItem(name: "q", value: text),
-            URLQueryItem(name: "langpair", value: "\(src)|\(targetCode)"),
+            URLQueryItem(name: "langpair", value: "\(src)|\(tgt)"),
         ]
         guard let url = components?.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 6)
@@ -973,10 +1348,13 @@ private actor LyricsTranslatorBackend {
 
     func fetchMyMemoryVariants(_ text: String, from sourceCode: String, to targetCode: String) async -> (primary: String?, variants: [String], usagePairs: [(source: String, translation: String)]) {
         var components = URLComponents(string: "https://api.mymemory.translated.net/get")
-        let src = sourceCode == targetCode ? "en" : sourceCode
+        let normSrc = LyricsLanguageCatalog.normalize(sourceCode)
+        let normTgt = LyricsLanguageCatalog.normalize(targetCode)
+        let src = LyricsLanguageCatalog.myMemoryCode(for: normSrc == normTgt ? "en" : normSrc)
+        let tgt = LyricsLanguageCatalog.myMemoryCode(for: normTgt)
         components?.queryItems = [
             URLQueryItem(name: "q", value: text),
-            URLQueryItem(name: "langpair", value: "\(src)|\(targetCode)"),
+            URLQueryItem(name: "langpair", value: "\(src)|\(tgt)"),
         ]
         guard let url = components?.url else { return (nil, [], []) }
         var request = URLRequest(url: url, timeoutInterval: 6)
@@ -1033,15 +1411,15 @@ private actor LyricsTranslatorBackend {
 
 nonisolated struct WordUsageExample: Sendable, Equatable, Identifiable {
     let id: String
-    let english: String
-    let russian: String?
+    let sourceText: String
+    let translatedText: String?
 }
 
 nonisolated struct WordSense: Sendable, Equatable, Identifiable {
     let id: String
     let partOfSpeech: String
-    let definitionEn: String
-    let definitionRu: String?
+    let definitionSource: String
+    let definitionTranslated: String?
     let example: WordUsageExample?
     let synonyms: [String]
 }
@@ -1073,27 +1451,37 @@ final class WordInsightStore {
         failedKeys.removeAll()
     }
 
-    static func cacheKey(word: String, line: String) -> String {
+    static func cacheKey(word: String, line: String, sourceCode: String, targetCode: String) -> String {
         let context = Self.analyzeTokenInLine(word: word, line: line)
-        return "\(word.lowercased())|\(context.lemma ?? "")|\(context.posRaw ?? "")"
+        let s = LyricsLanguageCatalog.normalize(sourceCode)
+        let t = LyricsLanguageCatalog.normalize(targetCode)
+        return "\(s)->\(t)|\(word.lowercased())|\(context.lemma ?? "")|\(context.posRaw ?? "")"
     }
 
-    func result(for word: String, inLine line: String) -> WordInsightResult? {
-        cache[Self.cacheKey(word: word, line: line)]
+    func result(for word: String, inLine line: String, sourceCode: String, targetCode: String) -> WordInsightResult? {
+        cache[Self.cacheKey(word: word, line: line, sourceCode: sourceCode, targetCode: targetCode)]
     }
 
-    func isLoading(word: String, inLine line: String) -> Bool {
-        loadingKeys.contains(Self.cacheKey(word: word, line: line))
+    func isLoading(word: String, inLine line: String, sourceCode: String, targetCode: String) -> Bool {
+        loadingKeys.contains(Self.cacheKey(word: word, line: line, sourceCode: sourceCode, targetCode: targetCode))
     }
 
-    func didFail(word: String, inLine line: String) -> Bool {
-        failedKeys.contains(Self.cacheKey(word: word, line: line))
+    func didFail(word: String, inLine line: String, sourceCode: String, targetCode: String) -> Bool {
+        failedKeys.contains(Self.cacheKey(word: word, line: line, sourceCode: sourceCode, targetCode: targetCode))
     }
 
-    func lookupIfNeeded(word rawWord: String, inLine line: String, forceRetry: Bool = false) async {
+    func lookupIfNeeded(
+        word rawWord: String,
+        inLine line: String,
+        sourceCode: String? = nil,
+        targetCode: String? = nil,
+        forceRetry: Bool = false,
+    ) async {
         let clean = Self.sanitizeWord(rawWord)
         guard !clean.isEmpty else { return }
-        let key = Self.cacheKey(word: clean, line: line)
+        let source = LyricsLanguageCatalog.normalize(sourceCode ?? LyricsTranslationStore.detectLanguageCode(line))
+        let target = LyricsLanguageCatalog.normalize(targetCode ?? LyricsPreferences.shared.effectiveTargetLanguage)
+        let key = Self.cacheKey(word: clean, line: line, sourceCode: source, targetCode: target)
         if !forceRetry && (cache[key] != nil || failedKeys.contains(key)) { return }
         if loadingKeys.contains(key) { return }
 
@@ -1106,7 +1494,9 @@ final class WordInsightStore {
             token: clean,
             lemma: context.lemma,
             posRaw: context.posRaw,
-            posLocalizedRu: context.posRu,
+            posLocalized: context.posLocalized,
+            sourceCode: source,
+            targetCode: target,
         )
         if !built.translations.isEmpty || !built.senses.isEmpty {
             cache[key] = built
@@ -1134,7 +1524,7 @@ final class WordInsightStore {
         return cleaned
     }
 
-    private nonisolated static func analyzeTokenInLine(word: String, line: String) -> (lemma: String?, posRaw: String?, posRu: String?) {
+    private nonisolated static func analyzeTokenInLine(word: String, line: String) -> (lemma: String?, posRaw: String?, posLocalized: String?) {
         let cleanLower = word.lowercased()
         let tagger = NLTagger(tagSchemes: [.lexicalClass, .lemma])
         tagger.string = line
@@ -1160,38 +1550,38 @@ final class WordInsightStore {
         }
 
         let posRaw = matchedPOS?.rawValue.lowercased()
-        let posRu = matchedPOS.flatMap { localizePOS($0) }
-        return (matchedLemma, posRaw, posRu)
+        let posLocalized = matchedPOS.flatMap { localizePOS($0) }
+        return (matchedLemma, posRaw, posLocalized)
     }
 
     nonisolated static func localizePOS(_ tag: NLTag) -> String? {
         switch tag {
-        case .noun: "сущ."
-        case .verb: "глагол"
-        case .adjective: "прил."
-        case .adverb: "нареч."
-        case .pronoun: "мест."
-        case .preposition: "предлог"
-        case .conjunction: "союз"
-        case .determiner: "артикль"
-        case .interjection: "межд."
-        case .number: "числ."
+        case .noun: String(localized: "lyrics.pos.noun")
+        case .verb: String(localized: "lyrics.pos.verb")
+        case .adjective: String(localized: "lyrics.pos.adjective")
+        case .adverb: String(localized: "lyrics.pos.adverb")
+        case .pronoun: String(localized: "lyrics.pos.pronoun")
+        case .preposition: String(localized: "lyrics.pos.preposition")
+        case .conjunction: String(localized: "lyrics.pos.conjunction")
+        case .determiner: String(localized: "lyrics.pos.determiner")
+        case .interjection: String(localized: "lyrics.pos.interjection")
+        case .number: String(localized: "lyrics.pos.number")
         default: nil
         }
     }
 
     nonisolated static func localizePOSString(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "noun": "сущ."
-        case "verb": "глагол"
-        case "adjective": "прил."
-        case "adverb": "нареч."
-        case "pronoun": "мест."
-        case "preposition": "предлог"
-        case "conjunction": "союз"
-        case "determiner": "артикль"
-        case "interjection": "межд."
-        case "exclamation": "межд."
+        case "noun": String(localized: "lyrics.pos.noun")
+        case "verb": String(localized: "lyrics.pos.verb")
+        case "adjective": String(localized: "lyrics.pos.adjective")
+        case "adverb": String(localized: "lyrics.pos.adverb")
+        case "pronoun": String(localized: "lyrics.pos.pronoun")
+        case "preposition": String(localized: "lyrics.pos.preposition")
+        case "conjunction": String(localized: "lyrics.pos.conjunction")
+        case "determiner": String(localized: "lyrics.pos.determiner")
+        case "interjection", "exclamation": String(localized: "lyrics.pos.interjection")
+        case "number": String(localized: "lyrics.pos.number")
         default: raw
         }
     }
@@ -1222,25 +1612,38 @@ private actor WordLookupBackend {
         "ya": "you", "cause": "because",
     ]
 
-    func lookup(token: String, lemma: String?, posRaw: String?, posLocalizedRu: String?) async -> WordInsightResult {
+    func lookup(
+        token: String,
+        lemma: String?,
+        posRaw: String?,
+        posLocalized: String?,
+        sourceCode: String,
+        targetCode: String,
+    ) async -> WordInsightResult {
+        let source = LyricsLanguageCatalog.normalize(sourceCode)
+        let target = LyricsLanguageCatalog.normalize(targetCode)
         let normalizedLower = token.lowercased().replacingOccurrences(of: "’", with: "'")
-        let mappedBase = Self.contractionsMap[normalizedLower]
+        let mappedBase = source == "en" ? Self.contractionsMap[normalizedLower] : nil
         let primaryQuery = normalizedLower
         let lemmaQuery = mappedBase ?? (lemma?.caseInsensitiveCompare(normalizedLower) != .orderedSame ? lemma : nil)
 
-        // 1. Instant <1 ms local offline EN->RU FreeDict SQLite lookup when installed.
-        if let offlineDict = await OfflineDictionaryDatabase.shared.lookup(
-            primaryQuery: primaryQuery,
-            mappedBase: mappedBase,
-            lemmaQuery: lemmaQuery,
-            matchingPOS: posRaw,
-        ) {
+        // 1. Instant <1 ms local offline FreeDict SQLite lookup when this (source, target) pair is installed.
+        if let pairId = FreeDictLanguageMap.pairId(from: source, to: target),
+           let offlineDict = await OfflineDictionaryDatabase.shared.lookup(
+               pairId: pairId,
+               primaryQuery: primaryQuery,
+               mappedBase: mappedBase,
+               lemmaQuery: lemmaQuery,
+               matchingPOS: posRaw,
+               isEnglishSource: source == "en",
+           )
+        {
             return WordInsightResult(
                 token: token,
                 lookupWord: offlineDict.lookupWord,
                 lemma: lemmaQuery,
                 phonetic: offlineDict.phonetic,
-                contextualPOS: posLocalizedRu,
+                contextualPOS: posLocalized,
                 translations: offlineDict.translations,
                 senses: offlineDict.senses,
                 corpusExamples: [],
@@ -1253,28 +1656,33 @@ private actor WordLookupBackend {
             mappedBase ?? "",
         ].filter { !$0.isEmpty })) as? [String] ?? [normalizedLower]
 
-        async let gtxDict = fetchGoogleDictionary(query: mappedBase ?? primaryQuery, fallbackLemma: lemmaQuery)
-        async let dictFetch = fetchDictionary(candidates: dictCandidates)
-        async let fastRuWord = LyricsTranslatorBackend.shared.translateWithoutColdBlock(
-            mappedBase ?? primaryQuery,
-            from: "en",
-            to: "ru",
+        async let gtxDict = fetchGoogleDictionary(
+            query: mappedBase ?? primaryQuery,
+            fallbackLemma: lemmaQuery,
+            sourceCode: source,
+            targetCode: target,
         )
-        async let fastRuLemma: String? = {
+        async let dictFetch: DictAPIEntry? = source == "en" ? fetchDictionary(candidates: dictCandidates) : nil
+        async let fastWord = LyricsTranslatorBackend.shared.translateWithoutColdBlock(
+            mappedBase ?? primaryQuery,
+            from: source,
+            to: target,
+        )
+        async let fastLemma: String? = {
             if let lemmaQuery {
-                return await LyricsTranslatorBackend.shared.translateWithoutColdBlock(lemmaQuery, from: "en", to: "ru")
+                return await LyricsTranslatorBackend.shared.translateWithoutColdBlock(lemmaQuery, from: source, to: target)
             }
             return nil
         }()
 
         let google = await gtxDict
         let dictionary = await dictFetch
-        let directWordRu = await fastRuWord
-        let directLemmaRu = await fastRuLemma
+        let directWord = await fastWord
+        let directLemma = await fastLemma
 
         var translations: [String] = []
         var seen = Set<String>()
-        for cand in [google.primary, directWordRu, directLemmaRu] + google.variants {
+        for cand in [google.primary, directWord, directLemma] + google.variants {
             guard let t = cand?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !t.isEmpty,
                   t.caseInsensitiveCompare(token) != .orderedSame,
@@ -1290,8 +1698,8 @@ private actor WordLookupBackend {
         if translations.isEmpty {
             if let offlineGuaranteed = await LyricsTranslatorBackend.shared.translate(
                 mappedBase ?? lemmaQuery ?? primaryQuery,
-                from: "en",
-                to: "ru",
+                from: source,
+                to: target,
             ),
             offlineGuaranteed.caseInsensitiveCompare(token) != .orderedSame
             {
@@ -1301,8 +1709,8 @@ private actor WordLookupBackend {
         if translations.isEmpty {
             let myMemory = await LyricsTranslatorBackend.shared.fetchMyMemoryVariants(
                 lemmaQuery ?? mappedBase ?? primaryQuery,
-                from: "en",
-                to: "ru",
+                from: source,
+                to: target,
             )
             for cand in [myMemory.primary] + myMemory.variants {
                 guard let t = cand?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1314,13 +1722,13 @@ private actor WordLookupBackend {
                 if translations.count >= 5 { break }
             }
             corpusExamples = myMemory.usagePairs.enumerated().map { idx, pair in
-                WordUsageExample(id: "corpus-\(idx)", english: pair.source, russian: pair.translation)
+                WordUsageExample(id: "corpus-\(idx)", sourceText: pair.source, translatedText: pair.translation)
             }
         }
 
         // Prioritize senses matching contextual POS when available, up to 3 senses.
         let orderedMeanings = Self.prioritizeMeanings(dictionary?.meanings ?? [], matchingPOS: posRaw)
-        var rawSenses: [(id: String, pos: String, defEn: String, exampleEn: String?, synonyms: [String])] = []
+        var rawSenses: [(id: String, pos: String, defSrc: String, exampleSrc: String?, synonyms: [String])] = []
 
         for meaning in orderedMeanings {
             let pos = meaning.partOfSpeech ?? ""
@@ -1333,8 +1741,8 @@ private actor WordLookupBackend {
                 rawSenses.append((
                     id: "\(pos)-\(idx)",
                     pos: WordInsightStore.localizePOSString(pos),
-                    defEn: defText,
-                    exampleEn: ex?.isEmpty == false ? ex : nil,
+                    defSrc: defText,
+                    exampleSrc: ex?.isEmpty == false ? ex : nil,
                     synonyms: syns,
                 ))
                 if rawSenses.count >= 3 { break }
@@ -1342,23 +1750,23 @@ private actor WordLookupBackend {
             if rawSenses.count >= 3 { break }
         }
 
-        // Instant offline macOS Oxford Dictionary fallback if DictionaryAPI had no entry.
+        // Instant offline macOS system Dictionary fallback if DictionaryAPI had no entry.
         var fallbackPhonetic: String?
         if rawSenses.isEmpty, let offline = Self.lookupSystemDictionary(candidates: dictCandidates) {
             fallbackPhonetic = offline.phonetic
             if !offline.summary.isEmpty {
                 rawSenses.append((
                     id: "dcs-0",
-                    pos: posLocalizedRu ?? "",
-                    defEn: offline.summary,
-                    exampleEn: nil,
+                    pos: posLocalized ?? "",
+                    defSrc: offline.summary,
+                    exampleSrc: nil,
                     synonyms: [],
                 ))
             }
         }
 
         // If dictionary had no example sentences, translate up to 2 Google usage examples instead.
-        let fallbackExamplesEn: [String] = rawSenses.allSatisfy({ $0.exampleEn == nil })
+        let fallbackExamplesSrc: [String] = rawSenses.allSatisfy({ $0.exampleSrc == nil })
             ? Array(google.examples.prefix(2))
             : []
 
@@ -1370,29 +1778,34 @@ private actor WordLookupBackend {
         await withTaskGroup(of: (String, Int, String?).self) { group in
             for sense in rawSenses {
                 let defKey = sense.id
-                let defEn = sense.defEn
-                group.addTask {
-                    (defKey, 0, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(defEn, from: "en", to: "ru"))
+                let defSrc = sense.defSrc
+                if target != "en" || source != "en" {
+                    let defLang = source == "en" ? "en" : LyricsTranslationStore.detectLanguageCode(defSrc)
+                    if defLang != target {
+                        group.addTask {
+                            (defKey, 0, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(defSrc, from: defLang, to: target))
+                        }
+                    }
                 }
-                if let exEn = sense.exampleEn {
+                if let exSrc = sense.exampleSrc, source != target {
                     group.addTask {
-                        (defKey, 1, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(exEn, from: "en", to: "ru"))
+                        (defKey, 1, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(exSrc, from: source, to: target))
                     }
                 }
             }
-            for (idx, exEn) in fallbackExamplesEn.enumerated() {
+            for (idx, exSrc) in fallbackExamplesSrc.enumerated() where source != target {
                 group.addTask {
-                    ("", 100 + idx, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(exEn, from: "en", to: "ru"))
+                    ("", 100 + idx, await LyricsTranslatorBackend.shared.translateWithoutColdBlock(exSrc, from: source, to: target))
                 }
             }
-            for await (id, kind, ru) in group {
-                guard let ru else { continue }
+            for await (id, kind, tr) in group {
+                guard let tr else { continue }
                 if kind == 0 {
-                    translatedDefs[id] = ru
+                    translatedDefs[id] = tr
                 } else if kind == 1 {
-                    translatedExamples[id] = ru
+                    translatedExamples[id] = tr
                 } else if kind >= 100 {
-                    translatedFallbackExamples[kind - 100] = ru
+                    translatedFallbackExamples[kind - 100] = tr
                 }
             }
         }
@@ -1401,18 +1814,18 @@ private actor WordLookupBackend {
             WordSense(
                 id: raw.id,
                 partOfSpeech: raw.pos,
-                definitionEn: raw.defEn,
-                definitionRu: translatedDefs[raw.id],
-                example: raw.exampleEn.map {
-                    WordUsageExample(id: "\(raw.id)-ex", english: $0, russian: translatedExamples[raw.id])
+                definitionSource: raw.defSrc,
+                definitionTranslated: translatedDefs[raw.id],
+                example: raw.exampleSrc.map {
+                    WordUsageExample(id: "\(raw.id)-ex", sourceText: $0, translatedText: translatedExamples[raw.id])
                 },
                 synonyms: raw.synonyms,
             )
         }
 
-        if corpusExamples.isEmpty, !fallbackExamplesEn.isEmpty {
-            corpusExamples = fallbackExamplesEn.enumerated().map { idx, en in
-                WordUsageExample(id: "gtx-ex-\(idx)", english: en, russian: translatedFallbackExamples[idx])
+        if corpusExamples.isEmpty, !fallbackExamplesSrc.isEmpty {
+            corpusExamples = fallbackExamplesSrc.enumerated().map { idx, src in
+                WordUsageExample(id: "gtx-ex-\(idx)", sourceText: src, translatedText: translatedFallbackExamples[idx])
             }
         }
 
@@ -1425,7 +1838,7 @@ private actor WordLookupBackend {
             lookupWord: dictionary?.word ?? mappedBase ?? lemmaQuery ?? token,
             lemma: lemmaQuery,
             phonetic: phonetic,
-            contextualPOS: posLocalizedRu,
+            contextualPOS: posLocalized,
             translations: translations,
             senses: senses,
             corpusExamples: corpusExamples,
@@ -1435,25 +1848,31 @@ private actor WordLookupBackend {
     private func fetchGoogleDictionary(
         query: String,
         fallbackLemma: String?,
+        sourceCode: String,
+        targetCode: String,
     ) async -> (primary: String?, variants: [String], examples: [String]) {
-        let first = await queryGoogleGTXDict(query)
+        let first = await queryGoogleGTXDict(query, sourceCode: sourceCode, targetCode: targetCode)
         if !first.variants.isEmpty || !first.examples.isEmpty {
             return first
         }
         if let fallbackLemma, fallbackLemma.caseInsensitiveCompare(query) != .orderedSame {
-            let lemmaRes = await queryGoogleGTXDict(fallbackLemma)
+            let lemmaRes = await queryGoogleGTXDict(fallbackLemma, sourceCode: sourceCode, targetCode: targetCode)
             let primary = first.primary ?? lemmaRes.primary
             return (primary, lemmaRes.variants, lemmaRes.examples)
         }
         return first
     }
 
-    private func queryGoogleGTXDict(_ query: String) async -> (primary: String?, variants: [String], examples: [String]) {
+    private func queryGoogleGTXDict(
+        _ query: String,
+        sourceCode: String,
+        targetCode: String,
+    ) async -> (primary: String?, variants: [String], examples: [String]) {
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
         components?.queryItems = [
             URLQueryItem(name: "client", value: "gtx"),
-            URLQueryItem(name: "sl", value: "en"),
-            URLQueryItem(name: "tl", value: "ru"),
+            URLQueryItem(name: "sl", value: LyricsLanguageCatalog.googleCode(for: sourceCode)),
+            URLQueryItem(name: "tl", value: LyricsLanguageCatalog.googleCode(for: targetCode)),
             URLQueryItem(name: "dt", value: "t"),
             URLQueryItem(name: "dt", value: "bd"),
             URLQueryItem(name: "dt", value: "ex"),
@@ -1607,15 +2026,43 @@ private actor LyricsTranslationDiskCache {
     private var cacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Glidify", isDirectory: true)
+            .appendingPathComponent("lyrics_translations_v2.json", isDirectory: false)
+    }
+
+    private var legacyV1CacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Glidify", isDirectory: true)
             .appendingPathComponent("lyrics_translations_v1.json", isDirectory: false)
     }
 
     func load() -> Payload? {
-        guard let url = cacheURL,
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(Payload.self, from: data)
+        if let url = cacheURL,
+           let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(Payload.self, from: data)
+        {
+            return decoded
+        }
+        // Migrate v1 cache entries as `en->ru|...` once.
+        guard let legacyURL = legacyV1CacheURL,
+              let legacyData = try? Data(contentsOf: legacyURL),
+              let legacy = try? JSONDecoder().decode(Payload.self, from: legacyData)
         else { return nil }
-        return decoded
+        var migratedLines: [String: String] = [:]
+        for (k, v) in legacy.lines {
+            migratedLines["en->ru|\(k)"] = v
+        }
+        var migratedTexts: [String: String] = [:]
+        for (k, v) in legacy.texts {
+            migratedTexts["en->ru|\(k)"] = v
+        }
+        let migratedLineOrder = legacy.lineOrder?.map { "en->ru|\($0)" }
+        let migratedTextOrder = legacy.textOrder?.map { "en->ru|\($0)" }
+        return Payload(
+            lines: migratedLines,
+            texts: migratedTexts,
+            lineOrder: migratedLineOrder,
+            textOrder: migratedTextOrder,
+        )
     }
 
     func save(

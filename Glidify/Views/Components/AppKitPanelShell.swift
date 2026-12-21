@@ -1176,8 +1176,22 @@ private struct AppKitUnifiedBackdropView: View {
 
     @State private var startpagePalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedStartpageArtworkKey: String?
+    @State private var searchPalette: [Color]?
+    @State private var loadedSearchArtworkKey: String?
     @State private var lastVisiblePalette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var animatePaletteMorph = true
+
+    private var currentSearchTopArtwork: ImageSet? {
+        guard !store.searchIsLoading,
+              let query = navigationCoordinator.displayedSearchQuery,
+              let results = store.searchResults(for: query)
+        else { return nil }
+        return SearchBackdropHelper.topArtwork(
+            for: results,
+            scope: navigationCoordinator.current.searchScope,
+            store: store,
+        )
+    }
 
     private var resolvedStartpagePalette: [Color]? {
         guard let track = playbackViewModel.currentTrack else { return nil }
@@ -1188,12 +1202,22 @@ private struct AppKitUnifiedBackdropView: View {
     }
 
     private var activePalette: [Color]? {
-        guard !store.searchIsLoading, navigationCoordinator.displayedSearchQuery == nil else {
+        if store.searchIsLoading {
             return nil
+        }
+        if navigationCoordinator.displayedSearchQuery != nil {
+            guard let topArt = currentSearchTopArtwork else { return nil }
+            if let cached = paletteMemory.cachedPalette(for: topArt, scale: displayScale) {
+                return cached
+            }
+            let key = topArt.variants.first?.url.absoluteString ?? ""
+            return loadedSearchArtworkKey == key ? searchPalette : nil
         }
         switch navigationCoordinator.selectedNavigationItem {
         case .favorites:
             return FavoritesListView.pinkBackdropPalette
+        case .localFiles:
+            return LocalFilesView.localBackdropPalette
         case .startpage:
             return resolvedStartpagePalette
         case .albums:
@@ -1249,6 +1273,24 @@ private struct AppKitUnifiedBackdropView: View {
                 guard !Task.isCancelled else { return }
                 startpagePalette = extracted
                 loadedStartpageArtworkKey = key
+            }
+            .task(id: currentSearchTopArtwork) {
+                let images = currentSearchTopArtwork
+                let key = images?.variants.first?.url.absoluteString ?? ""
+                guard !key.isEmpty else {
+                    searchPalette = nil
+                    loadedSearchArtworkKey = nil
+                    return
+                }
+                if let cached = paletteMemory.cachedPalette(for: images, scale: displayScale) {
+                    searchPalette = cached
+                    loadedSearchArtworkKey = key
+                    return
+                }
+                let extracted = await DetailHeaderPaletteMemory.resolvePalette(for: images, scale: displayScale)
+                guard !Task.isCancelled else { return }
+                searchPalette = extracted
+                loadedSearchArtworkKey = key
             }
     }
 }

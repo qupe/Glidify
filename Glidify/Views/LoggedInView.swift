@@ -32,6 +32,7 @@ struct LoggedInView: View {
         case .playlists: return "Playlists"
         case .albums: return "Albums"
         case .artists: return "Artists"
+        case .localFiles: return "LocalFiles"
         case .queue: return "Queue"
         case .speakers: return "Speakers"
         case .profile: return "Profile"
@@ -331,7 +332,7 @@ struct LoggedInView: View {
                 await session.homeService.refresh()
             }
 
-        case .searchResults, .queue, .speakers, .profile, nil:
+        case .searchResults, .queue, .speakers, .profile, .localFiles, nil:
             nil
         }
     }

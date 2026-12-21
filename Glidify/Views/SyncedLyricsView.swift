@@ -95,6 +95,11 @@ struct SyncedLyricsView: View {
                     .onChange(of: trackId) { _, _ in
                         triggerDualSubtitlesIfNeeded(lyrics)
                     }
+                    .onChange(of: lyricsPrefs.targetLanguageCode) { _, _ in
+                        if lyricsPrefs.dualSubtitlesEnabled {
+                            triggerDualSubtitlesIfNeeded(lyrics)
+                        }
+                    }
             case .unavailable:
                 emptyState(
                     symbol: "quote.bubble",
@@ -283,12 +288,12 @@ struct SyncedLyricsView: View {
                             let isLineActive = lyrics.isSynced && index == activeIndex
                             let showSlot = revealState.isVisible
                             let subtitle = showSlot
-                                ? translationStore.translation(forLineText: line.rawText)
+                                ? translationStore.translation(forLineText: line.rawText, trackId: track?.id)
                                 : nil
                             let showDualSkeleton = showSlot
                                 && subtitle == nil
                                 && !line.isInstrumental
-                                && translationStore.shouldShowDualSkeleton(for: line.rawText)
+                                && translationStore.shouldShowDualSkeleton(for: line.rawText, trackId: track?.id)
                             let effectiveReveal = (!line.isInstrumental && (subtitle?.isEmpty == false || showDualSkeleton))
                                 ? revealState
                                 : .hidden
@@ -440,11 +445,11 @@ struct SyncedLyricsView: View {
                 }
 
                 VStack(spacing: 10) {
-                    if dualEnabled, let sourceToInstall = translationStore.applePackNeedsDownloadForSource {
+                    if dualEnabled, let pairToInstall = translationStore.applePackNeedsDownloadPair {
                         Button {
                             offlineDownloadConfig = TranslationSession.Configuration(
-                                source: Locale.Language(identifier: sourceToInstall),
-                                target: Locale.Language(identifier: "ru"),
+                                source: Locale.Language(identifier: pairToInstall.source),
+                                target: Locale.Language(identifier: pairToInstall.target),
                             )
                         } label: {
                             Label("lyrics.offline_download", systemImage: "arrow.down.circle")
@@ -496,15 +501,20 @@ struct SyncedLyricsView: View {
                 .padding(.bottom, compact ? 10 : 20)
                 .animation(.easeInOut(duration: 0.24), value: isManualScrolling)
                 .animation(.spring(response: 0.30, dampingFraction: 0.88), value: activeInsightLine)
-                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: translationStore.applePackNeedsDownloadForSource)
+                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: translationStore.applePackNeedsDownloadPair)
             }
         }
         .translationTask(offlineDownloadConfig) { session in
             do {
                 try await session.prepareTranslation()
                 let sourceId = offlineDownloadConfig?.source?.minimalIdentifier ?? "en"
+                let targetId = offlineDownloadConfig?.target?.minimalIdentifier ?? lyricsPrefs.effectiveTargetLanguage
+                let pair = TranslationLanguagePair(
+                    source: LyricsLanguageCatalog.normalize(sourceId),
+                    target: LyricsLanguageCatalog.normalize(targetId),
+                )
                 await MainActor.run {
-                    translationStore.markApplePackInstalled(sourceCode: sourceId)
+                    translationStore.markApplePackInstalled(pair: pair)
                     offlineDownloadConfig = nil
                     triggerDualSubtitlesIfNeeded(lyrics)
                 }
@@ -759,6 +769,12 @@ private struct FloatingLyricInsightCard: View {
     @State private var translatedAnnotation: String?
     @State private var isTranslatingAnnotation = false
     @State private var selectedWordToken: String?
+    @State private var detectedLineSource: String = "en"
+    @State private var detectedAnnotationSource: String = "en"
+
+    private var targetLanguage: String {
+        prefs.effectiveTargetLanguage
+    }
 
     private var geniusState: GeniusLookupState {
         guard let track else { return .notFound }
@@ -770,15 +786,17 @@ private struct FloatingLyricInsightCard: View {
     }
 
     var body: some View {
+        let isLineAlreadyTarget = LyricsTranslationStore.isLikelyTargetScriptFast(lineText, target: targetLanguage)
+            || (detectedLineSource == targetLanguage && !isTranslatingLine)
         VStack(alignment: .leading, spacing: compact ? 7 : 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    if LyricsTranslationStore.isLikelyRussian(lineText) {
+                    if isLineAlreadyTarget {
                         Text(verbatim: lineText)
                             .font(.system(size: compact ? 13 : 15, weight: .semibold))
                             .foregroundStyle(.white)
                     } else {
-                        if let translated = translatedLine ?? translationStore.translation(forLineText: lineText) {
+                        if let translated = translatedLine ?? translationStore.translation(forLineText: lineText, trackId: track?.id, targetCode: targetLanguage) {
                             Text(verbatim: translated)
                                 .font(.system(size: compact ? 13.5 : 15.5, weight: .semibold))
                                 .foregroundStyle(.white)
@@ -812,6 +830,8 @@ private struct FloatingLyricInsightCard: View {
                 WordBreakdownPanel(
                     wordToken: token,
                     lineText: lineText,
+                    sourceCode: detectedLineSource,
+                    targetCode: targetLanguage,
                     compact: compact,
                     onClose: {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
@@ -819,7 +839,7 @@ private struct FloatingLyricInsightCard: View {
                         }
                     },
                 )
-                .id(token)
+                .id("\(token)-\(targetLanguage)")
                 .transition(.asymmetric(
                     insertion: .opacity
                         .combined(with: .offset(y: 6))
@@ -844,13 +864,13 @@ private struct FloatingLyricInsightCard: View {
         .onTapGesture {}
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedWordToken)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: geniusState)
-        .task(id: "\(track?.id ?? "")|\(lineText)") {
+        .task(id: "\(track?.id ?? "")|\(lineText)|\(targetLanguage)") {
             selectedWordToken = nil
             translatedAnnotation = nil
             translatedLine = nil
             await loadInsights()
         }
-        .onChange(of: prefs.geniusTranslateToRussian) { _, enabled in
+        .onChange(of: prefs.translateGeniusAnnotations) { _, enabled in
             if enabled {
                 Task { await translateActiveAnnotationIfNeeded() }
             }
@@ -888,7 +908,12 @@ private struct FloatingLyricInsightCard: View {
                         }
                         if !isSelected {
                             Task {
-                                await wordStore.lookupIfNeeded(word: cleanToken, inLine: lineText)
+                                await wordStore.lookupIfNeeded(
+                                    word: cleanToken,
+                                    inLine: lineText,
+                                    sourceCode: detectedLineSource,
+                                    targetCode: targetLanguage,
+                                )
                             }
                         }
                     }
@@ -936,9 +961,12 @@ private struct FloatingLyricInsightCard: View {
             let rawBody = referent?.annotation ?? knowledge.songDescription
             if let rawBody, !rawBody.isEmpty {
                 let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
-                let isShowingRussian = prefs.geniusTranslateToRussian && translatedAnnotation != nil
-                let displayBody = isShowingRussian ? (translatedAnnotation ?? rawBody) : rawBody
-                let langKey = isShowingRussian ? "ru" : "en"
+                let sameAsTarget = detectedAnnotationSource == targetLanguage
+                let isShowingTranslation = !sameAsTarget && prefs.translateGeniusAnnotations && translatedAnnotation != nil
+                let displayBody = isShowingTranslation ? (translatedAnnotation ?? rawBody) : rawBody
+                let langKey = isShowingTranslation ? targetLanguage : detectedAnnotationSource
+                let targetBadge = LyricsLanguageCatalog.shortBadge(for: targetLanguage)
+                let sourceBadge = LyricsLanguageCatalog.shortBadge(for: detectedAnnotationSource)
 
                 VStack(alignment: .leading, spacing: 6) {
                     ScrollView(.vertical, showsIndicators: false) {
@@ -963,28 +991,30 @@ private struct FloatingLyricInsightCard: View {
                     .frame(maxHeight: compact ? 64 : 104)
 
                     HStack(spacing: 8) {
-                        Button {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                                prefs.geniusTranslateToRussian.toggle()
+                        if !sameAsTarget {
+                            Button {
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                    prefs.translateGeniusAnnotations.toggle()
+                                }
+                            } label: {
+                                Text(verbatim: prefs.translateGeniusAnnotations ? targetBadge : sourceBadge)
+                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(prefs.translateGeniusAnnotations ? 0.95 : 0.65))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(.white.opacity(prefs.translateGeniusAnnotations ? 0.22 : 0.10), in: .capsule)
                             }
-                        } label: {
-                            Text(prefs.geniusTranslateToRussian ? "RU" : "EN")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white.opacity(prefs.geniusTranslateToRussian ? 0.95 : 0.65))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.white.opacity(prefs.geniusTranslateToRussian ? 0.22 : 0.10), in: .capsule)
-                        }
-                        .buttonStyle(.plain)
+                            .buttonStyle(.plain)
 
-                        if isTranslatingAnnotation && prefs.geniusTranslateToRussian {
-                            HStack(spacing: 5) {
-                                ProgressView().controlSize(.mini).tint(.white.opacity(0.65))
-                                Text("lyrics.tooltip.translating")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.white.opacity(0.50))
+                            if isTranslatingAnnotation && prefs.translateGeniusAnnotations {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini).tint(.white.opacity(0.65))
+                                    Text("lyrics.tooltip.translating")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.white.opacity(0.50))
+                                }
+                                .transition(.opacity)
                             }
-                            .transition(.opacity)
                         }
 
                         Spacer()
@@ -1015,8 +1045,13 @@ private struct FloatingLyricInsightCard: View {
     }
 
     private func loadInsights() async {
-        isTranslatingLine = true
-        async let lineTask = translationStore.ensureLineTranslated(lineText)
+        let src = LyricsTranslationStore.detectLanguageCode(lineText)
+        let tgt = targetLanguage
+        detectedLineSource = src
+        isTranslatingLine = src != tgt
+        async let lineTask = src != tgt
+            ? translationStore.ensureLineTranslated(lineText, sourceHint: src, targetCode: tgt)
+            : nil
         async let geniusTask: Void = {
             guard let track else { return }
             await geniusStore.loadIfNeeded(trackId: track.id, trackName: track.name, artistName: track.artistName)
@@ -1033,23 +1068,26 @@ private struct FloatingLyricInsightCard: View {
     }
 
     private func translateActiveAnnotationIfNeeded() async {
-        guard prefs.geniusTranslateToRussian,
-              let track,
+        guard let track,
               case let .loaded(knowledge) = geniusStore.state(for: track.id)
         else { return }
 
         let referent = knowledge.bestReferent(forLine: lineText)
         guard let body = referent?.annotation ?? knowledge.songDescription else { return }
-        let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
+        let src = LyricsTranslationStore.detectLanguageCode(body)
+        let tgt = targetLanguage
+        detectedAnnotationSource = src
+        guard prefs.translateGeniusAnnotations, src != tgt else { return }
 
-        if let cached = translationStore.translatedAnnotation(forKey: cacheKey) {
+        let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
+        if let cached = translationStore.translatedAnnotation(forKey: cacheKey, source: src, target: tgt) {
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                 translatedAnnotation = cached
             }
             return
         }
         isTranslatingAnnotation = true
-        let translated = await translationStore.ensureLongTextTranslated(body, cacheKey: cacheKey)
+        let translated = await translationStore.ensureLongTextTranslated(body, cacheKey: cacheKey, sourceHint: src, targetCode: tgt)
         withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
             translatedAnnotation = translated
             isTranslatingAnnotation = false
@@ -1094,6 +1132,8 @@ private struct ClickableInsightWordChip: View {
 private struct WordBreakdownPanel: View {
     let wordToken: String
     let lineText: String
+    let sourceCode: String
+    let targetCode: String
     let compact: Bool
     let onClose: () -> Void
 
@@ -1101,16 +1141,26 @@ private struct WordBreakdownPanel: View {
     private let dictionaryStore = OfflineDictionaryStore.shared
     @Environment(\.openSettings) private var openSettings
 
+    private var offlineDictPairId: String? {
+        FreeDictLanguageMap.pairId(from: sourceCode, to: targetCode)
+    }
+
+    private var canDownloadOfflineDict: Bool {
+        guard let pairId = offlineDictPairId else { return false }
+        return !dictionaryStore.isInstalled(pairId: pairId)
+            && dictionaryStore.pairInfo(for: pairId) != nil
+    }
+
     private var insight: WordInsightResult? {
-        wordStore.result(for: wordToken, inLine: lineText)
+        wordStore.result(for: wordToken, inLine: lineText, sourceCode: sourceCode, targetCode: targetCode)
     }
 
     private var isLoading: Bool {
-        wordStore.isLoading(word: wordToken, inLine: lineText)
+        wordStore.isLoading(word: wordToken, inLine: lineText, sourceCode: sourceCode, targetCode: targetCode)
     }
 
     private var didFail: Bool {
-        wordStore.didFail(word: wordToken, inLine: lineText)
+        wordStore.didFail(word: wordToken, inLine: lineText, sourceCode: sourceCode, targetCode: targetCode)
     }
 
     var body: some View {
@@ -1168,7 +1218,7 @@ private struct WordBreakdownPanel: View {
                             Text("lyrics.tooltip.translation_unavailable")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.white.opacity(0.52))
-                            if !dictionaryStore.isInstalled {
+                            if canDownloadOfflineDict {
                                 Button {
                                     openSettings()
                                 } label: {
@@ -1195,14 +1245,14 @@ private struct WordBreakdownPanel: View {
                                                     .font(.system(size: 10, weight: .semibold))
                                                     .foregroundStyle(.white.opacity(0.54))
                                             }
-                                            Text(verbatim: sense.definitionRu ?? sense.definitionEn)
+                                            Text(verbatim: sense.definitionTranslated ?? sense.definitionSource)
                                                 .font(.system(size: compact ? 11 : 11.5))
                                                 .foregroundStyle(.white.opacity(0.84))
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
 
-                                        if sense.definitionRu != nil, !sense.definitionEn.isEmpty {
-                                            Text(verbatim: sense.definitionEn)
+                                        if sense.definitionTranslated != nil, !sense.definitionSource.isEmpty {
+                                            Text(verbatim: sense.definitionSource)
                                                 .font(.system(size: 10.5))
                                                 .foregroundStyle(.white.opacity(0.45))
                                                 .fixedSize(horizontal: false, vertical: true)
@@ -1210,12 +1260,12 @@ private struct WordBreakdownPanel: View {
 
                                         if let example = sense.example {
                                             VStack(alignment: .leading, spacing: 1.5) {
-                                                Text(verbatim: "“\(example.english)”")
+                                                Text(verbatim: "“\(example.sourceText)”")
                                                     .font(.system(size: 10.5).italic())
                                                     .foregroundStyle(.white.opacity(0.76))
                                                     .fixedSize(horizontal: false, vertical: true)
-                                                if let exRu = example.russian {
-                                                    Text(verbatim: exRu)
+                                                if let exTr = example.translatedText {
+                                                    Text(verbatim: exTr)
                                                         .font(.system(size: 10.5))
                                                         .foregroundStyle(.white.opacity(0.52))
                                                         .fixedSize(horizontal: false, vertical: true)
@@ -1242,12 +1292,12 @@ private struct WordBreakdownPanel: View {
                                 if insight.senses.allSatisfy({ $0.example == nil }), !insight.corpusExamples.isEmpty {
                                     ForEach(insight.corpusExamples) { ex in
                                         VStack(alignment: .leading, spacing: 1.5) {
-                                            Text(verbatim: "“\(ex.english)”")
+                                            Text(verbatim: "“\(ex.sourceText)”")
                                                 .font(.system(size: 10.5).italic())
                                                 .foregroundStyle(.white.opacity(0.76))
                                                 .fixedSize(horizontal: false, vertical: true)
-                                            if let exRu = ex.russian {
-                                                Text(verbatim: exRu)
+                                            if let exTr = ex.translatedText {
+                                                Text(verbatim: exTr)
                                                     .font(.system(size: 10.5))
                                                     .foregroundStyle(.white.opacity(0.52))
                                                     .fixedSize(horizontal: false, vertical: true)
@@ -1275,7 +1325,7 @@ private struct WordBreakdownPanel: View {
                     Text("lyrics.tooltip.translation_unavailable")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.56))
-                    if !dictionaryStore.isInstalled {
+                    if canDownloadOfflineDict {
                         Button {
                             openSettings()
                         } label: {
@@ -1290,7 +1340,13 @@ private struct WordBreakdownPanel: View {
                     }
                     Button("common.try_again") {
                         Task {
-                            await wordStore.lookupIfNeeded(word: wordToken, inLine: lineText, forceRetry: true)
+                            await wordStore.lookupIfNeeded(
+                                word: wordToken,
+                                inLine: lineText,
+                                sourceCode: sourceCode,
+                                targetCode: targetCode,
+                                forceRetry: true,
+                            )
                         }
                     }
                     .buttonStyle(.plain)
@@ -1303,7 +1359,12 @@ private struct WordBreakdownPanel: View {
             } else {
                 InsightTextSkeleton(lines: 2)
                     .task {
-                        await wordStore.lookupIfNeeded(word: wordToken, inLine: lineText)
+                        await wordStore.lookupIfNeeded(
+                            word: wordToken,
+                            inLine: lineText,
+                            sourceCode: sourceCode,
+                            targetCode: targetCode,
+                        )
                     }
             }
         }
@@ -1698,10 +1759,12 @@ private struct DualSubtitleSkeleton: View, Equatable {
     let opacity: Double
 
     var body: some View {
+        let targetLang = LyricsPreferences.shared.effectiveTargetLanguage
         let widths = LyricsTranslationEstimator.estimateLineWidths(
             for: sourceText,
             maxWidth: maxWidth,
             fontSize: fontSize,
+            targetLanguage: targetLang,
         )
         let barHeight = max(8, (fontSize * 0.62).rounded())
 

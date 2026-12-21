@@ -993,6 +993,7 @@ private nonisolated enum SnapshotModels {
             case "artists": .artists
             case "queue": .queue
             case "speakers": .speakers
+            case "localFiles": .localFiles
             case "profile": .profile
             default: nil
             }
@@ -1382,11 +1383,15 @@ final class SessionSnapshotStore {
 
 nonisolated enum LyricsTranslationDiskCacheBridge {
     static var fileURL: URL? {
+        SmartCacheIO.rootDirectory?.appendingPathComponent("lyrics_translations_v2.json", isDirectory: false)
+    }
+
+    static var legacyFileURL: URL? {
         SmartCacheIO.rootDirectory?.appendingPathComponent("lyrics_translations_v1.json", isDirectory: false)
     }
 
     static func usageBytes() -> Int64 {
-        SmartCacheIO.fileSize(at: fileURL)
+        SmartCacheIO.fileSize(at: fileURL) + SmartCacheIO.fileSize(at: legacyFileURL)
     }
 
     static func prune(budget: SmartCacheBudget) async {
@@ -1398,7 +1403,11 @@ nonisolated enum LyricsTranslationDiskCacheBridge {
     }
 
     static func clear() async {
-        guard let url = fileURL else { return }
-        try? FileManager.default.removeItem(at: url)
+        if let url = fileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let legacy = legacyFileURL {
+            try? FileManager.default.removeItem(at: legacy)
+        }
     }
 }

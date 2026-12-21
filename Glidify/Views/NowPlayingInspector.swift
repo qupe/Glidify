@@ -44,7 +44,10 @@ struct NowPlayingInspector: View {
 
                 Spacer()
 
-                if playbackViewModel.currentTrack != nil {
+                if let track = playbackViewModel.currentTrack,
+                   !LocalTrackURI.isLocal(track.uri),
+                   lyricsStore.state(for: track.id) != .unavailable
+                {
                     InspectorDualSubtitlesButton()
                 }
             }
@@ -52,8 +55,9 @@ struct NowPlayingInspector: View {
             .frame(height: 48)
 
             if let track = playbackViewModel.currentTrack {
-                let lyricsState = lyricsStore.state(for: track.id)
-                let showInspectorLyrics = lyricsState != .unavailable && !windowState.isFullScreenPlayer
+                let isLocal = LocalTrackURI.isLocal(track.uri)
+                let lyricsState = isLocal ? .unavailable : lyricsStore.state(for: track.id)
+                let showInspectorLyrics = !isLocal && lyricsState != .unavailable && !windowState.isFullScreenPlayer
 
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -83,6 +87,7 @@ struct NowPlayingInspector: View {
                     .trackpadScrollOptimized()
                 }
                 .task(id: track.id) {
+                    guard !LocalTrackURI.isLocal(track.uri) else { return }
                     await lyricsStore.loadIfNeeded(
                         trackId: track.id,
                         imageURL: track.images.variants.first?.url,

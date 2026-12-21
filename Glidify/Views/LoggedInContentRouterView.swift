@@ -32,6 +32,8 @@ struct LoggedInContentRouterView: View {
 
     @State private var startpagePalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedStartpageArtworkKey: String?
+    @State private var searchPalette: [Color]?
+    @State private var loadedSearchArtworkKey: String?
     @State private var hasMountedStartpage = false
     @State private var hasMountedFavorites = false
     @State private var displayedSlot: ContentSlot?
@@ -50,29 +52,47 @@ struct LoggedInContentRouterView: View {
         return loadedStartpageArtworkKey != nil ? startpagePalette : ArtworkColorExtractor.defaultPalette
     }
 
+    private var currentSearchTopArtwork: ImageSet? {
+        guard !store.searchIsLoading,
+              let query = navigationCoordinator.displayedSearchQuery,
+              let results = store.searchResults(for: query)
+        else { return nil }
+        return SearchBackdropHelper.topArtwork(
+            for: results,
+            scope: navigationCoordinator.current.searchScope,
+            store: store,
+        )
+    }
+
     private func backdropPalette(for slot: ContentSlot) -> [Color]? {
         switch slot {
         case .favorites:
             FavoritesListView.pinkBackdropPalette
         case .startpage:
             resolvedStartpagePalette
-        case .other:
-            nil
+        case .other(let route):
+            if route.contains("localFiles") {
+                LocalFilesView.localBackdropPalette
+            } else if route == "search:active" {
+                if let topArt = currentSearchTopArtwork {
+                    DetailHeaderPaletteMemory.shared.cachedPalette(for: topArt, scale: displayScale)
+                        ?? (loadedSearchArtworkKey == topArt.variants.first?.url.absoluteString ? searchPalette : nil)
+                } else {
+                    nil
+                }
+            } else {
+                nil
+            }
         }
     }
 
     /// The route's section's page, or a search's.
     ///
-    /// Not a `NavigationStack`: the split view's detail column takes its pushes over and drops
-    /// everything `LoggedInView` lays around the router, the now-playing bar among it. A search's
-    /// all-tracks page is drawn here from the search's own results, so the search's state governs
-    /// both of its pages.
+    /// Keep all active search states under one identity so `SearchResultsView` (and its Liquid Glass
+    /// scope pill) persists across loading → loaded → scope switches with smooth in-place transitions.
     private var routeIdentity: String {
-        if store.searchIsLoading {
-            return "search:loading"
-        }
-        if let query = navigationCoordinator.displayedSearchQuery {
-            return "search:\(query):\(String(describing: navigationCoordinator.current.searchScope))"
+        if store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil {
+            return "search:active"
         }
         return String(describing: navigationCoordinator.selectedNavigationItem)
     }
@@ -140,22 +160,20 @@ struct LoggedInContentRouterView: View {
 
                 if showOther {
                     Group {
-                        if store.searchIsLoading {
-                            SearchResultsSkeleton()
-                        } else if let query = navigationCoordinator.displayedSearchQuery,
-                                  let searchResults = store.searchResults(for: query)
-                        {
-                            SearchResultsView(query: query, searchResults: searchResults, scope: navigationCoordinator.current.searchScope)
-                        } else if let query = navigationCoordinator.displayedSearchQuery,
-                                  let failure = store.searchFailure(for: query)
-                        {
-                            InlineLoadError(failure: failure) { await searchService.search(query: query) }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if isSearching {
+                            let activeQuery = navigationCoordinator.displayedSearchQuery ?? ""
+                            SearchResultsView(
+                                query: activeQuery,
+                                isLoading: store.searchIsLoading,
+                                searchResults: store.searchIsLoading ? nil : store.searchResults(for: activeQuery),
+                                failure: store.searchIsLoading ? nil : store.searchFailure(for: activeQuery),
+                                scope: navigationCoordinator.current.searchScope,
+                            )
                         } else {
                             otherContentView(for: frozenOtherNavItem ?? navItem)
                         }
                     }
-                    .id(isSearching ? activeRoute : (frozenOtherRoute ?? activeRoute))
+                    .id(isSearching ? "search:active" : (frozenOtherRoute ?? activeRoute))
                     .opacity(isOtherShown ? incomingOpacity : outgoingOpacity)
                     .zIndex(isOtherShown ? 2 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -229,6 +247,25 @@ struct LoggedInContentRouterView: View {
             startpagePalette = extracted
             loadedStartpageArtworkKey = key
         }
+        .task(id: rendersBackdrop ? currentSearchTopArtwork : nil) {
+            guard rendersBackdrop else { return }
+            let images = currentSearchTopArtwork
+            let key = images?.variants.first?.url.absoluteString ?? ""
+            guard !key.isEmpty else {
+                searchPalette = nil
+                loadedSearchArtworkKey = nil
+                return
+            }
+            if let cached = DetailHeaderPaletteMemory.shared.cachedPalette(for: images, scale: displayScale) {
+                searchPalette = cached
+                loadedSearchArtworkKey = key
+                return
+            }
+            let extracted = await DetailHeaderPaletteMemory.resolvePalette(for: images, scale: displayScale)
+            guard !Task.isCancelled else { return }
+            searchPalette = extracted
+            loadedSearchArtworkKey = key
+        }
     }
 
     @ViewBuilder
@@ -239,6 +276,9 @@ struct LoggedInContentRouterView: View {
 
         case .speakers:
             SpeakersView()
+
+        case .localFiles:
+            LocalFilesView()
 
         case .profile:
             // Drawn whether or not the profile loaded. `onLogout` is the app's logout, which

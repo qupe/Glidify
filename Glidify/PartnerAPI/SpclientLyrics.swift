@@ -433,6 +433,11 @@ final class LyricsStore {
         durationMs: Int = 0,
         force: Bool = false,
     ) async {
+        // Local offline files have no Spotify/LRCLIB lyrics: mark unavailable immediately.
+        if LocalTrackURI.isLocal(trackId) || LocalLibraryStore.shared.track(forId: trackId) != nil {
+            states[trackId] = .unavailable
+            return
+        }
         if !force {
             switch states[trackId] {
             case .loaded, .unavailable, .loading:

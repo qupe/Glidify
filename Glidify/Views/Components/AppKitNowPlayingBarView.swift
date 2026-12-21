@@ -88,6 +88,7 @@ final class AppKitNowPlayingBarView: NSView {
     private static let symEllipsis = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
     private static let symCheckmark = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
     private static let symSpeakers = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: nil)
+    private static let symLocalDrive = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: nil)
     private static let symMoon = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
     private static let symMoonFill = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
     private static let symVolMute = NSImage(systemSymbolName: "speaker.fill", accessibilityDescription: nil)
@@ -782,7 +783,8 @@ final class AppKitNowPlayingBarView: NSView {
         updateArtwork(track: track, size: (46 * s).rounded(), isDark: isDark)
 
         // Trailing buttons
-        let isFav = trackId.map { session.store.isFavorite($0) } ?? false
+        let isLocal = playbackViewModel.isPlayingLocal
+        let isFav = !isLocal && (trackId.map { session.store.isFavorite($0) } ?? false)
         favoriteBtn.configure(
             symbol: isFav ? Self.symHeartFill : Self.symHeart,
             pointSize: 15,
@@ -790,7 +792,7 @@ final class AppKitNowPlayingBarView: NSView {
             tint: isFav ? .systemRed : .labelColor,
             isActive: false,
             accentColor: accent,
-            isEnabled: track != nil,
+            isEnabled: track != nil && !isLocal,
         )
         favoriteBtn.setAccessibilityIdentifier(isFav ? "action.remove_favorite" : "action.add_favorite")
 
@@ -810,8 +812,11 @@ final class AppKitNowPlayingBarView: NSView {
         )
 
         let devicesOpen = devicesPanel != nil
+        speakersBtn.toolTip = isLocal
+            ? String(localized: "local.playing_locally")
+            : String(localized: "playing_on.title")
         speakersBtn.configure(
-            symbol: Self.symSpeakers,
+            symbol: isLocal ? Self.symLocalDrive : Self.symSpeakers,
             pointSize: 14.5,
             weight: .medium,
             tint: devicesOpen ? accent : .labelColor,
@@ -1054,6 +1059,40 @@ final class AppKitNowPlayingBarView: NSView {
 
     private func presentTrackMenu() {
         guard let track = playbackViewModel.currentTrack else { return }
+        if playbackViewModel.isPlayingLocal, let localTrack = playbackViewModel.currentLocalTrack {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+
+            let revealItem = ClosureMenuItem(title: String(localized: "local.action.show_in_finder")) {
+                LocalLibraryStore.shared.revealInFinder(track: localTrack)
+            }
+            revealItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            menu.addItem(revealItem)
+
+            let removeItem = ClosureMenuItem(title: String(localized: "local.action.remove")) { [weak self] in
+                self?.playbackViewModel.stopLocalAndSwitchToSpotify()
+                LocalLibraryStore.shared.removeTrack(id: localTrack.id)
+            }
+            removeItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            menu.addItem(removeItem)
+
+            menu.addItem(.separator())
+
+            let sleepTimer = SleepTimerController.shared
+            let sleepItem = NSMenuItem(
+                title: sleepTimer.isActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title"),
+                action: nil,
+                keyEquivalent: "",
+            )
+            sleepItem.image = NSImage(systemSymbolName: sleepTimer.isActive ? "moon.zzz.fill" : "moon", accessibilityDescription: nil)
+            sleepItem.submenu = sleepTimer.buildAppKitMenu()
+            menu.addItem(sleepItem)
+
+            clearAllButtonHovers()
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreBtn)
+            clearAllButtonHovers()
+            return
+        }
         let menu = NSMenu()
         menu.autoenablesItems = false
 

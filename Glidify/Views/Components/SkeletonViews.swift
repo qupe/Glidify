@@ -384,7 +384,7 @@ struct CardShelfSkeleton: View {
                 }
             }
             .padding(.horizontal, 28 * s)
-            .padding(.vertical, 10 * s)
+            .padding(.vertical, 12 * s)
         }
         .disabled(true)
     }
@@ -393,6 +393,7 @@ struct CardShelfSkeleton: View {
 struct CardGridSkeleton: View {
     var count: Int = 24
     var cardSize: CGFloat = 150
+    var circular: Bool = false
 
     var body: some View {
         let s = UIScaleState.shared.scale
@@ -400,16 +401,27 @@ struct CardGridSkeleton: View {
 
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 156 * s, maximum: 196 * s), spacing: 18 * s, alignment: .top)], spacing: 18 * s) {
             ForEach(0 ..< count, id: \.self) { index in
-                VStack(spacing: 8) {
-                    SkeletonBone(cornerRadius: 8)
-                        .frame(width: scaledCard, height: scaledCard)
-                    VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: circular ? .center : .leading, spacing: 8) {
+                    Group {
+                        if circular {
+                            Circle()
+                                .fill(Color.primary.opacity(0.085))
+                                .skeletonShimmer()
+                        } else {
+                            SkeletonBone(cornerRadius: 8)
+                        }
+                    }
+                    .frame(width: scaledCard, height: scaledCard)
+
+                    VStack(alignment: circular ? .center : .leading, spacing: 4) {
                         SkeletonBone(cornerRadius: 5)
                             .frame(width: scaledCard * 0.76, height: 13 * s)
-                        SkeletonBone(cornerRadius: 4)
-                            .frame(width: scaledCard * 0.34, height: 10 * s)
+                        if !circular {
+                            SkeletonBone(cornerRadius: 4)
+                                .frame(width: scaledCard * 0.42, height: 10 * s)
+                        }
                     }
-                    .frame(width: scaledCard, alignment: .leading)
+                    .frame(width: scaledCard, alignment: circular ? .center : .leading)
                 }
                 .frame(maxWidth: .infinity)
                 .opacity(max(0.38, 1.0 - Double(index) * 0.022))
@@ -588,45 +600,99 @@ struct LibraryListSkeleton: View {
 // MARK: - Search Skeleton
 
 struct SearchResultsSkeleton: View {
+    var scope: SearchKind? = nil
+
+    private static let titleWidths: [CGFloat] = [195, 250, 165, 225, 275, 180, 235, 205, 215, 170, 240, 190]
+    private static let artistWidths: [CGFloat] = [115, 150, 96, 132, 160, 108, 138, 122, 144, 102, 148, 118]
+
     var body: some View {
         let s = UIScaleState.shared.scale
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                SkeletonBone(cornerRadius: 10)
-                    .frame(width: 340 * s, height: 24 * s)
-                    .padding(.horizontal, 28 * s)
-                    .padding(.top, 14 * s)
+                switch scope {
+                case nil:
+                    sectionTitleBone(width: 78 * s, scale: s)
+                    trackRowsSkeleton(count: 5, scale: s)
 
-                SkeletonBone(cornerRadius: 6)
-                    .frame(width: 96 * s, height: 22 * s)
-                    .padding(.horizontal, 28 * s)
-                    .padding(.top, 24 * s)
-                    .padding(.bottom, 10 * s)
-                TrackTableSkeleton(
-                    rows: 5,
-                    showArtwork: true,
-                    columns: [.number, .album],
-                    showHeaderBar: false,
-                    style: .trackTable,
-                )
+                    sectionTitleBone(width: 84 * s, scale: s)
+                    CardShelfSkeleton(count: 8, cardSize: 120, circular: true)
 
-                SkeletonBone(cornerRadius: 6)
-                    .frame(width: 110 * s, height: 22 * s)
-                    .padding(.horizontal, 28 * s)
-                    .padding(.top, 24 * s)
-                    .padding(.bottom, 10 * s)
-                CardShelfSkeleton(count: 10, cardSize: 120, circular: true)
+                    sectionTitleBone(width: 88 * s, scale: s)
+                    CardShelfSkeleton(count: 8, cardSize: 140)
 
-                SkeletonBone(cornerRadius: 6)
-                    .frame(width: 110 * s, height: 22 * s)
-                    .padding(.horizontal, 28 * s)
-                    .padding(.top, 24 * s)
-                    .padding(.bottom, 10 * s)
-                CardShelfSkeleton(count: 10, cardSize: 140)
+                    sectionTitleBone(width: 96 * s, scale: s)
+                    CardShelfSkeleton(count: 8, cardSize: 140)
+
+                case .tracks:
+                    sectionTitleBone(width: 78 * s, scale: s)
+                    trackRowsSkeleton(count: 12, scale: s)
+
+                case .artists:
+                    sectionTitleBone(width: 84 * s, scale: s)
+                    CardGridSkeleton(count: 18, cardSize: 120, circular: true)
+
+                case .albums:
+                    sectionTitleBone(width: 88 * s, scale: s)
+                    CardGridSkeleton(count: 18, cardSize: 140)
+
+                case .playlists:
+                    sectionTitleBone(width: 96 * s, scale: s)
+                    CardGridSkeleton(count: 18, cardSize: 140)
+                }
             }
-            .padding(.bottom, 24 * s)
+            .padding(.bottom, 28 * s)
         }
+        .scrollIndicators(.hidden)
         .disabled(true)
+    }
+
+    private func sectionTitleBone(width: CGFloat, scale s: CGFloat) -> some View {
+        SkeletonBone(cornerRadius: 6)
+            .frame(width: width, height: (22 * s).rounded())
+            .padding(.horizontal, 28 * s)
+            .padding(.top, 24 * s)
+            .padding(.bottom, 10 * s)
+    }
+
+    private func trackRowsSkeleton(count: Int, scale s: CGFloat) -> some View {
+        let artSize = (40 * s).rounded()
+        return VStack(spacing: 0) {
+            ForEach(0 ..< count, id: \.self) { index in
+                let fade = max(0.34, 1.0 - Double(index) * 0.05)
+                HStack(spacing: 12 * s) {
+                    SkeletonBone(cornerRadius: 3)
+                        .frame(width: 14 * s, height: 11 * s)
+                        .frame(width: 30 * s)
+
+                    SkeletonBone(cornerRadius: 4)
+                        .frame(width: artSize, height: artSize)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        SkeletonBone(cornerRadius: 4)
+                            .frame(width: Self.titleWidths[index % Self.titleWidths.count] * s, height: 13 * s)
+                        SkeletonBone(cornerRadius: 3)
+                            .frame(width: Self.artistWidths[index % Self.artistWidths.count] * s, height: 10 * s)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    SkeletonBone(cornerRadius: 3)
+                        .frame(width: 34 * s, height: 10 * s)
+
+                    SkeletonBone(cornerRadius: 7)
+                        .frame(width: 14, height: 14)
+                        .frame(width: 20, height: 20)
+
+                    SkeletonBone(cornerRadius: 3)
+                        .frame(width: 14, height: 4)
+                        .frame(width: 20, height: 20)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .opacity(fade)
+            }
+        }
     }
 }
 

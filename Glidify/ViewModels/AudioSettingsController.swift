@@ -353,6 +353,12 @@ final class AudioSettingsController {
             soloistPID: engine.runningProcessIdentifier,
             outputDeviceUID: engine.outputDevice,
         )
+        LocalAudioEngine.shared.applyAudioFX(
+            eqEnabled: eqEnabled,
+            preampDb: eqPreampDb,
+            bandsDb: eqBandsDb,
+            pitchSemitones: pitchSemitones,
+        )
         syncCrossfadeLoop()
     }
 

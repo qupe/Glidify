@@ -74,7 +74,13 @@ enum AppKitArtworkCache {
         }
 
         let task = Task<NSImage?, Never> {
-            guard let data = await SmartArtworkStore.shared.fetchData(for: url) else {
+            let data: Data?
+            if url.isFileURL {
+                data = try? Data(contentsOf: url)
+            } else {
+                data = await SmartArtworkStore.shared.fetchData(for: url)
+            }
+            guard let data else {
                 return nil
             }
             return await Task.detached(priority: .userInitiated) {
@@ -98,8 +104,9 @@ enum AppKitArtworkCache {
         isDark: Bool,
         symbolName: String? = nil,
         circular: Bool = false,
+        preserveMusicNote: Bool = false,
     ) -> NSImage {
-        let resolvedSymbol = (symbolName == "music.note") ? nil : symbolName
+        let resolvedSymbol = (!preserveMusicNote && symbolName == "music.note") ? nil : symbolName
         let bucket = "\(Int(size.rounded()))-\(Int(cornerRadius.rounded()))-\(isDark ? 1 : 0)-\(resolvedSymbol ?? "none")-\(circular ? 1 : 0)"
         if let cached = placeholderCache[bucket] {
             return cached
@@ -110,29 +117,32 @@ enum AppKitArtworkCache {
                 ? NSBezierPath(ovalIn: rect)
                 : NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
             let fill = isDark
-                ? NSColor.white.withAlphaComponent(0.085)
-                : NSColor.black.withAlphaComponent(0.07)
+                ? NSColor.white.withAlphaComponent(0.105)
+                : NSColor.black.withAlphaComponent(0.08)
             fill.setFill()
             path.fill()
 
             if let symbolName = resolvedSymbol, !symbolName.isEmpty {
-                let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.38), weight: .regular)
+                let symConfig = NSImage.SymbolConfiguration(pointSize: max(10, size * 0.42), weight: .regular)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [
+                        (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.46 : 0.42),
+                    ]))
                 if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
                     .withSymbolConfiguration(symConfig)
                 {
-                    let tinted = sym.tinted(with: isDark ? NSColor.white.withAlphaComponent(0.38) : NSColor.black.withAlphaComponent(0.35))
-                    let s = tinted.size
-                    let dest = NSRect(
-                        x: (rect.width - s.width) / 2,
-                        y: (rect.height - s.height) / 2,
-                        width: s.width,
-                        height: s.height,
+                    let sSize = sym.size
+                    let drawRect = NSRect(
+                        x: (rect.width - sSize.width) * 0.5,
+                        y: (rect.height - sSize.height) * 0.5,
+                        width: sSize.width,
+                        height: sSize.height,
                     )
-                    tinted.draw(in: dest)
+                    sym.draw(in: drawRect)
                 }
             }
             return true
         }
+        image.isTemplate = false
         image.cacheMode = .always
         placeholderCache[bucket] = image
         return image
@@ -949,6 +959,50 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                 return buildBatchMenu(for: selectedRows)
             }
             let track = row.track
+            if LocalTrackURI.isLocal(track.uri), let localTrack = LocalLibraryStore.shared.track(forId: track.id) {
+                let menu = NSMenu()
+                menu.autoenablesItems = false
+                menu.addItem(makeMenuItem(
+                    title: String(localized: "detail.play"),
+                    symbol: "play.fill",
+                    enabled: true,
+                ) { [weak self] in
+                    self?.parent.onPlayRow(row)
+                })
+                menu.addItem(makeMenuItem(
+                    title: String(localized: "track.menu.play_next"),
+                    symbol: "text.line.first.and.arrowtriangle.forward",
+                    enabled: true,
+                ) { [weak self] in
+                    self?.parent.playbackViewModel.playLocalNext(localTrack)
+                })
+                menu.addItem(makeMenuItem(
+                    title: String(localized: "local.action.add_to_queue"),
+                    symbol: "text.append",
+                    enabled: true,
+                ) { [weak self] in
+                    self?.parent.playbackViewModel.enqueueLocal(localTrack)
+                })
+                menu.addItem(.separator())
+                menu.addItem(makeMenuItem(
+                    title: String(localized: "local.action.show_in_finder"),
+                    symbol: "folder",
+                    enabled: true,
+                ) {
+                    LocalLibraryStore.shared.revealInFinder(track: localTrack)
+                })
+                menu.addItem(makeMenuItem(
+                    title: String(localized: "local.action.remove"),
+                    symbol: "trash",
+                    enabled: true,
+                ) { [weak self] in
+                    if self?.parent.playbackViewModel.currentLocalTrack?.id == localTrack.id {
+                        self?.parent.playbackViewModel.stopLocalAndSwitchToSpotify()
+                    }
+                    LocalLibraryStore.shared.removeTrack(id: localTrack.id)
+                })
+                return menu
+            }
             let menu = NSMenu()
             menu.autoenablesItems = false
 
@@ -1952,7 +2006,7 @@ final class TrackTableRowCellView: NSTableCellView {
         if !playButton.isHidden, playButton.frame.insetBy(dx: -4, dy: -4).contains(pt) {
             return .playButton
         }
-        if heartButton.frame.insetBy(dx: -2, dy: -2).contains(pt) {
+        if !heartButton.isHidden, heartButton.frame.insetBy(dx: -2, dy: -2).contains(pt) {
             return .heartButton
         }
         if moreButton.frame.insetBy(dx: -2, dy: -2).contains(pt) {
@@ -2240,6 +2294,8 @@ final class TrackTableRowCellView: NSTableCellView {
         durationLabel.textColor = secondaryColor
         durationLabel.stringValue = row.track.durationFormatted
 
+        let isLocalRow = LocalTrackURI.isLocal(row.track.uri)
+        heartButton.isHidden = isLocalRow
         // Exact match to main (bc549ee) RowActions: heart 1.18x spring(response: 0.22, dampingFraction: 0.7),
         // opacity 0.45 <-> 1.0 with .easeOut(0.14); ellipsis has no hover scale.
         let targetHeartScale: CGFloat = isHeartHot ? 1.18 : 1.0
@@ -2279,17 +2335,25 @@ final class TrackTableRowCellView: NSTableCellView {
         let targetPx = max(64, min(256, Int((artSide * backingScale).rounded(.up))))
         let url = row.track.images.url(for: artSide, scale: backingScale)
         let key = url.map { "\($0.absoluteString)#\(targetPx)" }
+            ?? "placeholder#\(isDark ? 1 : 0)#\(Int(artSide))#\(isLocalRow ? 1 : 0)"
         if currentArtworkKey != key {
             artworkTask?.cancel()
             artworkTask = nil
             currentArtworkKey = key
             hasLoadedArtwork = false
+            let missingArtImage = AppKitArtworkCache.placeholder(
+                size: artSide,
+                cornerRadius: 4,
+                isDark: isDark,
+                symbolName: isLocalRow ? "music.note" : nil,
+                preserveMusicNote: isLocalRow,
+            )
             if let url {
                 if let cached = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: targetPx) {
                     artView.image = cached
                     hasLoadedArtwork = true
                 } else {
-                    artView.image = AppKitArtworkCache.placeholder(size: artSide, cornerRadius: 4, isDark: isDark)
+                    artView.image = missingArtImage
                     artworkTask = Task { [weak self] in
                         let loaded = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: targetPx)
                         guard !Task.isCancelled, let self, self.currentArtworkKey == key, let loaded else { return }
@@ -2305,7 +2369,7 @@ final class TrackTableRowCellView: NSTableCellView {
                     }
                 }
             } else {
-                artView.image = AppKitArtworkCache.placeholder(size: artSide, cornerRadius: 4, isDark: isDark)
+                artView.image = missingArtImage
             }
         }
 
