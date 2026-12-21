@@ -2429,7 +2429,8 @@ private final class AppKitStartpageTrackRow: NSView {
     private let dividerLayer = CALayer()
     private let rankLabel = NSTextField(labelWithString: "")
     private let artView = AppKitAspectFillImageView()
-    private let playOverlay = NSImageView()
+    private let playOverlay = NSView()
+    private let playIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let artistLabel = NSTextField(labelWithString: "")
     private var isHovered = false
@@ -2473,14 +2474,19 @@ private final class AppKitStartpageTrackRow: NSView {
 
         playOverlay.wantsLayer = true
         playOverlay.layer?.cornerRadius = 4
+        playOverlay.layer?.cornerCurve = .continuous
+        playOverlay.layer?.masksToBounds = true
         playOverlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
-        playOverlay.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
-        playOverlay.contentTintColor = .white
-        playOverlay.imageScaling = .scaleNone
         playOverlay.alphaValue = 0
         playOverlay.layer?.opacity = 0
         addSubview(playOverlay)
+
+        playIconView.wantsLayer = true
+        playIconView.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        playIconView.contentTintColor = .white
+        playIconView.imageScaling = .scaleNone
+        playOverlay.addSubview(playIconView)
 
         for l in [titleLabel, artistLabel] {
             l.isEditable = false
@@ -2513,6 +2519,8 @@ private final class AppKitStartpageTrackRow: NSView {
         playOverlay.layer?.removeAllAnimations()
         playOverlay.alphaValue = 0
         playOverlay.layer?.opacity = 0
+        playIconView.layer?.removeAllAnimations()
+        playIconView.layer?.transform = CATransform3DIdentity
         layer?.removeAnimation(forKey: "hoverScale")
         layer?.transform = CATransform3DIdentity
         CATransaction.commit()
@@ -2596,24 +2604,28 @@ private final class AppKitStartpageTrackRow: NSView {
             fade.toValue = targetAlpha
             fade.duration = hovered ? 0.16 : 0.13
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-            let b = ol.bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ol.opacity = targetAlpha
+            CATransaction.commit()
+            ol.add(fade, forKey: "playFade")
+        }
+        // Scale only the play glyph so the dark scrim covers 100% of the cover corners immediately.
+        if let il = playIconView.layer {
+            let b = il.bounds
             var t = CATransform3DMakeTranslation(b.midX, b.midY, 0)
             t = CATransform3DScale(t, targetScale, targetScale, 1)
             t = CATransform3DTranslate(t, -b.midX, -b.midY, 0)
             let scaleAnim = CABasicAnimation(keyPath: "transform")
-            scaleAnim.fromValue = ol.presentation()?.transform ?? ol.transform
+            scaleAnim.fromValue = il.presentation()?.transform ?? il.transform
             scaleAnim.toValue = t
             scaleAnim.duration = hovered ? 0.18 : 0.13
             scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            ol.opacity = targetAlpha
-            ol.transform = t
+            il.transform = t
             CATransaction.commit()
-            ol.add(fade, forKey: "playFade")
-            ol.add(scaleAnim, forKey: "playScale")
+            il.add(scaleAnim, forKey: "playScale")
         }
 
         if let img = hovered ? fullImage : mutedImage {
@@ -2647,6 +2659,8 @@ private final class AppKitStartpageTrackRow: NSView {
         let af = NSRect(x: x, y: (bounds.height - artSide) * 0.5, width: artSide, height: artSide)
         if artView.frame != af { artView.frame = af }
         if playOverlay.frame != af { playOverlay.frame = af }
+        let localIcon = NSRect(origin: .zero, size: af.size)
+        if playIconView.frame != localIcon { playIconView.frame = localIcon }
         x += artSide + gap
         let textW = max(20, bounds.width - x - 8)
         let totalH = cachedTitleH + 1 + cachedArtistH

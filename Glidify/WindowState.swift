@@ -25,6 +25,7 @@ final class WindowState {
     }
 
     func toggleCommandPalette() {
+        if GlidifyDialogCenter.shared.current != nil { return }
         if isCommandPalettePresented {
             dismissCommandPalette()
         } else if addTracksPlaylistId != nil {
@@ -65,6 +66,7 @@ final class WindowState {
     }
 
     func openAddTracks(playlistId: String) {
+        if GlidifyDialogCenter.shared.current != nil { return }
         pendingOpenCommandPalette = false
         if isCommandPalettePresented {
             pendingAddTracksPlaylistId = playlistId

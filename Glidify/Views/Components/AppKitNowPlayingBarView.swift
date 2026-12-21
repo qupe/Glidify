@@ -1300,25 +1300,17 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func presentNewPlaylistAlert(trackId: String) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "playlist.new.title")
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        input.placeholderString = String(localized: "playlist.name.placeholder")
-        alert.accessoryView = input
-        alert.addButton(withTitle: String(localized: "action.create"))
-        alert.addButton(withTitle: String(localized: "action.cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
         let service = session.playlistService
         let vm = playbackViewModel
-        Task { @MainActor [weak self] in
-            do {
-                let created = try await service.createPlaylist(name: name)
-                try await service.addTracksToPlaylist(playlistId: created.id, trackIds: [trackId])
-                self?.showPlaylistAddedFeedback()
-            } catch {
-                vm.errorMessage = error.localizedDescription
+        GlidifyDialogCenter.shared.presentNewPlaylist { [weak self] name in
+            Task { @MainActor [weak self] in
+                do {
+                    let created = try await service.createPlaylist(name: name)
+                    try await service.addTracksToPlaylist(playlistId: created.id, trackIds: [trackId])
+                    self?.showPlaylistAddedFeedback()
+                } catch {
+                    vm.errorMessage = error.localizedDescription
+                }
             }
         }
     }

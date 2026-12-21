@@ -75,13 +75,16 @@ struct ArtistDetailView: View {
             headerPalette = extracted
             loadedPaletteKey = key
         }
-        .alert("artist.unfollow.title", isPresented: $showUnfollowConfirmation) {
-            Button("action.cancel", role: .cancel) {}
-            Button("artist.unfollow.action", role: .destructive) {
-                unfollowArtist()
-            }
-        } message: {
-            Text("artist.unfollow.message \(artist?.name ?? "")")
+        .onChange(of: showUnfollowConfirmation) { _, show in
+            guard show else { return }
+            showUnfollowConfirmation = false
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "artist.unfollow.title"),
+                message: String(localized: "artist.unfollow.message \(artist?.name ?? "")"),
+                actionTitle: String(localized: "artist.unfollow.action"),
+                isDestructive: true,
+                onConfirm: unfollowArtist,
+            )
         }
         .onToolbarAction(.showArtistUnfollowConfirmation, addressedTo: artistId) {
             showUnfollowConfirmation = true

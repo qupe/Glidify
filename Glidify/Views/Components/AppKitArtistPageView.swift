@@ -1011,14 +1011,13 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
 
     private func presentUnfollowAlert() {
         guard let id = artistId, let artist = session.store.artists[id] else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "artist.unfollow.title")
-        alert.informativeText = String(localized: "artist.unfollow.message \(artist.name)")
-        alert.addButton(withTitle: String(localized: "artist.unfollow.action"))
-        alert.addButton(withTitle: String(localized: "action.cancel"))
-        alert.buttons.first?.hasDestructiveAction = true
-        let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
+        GlidifyDialogCenter.shared.presentConfirm(
+            title: String(localized: "artist.unfollow.title"),
+            message: String(localized: "artist.unfollow.message \(artist.name)"),
+            actionTitle: String(localized: "artist.unfollow.action"),
+            isDestructive: true,
+        ) { [weak self] in
+            guard let self else { return }
             Task { @MainActor in
                 do {
                     try await self.session.artistService.unfollowArtist(artistId: id)
@@ -1026,11 +1025,6 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
                     self.playbackViewModel.errorMessage = String(localized: "error.unfollow_artist \(error.localizedDescription)")
                 }
             }
-        }
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handler)
-        } else {
-            handler(alert.runModal())
         }
     }
 }

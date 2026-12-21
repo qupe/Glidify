@@ -131,18 +131,29 @@ struct LoggedInView: View {
                         searchText = ""
                     }
                 }
-                .allowsHitTesting(!windowState.isFullScreenPlayer && !windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil)
+                .allowsHitTesting(
+                    !windowState.isFullScreenPlayer
+                        && !windowState.isCommandPalettePresented
+                        && windowState.addTracksPlaylistId == nil
+                        && GlidifyDialogCenter.shared.current == nil,
+                )
                 .accessibilityHidden(windowState.isFullScreenPlayer)
-                .alert(
-                    "soloist.set_up_title",
-                    isPresented: Bindable(playbackViewModel).needsSoloist,
-                ) {
-                    Button("soloist.open_settings") {
-                        openSettings()
-                    }
-                    Button("common.cancel", role: .cancel) {}
-                } message: {
-                    Text("soloist.set_up_message")
+                .onChange(of: playbackViewModel.needsSoloist) { _, needs in
+                    guard needs else { return }
+                    GlidifyDialogCenter.shared.presentConfirm(
+                        title: String(localized: "soloist.set_up_title"),
+                        message: String(localized: "soloist.set_up_message"),
+                        actionTitle: String(localized: "soloist.open_settings"),
+                        cancelTitle: String(localized: "common.cancel"),
+                        isDestructive: false,
+                        onConfirm: {
+                            playbackViewModel.needsSoloist = false
+                            openSettings()
+                        },
+                        onCancel: {
+                            playbackViewModel.needsSoloist = false
+                        },
+                    )
                 }
             }
 
@@ -150,7 +161,7 @@ struct LoggedInView: View {
                 FullScreenPlayerView()
                     .layoutFirewall()
                     .ignoresSafeArea(.all)
-                    .allowsHitTesting(!windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil)
+                    .allowsHitTesting(!windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil && GlidifyDialogCenter.shared.current == nil)
                     .zIndex(10)
                     .transition(.opacity)
             }
@@ -180,6 +191,19 @@ struct LoggedInView: View {
                 .ignoresSafeArea(.all)
                 .zIndex(31)
             }
+
+            if let dialog = GlidifyDialogCenter.shared.current, !windowState.isMiniPlayerMode {
+                GlidifyDialogOverlay(request: dialog)
+                    .ignoresSafeArea(.all)
+                    .zIndex(40)
+            }
+        }
+        .onChange(of: windowState.isMiniPlayerMode, initial: true) { _, isMini in
+            GlidifyDialogCenter.shared.isOverlayMounted = !isMini
+        }
+        .onDisappear {
+            GlidifyDialogCenter.shared.isOverlayMounted = false
+            GlidifyDialogCenter.shared.current = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .showPlaylistAddTracks)) { note in
             if let pid = note.object as? String {

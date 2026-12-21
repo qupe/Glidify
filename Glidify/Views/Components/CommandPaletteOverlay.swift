@@ -192,7 +192,6 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         layer?.masksToBounds = true
 
         setupHierarchy()
-        reloadEntries(resetSelection: true, animatePill: false, animateNewRows: false, animateHeight: false)
     }
 
     @available(*, unavailable)
@@ -357,19 +356,23 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
             hasAnimatedIn = true
             previousFirstResponder = window.firstResponder
             ensureMouseMovedEnabled(on: window)
-            layoutCard()
-            focusSearchField()
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, !self.isClosing, self.window === window else { return }
-                if window.firstResponder !== self.searchField.currentEditor() {
-                    self.focusSearchField()
-                }
-                self.ensureMouseMovedEnabled(on: window)
+            if bounds.width < 1, let sup = superview, sup.bounds.width > 1 {
+                frame = sup.bounds
             }
+            lastBoundsSize = bounds.size
+            let initialW = round(min(Self.maxPreferredCardWidth, max(360, max(bounds.width, 592) - 32)))
+            currentCardWidth = initialW
+            reloadEntries(resetSelection: true, animatePill: false, animateNewRows: false, animateHeight: false)
             startKeyMonitor()
             startPointerMonitor()
             installWindowObservers(for: window)
             animateIn()
+            // Defer field-editor creation past frame 0 so the open spring begins instantaneously.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, !self.isClosing, self.window === window else { return }
+                self.focusSearchField()
+                self.ensureMouseMovedEnabled(on: window)
+            }
         }
     }
 
@@ -2103,6 +2106,18 @@ private final class PaletteItemRowView: NSView {
 
     override var isFlipped: Bool { true }
 
+    private static var symbolCache: [String: NSImage] = [:]
+    private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+
+    private static func cachedSymbolImage(named name: String) -> NSImage? {
+        if let hit = symbolCache[name] { return hit }
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbolConfig)
+        else { return nil }
+        symbolCache[name] = img
+        return img
+    }
+
     init(entry: PaletteEntry) {
         self.hasSubtitle = !(entry.subtitle?.isEmpty ?? true)
         self.artworkURL = entry.artworkURL
@@ -2140,10 +2155,8 @@ private final class PaletteItemRowView: NSView {
                 }
             }
         } else {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: nil)?
-                .withSymbolConfiguration(cfg)
             iconView.imageScaling = .scaleProportionallyDown
+            iconView.image = Self.cachedSymbolImage(named: entry.icon)
             iconView.contentTintColor = .white
             iconView.wantsLayer = true
             iconView.layer?.opacity = 0.56

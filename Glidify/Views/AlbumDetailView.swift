@@ -76,13 +76,16 @@ struct AlbumDetailView: View {
             headerPalette = extracted
             loadedPaletteKey = key
         }
-        .alert("album.remove.title", isPresented: $showRemoveConfirmation) {
-            Button("action.cancel", role: .cancel) {}
-            Button("album.remove.action", role: .destructive) {
-                removeFromLibrary()
-            }
-        } message: {
-            Text("album.remove.message \(album?.name ?? "")")
+        .onChange(of: showRemoveConfirmation) { _, show in
+            guard show else { return }
+            showRemoveConfirmation = false
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "album.remove.title"),
+                message: String(localized: "album.remove.message \(album?.name ?? "")"),
+                actionTitle: String(localized: "album.remove.action"),
+                isDestructive: true,
+                onConfirm: removeFromLibrary,
+            )
         }
     }
 

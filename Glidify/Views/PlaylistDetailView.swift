@@ -25,8 +25,6 @@ struct PlaylistDetailView: View {
     @State private var showRemoveCoverConfirmation = false
     @State private var showDeleteConfirmation = false
     @State private var showUnfollowConfirmation = false
-    @State private var editingPlaylistName = ""
-    @State private var editingPlaylistDescription = ""
     @State private var headerPalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedPaletteKey: String?
 
@@ -107,51 +105,69 @@ struct PlaylistDetailView: View {
             headerPalette = extracted
             loadedPaletteKey = key
         }
-        .alert("playlist.edit_details.title", isPresented: $showEditDetailsDialog) {
-            TextField("playlist.edit_details.name", text: $editingPlaylistName)
-            TextField("playlist.edit_details.description", text: $editingPlaylistDescription)
-            Button("action.cancel", role: .cancel) {
-                editingPlaylistName = ""
-                editingPlaylistDescription = ""
+        .onChange(of: showEditDetailsDialog) { _, show in
+            guard show else { return }
+            showEditDetailsDialog = false
+            guard let playlist else { return }
+            let originalDesc = playlist.description ?? ""
+            GlidifyDialogCenter.shared.presentEditPlaylistDetails(playlist: playlist) { trimmedName, descValue, coverToSet, shouldRemoveCover in
+                let descChanged = descValue != originalDesc
+                let nameChanged = !trimmedName.isEmpty && trimmedName != playlist.name
+                updating {
+                    if nameChanged || descChanged {
+                        try await playlistService.updatePlaylistDetails(
+                            playlistId: playlistId,
+                            name: trimmedName.isEmpty ? nil : trimmedName,
+                            description: descChanged ? descValue : nil,
+                        )
+                    }
+                    if let coverToSet {
+                        try await playlistService.changePlaylistCover(playlistId: playlistId, imageAt: coverToSet)
+                    } else if shouldRemoveCover {
+                        try await playlistService.removePlaylistCover(playlistId: playlistId)
+                    }
+                }
             }
-            Button("playlist.edit_details.save") {
-                savePlaylistDetails()
-            }
-            .disabled(editingPlaylistName.trimmingCharacters(in: .whitespaces).isEmpty)
-        } message: {
-            Text("playlist.edit_details.message")
         }
-        .alert("playlist.delete.title", isPresented: $showDeleteConfirmation) {
-            Button("action.cancel", role: .cancel) {}
-            Button("playlist.delete.action", role: .destructive) {
-                deletePlaylist()
-            }
-        } message: {
-            Text("playlist.delete.message \(playlistName)")
+        .onChange(of: showDeleteConfirmation) { _, show in
+            guard show else { return }
+            showDeleteConfirmation = false
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "playlist.delete.title"),
+                message: String(localized: "playlist.delete.message \(playlistName)"),
+                actionTitle: String(localized: "playlist.delete.action"),
+                isDestructive: true,
+                onConfirm: deletePlaylist,
+            )
         }
-        .alert("playlist.unfollow.title", isPresented: $showUnfollowConfirmation) {
-            Button("action.cancel", role: .cancel) {}
-            Button("playlist.unfollow.action", role: .destructive) {
-                unfollowPlaylist()
-            }
-        } message: {
-            Text("playlist.unfollow.message \(playlistName)")
+        .onChange(of: showUnfollowConfirmation) { _, show in
+            guard show else { return }
+            showUnfollowConfirmation = false
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "playlist.unfollow.title"),
+                message: String(localized: "playlist.unfollow.message \(playlistName)"),
+                actionTitle: String(localized: "playlist.unfollow.action"),
+                isDestructive: true,
+                onConfirm: unfollowPlaylist,
+            )
         }
         .onToolbarAction(.showPlaylistEditDetails, addressedTo: playlistId) {
-            editingPlaylistName = playlistName
-            editingPlaylistDescription = playlistDescription
             showEditDetailsDialog = true
         }
         .fileImporter(isPresented: $showCoverPicker, allowedContentTypes: [.image]) { picked in
             updating { try await playlistService.changePlaylistCover(playlistId: playlistId, imageAt: picked.get()) }
         }
-        .alert("playlist.remove_cover.title", isPresented: $showRemoveCoverConfirmation) {
-            Button("action.cancel", role: .cancel) {}
-            Button("playlist.remove_cover.action", role: .destructive) {
+        .onChange(of: showRemoveCoverConfirmation) { _, show in
+            guard show else { return }
+            showRemoveCoverConfirmation = false
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "playlist.remove_cover.title"),
+                message: String(localized: "playlist.remove_cover.message"),
+                actionTitle: String(localized: "playlist.remove_cover.action"),
+                isDestructive: true,
+            ) {
                 updating { try await playlistService.removePlaylistCover(playlistId: playlistId) }
             }
-        } message: {
-            Text("playlist.remove_cover.message")
         }
         .onToolbarAction(.showPlaylistCoverPicker, addressedTo: playlistId) {
             showCoverPicker = true
@@ -331,21 +347,6 @@ struct PlaylistDetailView: View {
             } catch {
                 failure = LoadFailure(message: String(localized: "error.unfollow_playlist \(error.localizedDescription)"))
             }
-        }
-    }
-
-    private func savePlaylistDetails() {
-        let trimmedName = editingPlaylistName.trimmingCharacters(in: .whitespaces)
-        guard !trimmedName.isEmpty else { return }
-        // Only a description that was changed, so a rename leaves it alone. The field holds the
-        // text the description's HTML reads as; Spotify stores what it's sent and escapes it when
-        // read (2026-10-02), so a changed one goes back as typed.
-        let description = editingPlaylistDescription == playlistDescription ? nil : editingPlaylistDescription
-        editingPlaylistName = ""
-        editingPlaylistDescription = ""
-
-        updating {
-            try await playlistService.updatePlaylistDetails(playlistId: playlistId, name: trimmedName, description: description)
         }
     }
 

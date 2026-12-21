@@ -623,14 +623,13 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         guard let id = albumId, let album = session.store.albums[id] else { return }
         let isSaved = session.store.userAlbumIds.contains(id)
         if isSaved {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "album.remove.title")
-            alert.informativeText = String(localized: "album.remove.message \(album.name)")
-            alert.addButton(withTitle: String(localized: "album.remove.action"))
-            alert.addButton(withTitle: String(localized: "action.cancel"))
-            alert.buttons.first?.hasDestructiveAction = true
-            let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-                guard response == .alertFirstButtonReturn, let self else { return }
+            GlidifyDialogCenter.shared.presentConfirm(
+                title: String(localized: "album.remove.title"),
+                message: String(localized: "album.remove.message \(album.name)"),
+                actionTitle: String(localized: "album.remove.action"),
+                isDestructive: true,
+            ) { [weak self] in
+                guard let self else { return }
                 Task {
                     do {
                         try await self.session.albumService.removeAlbumFromLibrary(albumId: id)
@@ -638,11 +637,6 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
                         self.playbackViewModel.errorMessage = String(localized: "error.remove_album \(error.localizedDescription)")
                     }
                 }
-            }
-            if let window {
-                alert.beginSheetModal(for: window, completionHandler: handler)
-            } else {
-                handler(alert.runModal())
             }
         } else {
             Task {

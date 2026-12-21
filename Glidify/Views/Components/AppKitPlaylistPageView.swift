@@ -929,105 +929,17 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
 
     private func presentEditDetailsAlert() {
         guard let id = playlistId, let playlist = session.store.playlists[id] else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "playlist.edit_details.title")
-        alert.informativeText = String(localized: "playlist.edit_details.message")
-        alert.addButton(withTitle: String(localized: "playlist.edit_details.save"))
-        alert.addButton(withTitle: String(localized: "action.cancel"))
-
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 96))
-
-        let preview = NSImageView(frame: NSRect(x: 0, y: 24, width: 68, height: 68))
-        preview.wantsLayer = true
-        preview.layer?.cornerRadius = 8
-        preview.layer?.cornerCurve = .continuous
-        preview.layer?.masksToBounds = true
-        preview.imageScaling = .scaleProportionallyUpOrDown
-        let placeholder = AppKitArtworkCache.placeholder(size: 68, cornerRadius: 8, isDark: isDark, symbolName: "music.note.list")
-        preview.image = placeholder
-        if let url = playlist.images.mediumURL ?? playlist.images.variants.first?.url {
-            if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: 136) {
-                preview.image = hit
-            } else {
-                Task { @MainActor [weak preview] in
-                    if let loaded = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: 136) {
-                        preview?.image = loaded
-                    }
-                }
-            }
-        }
-        container.addSubview(preview)
-
-        var pendingCoverURL: URL?
-        var removeCoverRequested = false
-
-        let changeCoverBtn = NSButton(title: String(localized: "playlist.edit_details.change_cover"), target: nil, action: nil)
-        changeCoverBtn.bezelStyle = .rounded
-        changeCoverBtn.controlSize = .small
-        changeCoverBtn.frame = NSRect(x: 80, y: 0, width: 130, height: 22)
-        let removeCoverBtn = NSButton(title: String(localized: "playlist.remove_cover.action"), target: nil, action: nil)
-        removeCoverBtn.bezelStyle = .rounded
-        removeCoverBtn.controlSize = .small
-        removeCoverBtn.frame = NSRect(x: 218, y: 0, width: 100, height: 22)
-        removeCoverBtn.isEnabled = !playlist.images.isEmpty
-
-        let actionProxy = EditPlaylistCoverActionProxy(
-            onPick: { [weak preview, weak removeCoverBtn] in
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.image]
-                panel.allowsMultipleSelection = false
-                panel.canChooseDirectories = false
-                if panel.runModal() == .OK, let url = panel.url {
-                    pendingCoverURL = url
-                    removeCoverRequested = false
-                    if let img = NSImage(contentsOf: url) {
-                        preview?.image = img
-                    }
-                    removeCoverBtn?.isEnabled = true
-                }
-            },
-            onRemove: { [weak preview, weak removeCoverBtn] in
-                pendingCoverURL = nil
-                removeCoverRequested = true
-                preview?.image = placeholder
-                removeCoverBtn?.isEnabled = false
-            },
-        )
-        changeCoverBtn.target = actionProxy
-        changeCoverBtn.action = #selector(EditPlaylistCoverActionProxy.pick)
-        removeCoverBtn.target = actionProxy
-        removeCoverBtn.action = #selector(EditPlaylistCoverActionProxy.remove)
-        container.addSubview(changeCoverBtn)
-        container.addSubview(removeCoverBtn)
-
-        let nameField = NSTextField(frame: NSRect(x: 80, y: 66, width: 256, height: 24))
-        nameField.placeholderString = String(localized: "playlist.edit_details.name")
-        nameField.stringValue = playlist.name
-        let descField = NSTextField(frame: NSRect(x: 80, y: 34, width: 256, height: 24))
-        descField.placeholderString = String(localized: "playlist.edit_details.description")
-        descField.stringValue = playlist.description ?? ""
-        container.addSubview(nameField)
-        container.addSubview(descField)
-        alert.accessoryView = container
-
-        // Retain proxy for the lifetime of the alert modal.
-        objc_setAssociatedObject(alert, &EditPlaylistCoverActionProxy.assocKey, actionProxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-
         let originalDesc = playlist.description ?? ""
-        let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespaces)
-            let descChanged = descField.stringValue != originalDesc
+        GlidifyDialogCenter.shared.presentEditPlaylistDetails(playlist: playlist) { [weak self] trimmedName, descValue, coverToSet, shouldRemoveCover in
+            guard let self else { return }
+            let descChanged = descValue != originalDesc
             let nameChanged = !trimmedName.isEmpty && trimmedName != playlist.name
-            let coverToSet = pendingCoverURL
-            let shouldRemoveCover = removeCoverRequested
             self.updating {
                 if nameChanged || descChanged {
                     try await self.session.playlistService.updatePlaylistDetails(
                         playlistId: id,
                         name: trimmedName.isEmpty ? nil : trimmedName,
-                        description: descChanged ? descField.stringValue : nil,
+                        description: descChanged ? descValue : nil,
                     )
                 }
                 if let coverToSet {
@@ -1036,11 +948,6 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
                     try await self.session.playlistService.removePlaylistCover(playlistId: id)
                 }
             }
-        }
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handler)
-        } else {
-            handler(alert.runModal())
         }
     }
 
@@ -1115,39 +1022,12 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
     }
 
     private func presentDestructiveAlert(title: String, message: String, actionTitle: String, onConfirm: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: actionTitle)
-        alert.addButton(withTitle: String(localized: "action.cancel"))
-        alert.buttons.first?.hasDestructiveAction = true
-        let handler: (NSApplication.ModalResponse) -> Void = { response in
-            if response == .alertFirstButtonReturn { onConfirm() }
-        }
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handler)
-        } else {
-            handler(alert.runModal())
-        }
-    }
-}
-
-@MainActor
-private final class EditPlaylistCoverActionProxy: NSObject {
-    nonisolated(unsafe) static var assocKey: UInt8 = 0
-    let onPick: () -> Void
-    let onRemove: () -> Void
-
-    init(onPick: @escaping () -> Void, onRemove: @escaping () -> Void) {
-        self.onPick = onPick
-        self.onRemove = onRemove
-    }
-
-    @objc func pick() {
-        onPick()
-    }
-
-    @objc func remove() {
-        onRemove()
+        GlidifyDialogCenter.shared.presentConfirm(
+            title: title,
+            message: message,
+            actionTitle: actionTitle,
+            isDestructive: true,
+            onConfirm: onConfirm,
+        )
     }
 }

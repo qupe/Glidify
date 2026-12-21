@@ -21,8 +21,6 @@ struct UserProfileView: View {
     let userProfile: UserProfile?
     let onLogout: () -> Void
 
-    @State private var showLogoutConfirmation = false
-
     /// Spotify's own account page, where subscription, payment and privacy are managed.
     private static let accountURL = URL(string: "https://www.spotify.com/account/overview/")!
 
@@ -100,7 +98,16 @@ struct UserProfileView: View {
                     Text("profile.manage_account.footer")
 
                     Button("profile.logout", role: .destructive) {
-                        showLogoutConfirmation = true
+                        let message = SoloistEngine.isSetUp
+                            ? String(localized: "profile.logout.message_soloist")
+                            : String(localized: "profile.logout.message")
+                        GlidifyDialogCenter.shared.presentConfirm(
+                            title: String(localized: "profile.logout.title"),
+                            message: message,
+                            actionTitle: String(localized: "auth.logout"),
+                            isDestructive: true,
+                            onConfirm: onLogout,
+                        )
                     }
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity)
@@ -109,14 +116,5 @@ struct UserProfileView: View {
         }
         .formStyle(.grouped)
         .playerBarClearance()
-        .confirmationDialog("profile.logout.title", isPresented: $showLogoutConfirmation) {
-            Button("auth.logout", role: .destructive, action: onLogout)
-        } message: {
-            if SoloistEngine.isSetUp {
-                Text("profile.logout.message_soloist")
-            } else {
-                Text("profile.logout.message")
-            }
-        }
     }
 }

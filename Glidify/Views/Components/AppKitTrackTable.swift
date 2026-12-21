@@ -1946,11 +1946,14 @@ final class TrackTableRowCellView: NSTableCellView {
         let secondaryColor = NSColor.secondaryLabelColor
         let tertiaryColor = NSColor.tertiaryLabelColor
 
-        // Exact match to main (bc549ee) TrackTable.swift: convert all colors to sRGB so CoreAnimation
-        // always interpolates smoothly without color-space snapping (e.g. DeviceGray <-> sRGB).
+        // Original clean rounded pill selection, with a softer, less whitish-grey tint on dark mode.
         let clearTint = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.0)
+        let accentSRGB = accentColor.usingColorSpace(.sRGB) ?? accentColor
+        let mutedAccent = isDark
+            ? (accentSRGB.blended(withFraction: 0.42, of: .black) ?? accentSRGB)
+            : accentSRGB
         let bgRaw: NSColor = if isSelected {
-            accentColor.withAlphaComponent(isHovered ? 0.20 : 0.14)
+            mutedAccent.withAlphaComponent(isDark ? (isHovered ? 0.24 : 0.17) : (isHovered ? 0.16 : 0.11))
         } else if isPlaying && isHovered {
             accentColor.withAlphaComponent(0.14)
         } else if isPlaying {
@@ -1962,15 +1965,13 @@ final class TrackTableRowCellView: NSTableCellView {
         }
         let bg = bgRaw.usingColorSpace(.sRGB) ?? bgRaw
         let targetBorderWidth: CGFloat = isSelected ? 0.75 : 0
-        let borderRaw = accentColor.withAlphaComponent(isSelected ? 0.22 : 0.0)
+        let borderRaw = mutedAccent.withAlphaComponent(isSelected ? (isDark ? (isHovered ? 0.24 : 0.18) : 0.20) : 0.0)
         let targetBorderColor: CGColor = (borderRaw.usingColorSpace(.sRGB) ?? borderRaw).cgColor
-        // Match StartpageView.TopTrackRow: scale 1.016 (capped on wide rows so it fits outerX = 12pt) + x shift +3pt.
         let hoverScale: CGFloat = isHovered
             ? min(1.016, 1.0 + 11.0 / max(1.0, pillView.bounds.width))
             : 1.0
         let hoverOffsetX: CGFloat = isHovered ? 3.0 : 0.0
 
-        // StartpageView.TopTrackRow: .spring(response: 0.24, dampingFraction: 0.76) -> stiffness 685.4, damping 39.8.
         if hoverChanged || selectionChanged || playingChanged {
             animateLayerColor(pillView.layer, keyPath: "backgroundColor", to: bg.cgColor, duration: 0.18, timing: .easeOut)
             animateLayerFloat(pillView.layer, keyPath: "borderWidth", to: targetBorderWidth, duration: 0.18, timing: .easeOut)

@@ -248,26 +248,31 @@ struct NewPlaylistPrompt: ViewModifier {
     @Environment(PlaylistService.self) private var playlistService
     @Environment(PlaybackViewModel.self) private var playbackViewModel
 
-    @State private var newPlaylistName = ""
-
     func body(content: Content) -> some View {
         content
-            .alert("playlist.new.title", isPresented: $isPresented) {
-                TextField("playlist.new.placeholder", text: $newPlaylistName)
-                Button("action.cancel", role: .cancel) {
-                    newPlaylistName = ""
+            .onChange(of: isPresented) { _, presented in
+                guard presented else { return }
+                let capturedTrackId = trackId
+                let capturedOnAdded = onAdded
+                let capturedOnCreated = onCreated
+                isPresented = false
+                GlidifyDialogCenter.shared.presentNewPlaylist { name in
+                    createAndAddToPlaylist(
+                        name: name,
+                        trackId: capturedTrackId,
+                        onAdded: capturedOnAdded,
+                        onCreated: capturedOnCreated,
+                    )
                 }
-                Button("action.create") {
-                    createAndAddToPlaylist(name: newPlaylistName)
-                    newPlaylistName = ""
-                }
-                .disabled(newPlaylistName.trimmingCharacters(in: .whitespaces).isEmpty)
-            } message: {
-                Text("playlist.new.message")
             }
     }
 
-    private func createAndAddToPlaylist(name: String) {
+    private func createAndAddToPlaylist(
+        name: String,
+        trackId: String?,
+        onAdded: @escaping () -> Void,
+        onCreated: @escaping (Playlist) -> Void,
+    ) {
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         guard !trimmedName.isEmpty else { return }
 
