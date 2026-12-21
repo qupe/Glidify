@@ -52,7 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AudioSettingsController.shared.pushToEngine()
             AppShortcutStore.shared.start()
             DiscordRPCService.shared.startIfEnabled()
-            LastFMService.shared.reloadCredentialsFromKeychain()
             if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-expanded") || CommandLine.arguments.contains("--verify-menubar-glass") {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3.5))

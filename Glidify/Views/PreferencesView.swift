@@ -984,13 +984,12 @@ private struct ShortcutKeyCaptureView: NSViewRepresentable {
     }
 }
 
-// MARK: - Integrations (Discord Rich Presence & Last.fm)
+// MARK: - Integrations (Discord Rich Presence)
 
 private struct IntegrationsSettingsView: View {
     var body: some View {
         Form {
             DiscordRPCSettingsSection()
-            LastFMSettingsSection()
         }
         .formStyle(.grouped)
     }
@@ -1052,118 +1051,6 @@ private struct DiscordRPCSettingsSection: View {
         case .error: .red
         case .missingClientId: .orange
         default: .secondary
-        }
-    }
-}
-
-private struct LastFMSettingsSection: View {
-    private let lastfm = LastFMService.shared
-    @State private var apiKeyInput = ""
-    @State private var apiSecretInput = ""
-    @State private var isEditingCredentials = false
-    @State private var saveError: String?
-
-    var body: some View {
-        Section {
-            Toggle("lastfm.settings.enable", isOn: Bindable(lastfm).isEnabled)
-
-            if lastfm.hasCredentials && !isEditingCredentials {
-                LabeledContent("lastfm.settings.credentials") {
-                    HStack(spacing: 8) {
-                        Text("soloist.key_saved")
-                            .foregroundStyle(.secondary)
-                        Button("soloist.edit_key") {
-                            isEditingCredentials = true
-                            saveError = nil
-                        }
-                        Button("action.remove", role: .destructive) {
-                            lastfm.removeAllCredentials()
-                            saveError = nil
-                        }
-                    }
-                }
-
-                if let username = lastfm.username {
-                    LabeledContent("lastfm.settings.account") {
-                        HStack(spacing: 8) {
-                            Text(verbatim: username)
-                                .foregroundStyle(.green)
-                            if lastfm.sessionScrobbleCount > 0 {
-                                Text(verbatim: "(\(lastfm.sessionScrobbleCount))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("auth.logout") {
-                                lastfm.signOut()
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                } else {
-                    HStack {
-                        if lastfm.isAuthorizing {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        if lastfm.hasPendingBrowserToken {
-                            Button("lastfm.settings.finish_auth") {
-                                Task { await lastfm.finishAuthorization() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(lastfm.isAuthorizing)
-                            Button("action.cancel") {
-                                lastfm.cancelAuthorization()
-                            }
-                        } else {
-                            Button("lastfm.settings.connect") {
-                                Task { await lastfm.beginAuthorization() }
-                            }
-                            .disabled(lastfm.isAuthorizing)
-                        }
-                        Spacer()
-                    }
-                }
-            } else {
-                SecureField("lastfm.settings.api_key", text: $apiKeyInput)
-                SecureField("lastfm.settings.api_secret", text: $apiSecretInput)
-                HStack {
-                    Link("lastfm.settings.get_key", destination: URL(string: "https://www.last.fm/api/account/create")!)
-                    Spacer()
-                    if isEditingCredentials {
-                        Button("action.cancel") {
-                            apiKeyInput = ""
-                            apiSecretInput = ""
-                            isEditingCredentials = false
-                            saveError = nil
-                        }
-                    }
-                    Button("playlist.edit_details.save") {
-                        do {
-                            try lastfm.saveCredentials(apiKey: apiKeyInput, apiSecret: apiSecretInput)
-                            apiKeyInput = ""
-                            apiSecretInput = ""
-                            isEditingCredentials = false
-                            saveError = nil
-                        } catch {
-                            saveError = error.localizedDescription
-                        }
-                    }
-                    .disabled(
-                        apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || apiSecretInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    )
-                }
-            }
-
-            if let err = saveError ?? lastfm.lastError {
-                Text(verbatim: err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        } header: {
-            Text(verbatim: "Last.fm")
-        } footer: {
-            Text("lastfm.settings.footer")
         }
     }
 }

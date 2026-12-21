@@ -516,19 +516,6 @@
 "discord.error.handshake" = "Échec du handshake IPC Discord.";
 "discord.error.no_reply" = "Aucune réponse de l’IPC Discord.";
 "discord.error.rejected" = "Discord a refusé la connexion IPC.";
-"lastfm.settings.enable" = "Activer le scrobbling Last.fm";
-"lastfm.settings.credentials" = "Identifiants API";
-"lastfm.settings.account" = "Compte";
-"lastfm.settings.api_key" = "Clé API";
-"lastfm.settings.api_secret" = "Secret partagé";
-"lastfm.settings.get_key" = "Créer un compte API Last.fm";
-"lastfm.settings.connect" = "Connecter Last.fm";
-"lastfm.settings.finish_auth" = "Terminer la connexion";
-"lastfm.settings.footer" = "Les identifiants et la session sont stockés dans le trousseau. Envoie Now Playing et scrobble après 50 % du titre ou 4 min (≥ 30 s).";
-"lastfm.error.missing_credentials" = "Enregistrez d’abord votre clé API et votre secret Last.fm.";
-"lastfm.error.token" = "Impossible d’obtenir un jeton Last.fm.";
-"lastfm.error.no_pending_token" = "Lancez d’abord l’autorisation dans le navigateur.";
-"lastfm.error.session" = "Impossible de créer la session Last.fm. Vérifiez l’autorisation dans le navigateur.";
 
 /* Command Palette & Lyrics Offset */
 "menu.command_palette" = "Palette de commandes";

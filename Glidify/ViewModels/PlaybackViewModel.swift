@@ -1311,20 +1311,8 @@ final class PlaybackViewModel {
                 capturedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000.0),
             )
             DiscordRPCService.shared.updatePlayback(discordSnap)
-
-            let lastFMSnap = LastFMPlaybackSnapshot(
-                trackUri: uri,
-                title: track.name,
-                artist: track.artistName,
-                album: track.albumName,
-                durationSeconds: Double(durationMs) / 1000.0,
-                positionSeconds: Double(positionMs) / 1000.0,
-                isPlaying: playing,
-            )
-            LastFMService.shared.handlePlayback(lastFMSnap)
         } else {
             DiscordRPCService.shared.updatePlayback(nil)
-            LastFMService.shared.handlePlayback(nil)
         }
     }
 
