@@ -333,6 +333,7 @@ enum GlobalShortcutAction: String, CaseIterable, Identifiable {
     case likeTrack
     case showWindow
     case switchOutputDevice
+    case cycleAudioOutput
 
     var id: String { rawValue }
 
@@ -344,6 +345,7 @@ enum GlobalShortcutAction: String, CaseIterable, Identifiable {
         case .likeTrack: "shortcut.global.like_track"
         case .showWindow: "shortcut.global.show_window"
         case .switchOutputDevice: "shortcut.global.switch_device"
+        case .cycleAudioOutput: "shortcut.global.cycle_audio_output"
         }
     }
 
@@ -355,6 +357,7 @@ enum GlobalShortcutAction: String, CaseIterable, Identifiable {
         case .likeTrack: String(localized: "shortcut.global.like_track")
         case .showWindow: String(localized: "shortcut.global.show_window")
         case .switchOutputDevice: String(localized: "shortcut.global.switch_device")
+        case .cycleAudioOutput: String(localized: "shortcut.global.cycle_audio_output")
         }
     }
 
@@ -366,6 +369,7 @@ enum GlobalShortcutAction: String, CaseIterable, Identifiable {
         case .likeTrack: 4
         case .showWindow: 5
         case .switchOutputDevice: 6
+        case .cycleAudioOutput: 7
         }
     }
 
@@ -377,6 +381,7 @@ enum GlobalShortcutAction: String, CaseIterable, Identifiable {
         case .likeTrack: ShortcutBinding(keyCode: UInt16(kVK_ANSI_L), character: "l", modifiers: [.control, .option])
         case .showWindow: ShortcutBinding(keyCode: UInt16(kVK_ANSI_G), character: "g", modifiers: [.control, .option])
         case .switchOutputDevice: ShortcutBinding(keyCode: UInt16(kVK_ANSI_D), character: "d", modifiers: [.control, .option])
+        case .cycleAudioOutput: ShortcutBinding(keyCode: UInt16(kVK_ANSI_O), character: "o", modifiers: [.control, .option])
         }
     }
 }
@@ -641,6 +646,8 @@ final class AppShortcutStore {
             Self.toggleMainWindowVisibility()
         case .switchOutputDevice:
             Task { await playback.cycleOutputDevice() }
+        case .cycleAudioOutput:
+            Task { _ = await SmartAudioDeviceManager.shared.cycleLocalAudioOutput() }
         }
     }
 

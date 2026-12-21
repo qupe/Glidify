@@ -379,6 +379,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             _ = self.session.store.favoriteTrackIds
             _ = self.playbackViewModel.currentTrackUri
             _ = self.playbackViewModel.isPlaying
+            _ = SessionSnapshotStore.shared.restoredQueuePreview
             _ = AccentColorState.shared.option
             _ = UIScaleState.shared.scale
         } onChange: { [weak self] in
@@ -445,6 +446,26 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         for next in queue.nextRows(in: tracks) {
             append(next.entry, next.track, next.row)
         }
+        if builtRows.isEmpty, player.queue == nil, let preview = SessionSnapshotStore.shared.restoredQueuePreview {
+            for (idx, id) in preview.previousTrackIds.enumerated() {
+                if let track = tracks[id] {
+                    builtRows.append(TrackTableRow(id: "snap-p-\(idx)-\(id)", number: builtRows.count + 1, track: track, isDimmed: true, tag: nil))
+                    builtPlays.append(.previous(index: idx, trackUri: track.uri))
+                }
+            }
+            if let curId = preview.currentTrackId, let track = tracks[curId] {
+                let rowId = "snap-cur-\(curId)"
+                curRowId = rowId
+                builtRows.append(TrackTableRow(id: rowId, number: builtRows.count + 1, track: track, isDimmed: true, tag: nil))
+                builtPlays.append(.current)
+            }
+            for (idx, id) in preview.nextTrackIds.enumerated() {
+                if let track = tracks[id] {
+                    builtRows.append(TrackTableRow(id: "snap-n-\(idx)-\(id)", number: builtRows.count + 1, track: track, isDimmed: true, tag: nil))
+                    builtPlays.append(.next(index: idx, trackUri: track.uri, uid: nil))
+                }
+            }
+        }
         return (builtRows, builtPlays, curRowId)
     }
 
@@ -457,13 +478,24 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         let metaFont = NSFont.systemFont(ofSize: 13 * scale)
 
         let queue = player.queueEntries
-        hasMeta = queue.length > 0
-        if hasMeta {
+        let preview = (player.queue == nil) ? SessionSnapshotStore.shared.restoredQueuePreview : nil
+        if queue.length > 0 {
+            hasMeta = true
             metaLabel.font = metaFont
             metaLabel.stringValue = metadataLine(
                 localizedNumberString("metadata.tracks", queue.length),
                 String(localized: "queue.upcoming \(queue.nextTracks.count)"),
             )
+        } else if let preview, !preview.isEmpty {
+            let total = preview.previousTrackIds.count + (preview.currentTrackId != nil ? 1 : 0) + preview.nextTrackIds.count
+            hasMeta = true
+            metaLabel.font = metaFont
+            metaLabel.stringValue = metadataLine(
+                localizedNumberString("metadata.tracks", total),
+                String(localized: "queue.last_session_preview"),
+            )
+        } else {
+            hasMeta = false
         }
 
         if let device = player.activeDevice {

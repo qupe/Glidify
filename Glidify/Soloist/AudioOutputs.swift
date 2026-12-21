@@ -56,6 +56,23 @@ final class AudioOutputs {
         }
     }
 
+    static func setSystemDefaultOutput(uid: String) -> Bool {
+        guard let ids = deviceIds(),
+              let target = ids.first(where: { string($0, kAudioDevicePropertyDeviceUID) == uid })
+        else { return false }
+        var devID = target
+        var addr = address(kAudioHardwarePropertyDefaultOutputDevice)
+        let size = UInt32(MemoryLayout<AudioObjectID>.size)
+        return AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            0,
+            nil,
+            size,
+            &devID,
+        ) == noErr
+    }
+
     // MARK: - CoreAudio
 
     private static func address(

@@ -8,14 +8,14 @@
 import Foundation
 import Observation
 
-nonisolated struct GeniusReferent: Sendable, Equatable, Identifiable {
+nonisolated struct GeniusReferent: Codable, Sendable, Equatable, Identifiable {
     let id: Int
     let fragment: String
     let annotation: String
     let url: URL?
 }
 
-nonisolated struct GeniusSongKnowledge: Sendable, Equatable {
+nonisolated struct GeniusSongKnowledge: Codable, Sendable, Equatable {
     let songId: Int
     let title: String
     let artist: String
@@ -95,6 +95,11 @@ final class GeniusStore {
         statesByTrackId.removeAll()
     }
 
+    func clearCache() {
+        statesByTrackId.removeAll()
+        inFlightTracks.removeAll()
+    }
+
     func loadIfNeeded(trackId: String, trackName: String, artistName: String, force: Bool = false) async {
         guard let token = KeychainManager.loadGeniusToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !token.isEmpty
@@ -112,6 +117,11 @@ final class GeniusStore {
         statesByTrackId[trackId] = .loading
         defer { inFlightTracks.remove(trackId) }
 
+        if !force, let cached = await SmartGeniusDiskCache.shared.load(trackId: trackId) {
+            statesByTrackId[trackId] = .loaded(cached)
+            return
+        }
+
         do {
             if let knowledge = try await GeniusAPIClient.shared.fetchKnowledge(
                 trackName: trackName,
@@ -119,6 +129,9 @@ final class GeniusStore {
                 token: token,
             ) {
                 statesByTrackId[trackId] = .loaded(knowledge)
+                Task.detached(priority: .utility) {
+                    await SmartGeniusDiskCache.shared.save(knowledge: knowledge, for: trackId)
+                }
             } else {
                 statesByTrackId[trackId] = .notFound
             }

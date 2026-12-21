@@ -192,19 +192,10 @@ enum ArtworkColorExtractor {
         return Color(hue: Double(h), saturation: Double(boostedSat), brightness: Double(boostedBri))
     }
 
-    /// Loads an image (preferring URLCache) and extracts its 4-color palette off the main thread.
+    /// Loads an image (preferring SmartArtworkStore) and extracts its 4-color palette off the main thread.
     static func loadPalette(from url: URL?) async -> [Color] {
         guard let url else { return defaultPalette }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        let cachedPalette: [Color]? = await Task.detached(priority: .utility) {
-            guard let cached = URLCache.shared.cachedResponse(for: request) else { return nil }
-            return extractPalette(from: cached.data)
-        }.value
-        if let cachedPalette {
-            return cachedPalette
-        }
-        if let (data, response) = try? await URLSession.shared.data(for: request) {
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+        if let data = await SmartArtworkStore.shared.fetchData(for: url) {
             return await Task.detached(priority: .utility) {
                 extractPalette(from: data)
             }.value
@@ -429,31 +420,24 @@ final class DetailHeaderPaletteMemory {
             }
         }
 
-        let urlCachedResult: (key: String, palette: [Color])? = await Task.detached(priority: .userInitiated) {
-            for url in uniqueURLs {
-                if Task.isCancelled { return nil }
-                let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-                if let cached = URLCache.shared.cachedResponse(for: request) {
-                    let extracted = ArtworkColorExtractor.extractPalette(from: cached.data)
-                    return (url.absoluteString, extracted)
+        for url in uniqueURLs {
+            if Task.isCancelled { return activePalette }
+            if let data = await SmartArtworkStore.shared.cachedData(for: url) {
+                let extracted = await Task.detached(priority: .userInitiated) {
+                    ArtworkColorExtractor.extractPalette(from: data)
+                }.value
+                cacheByURL[url.absoluteString] = extracted
+                if !Task.isCancelled {
+                    if let section { sectionPalettes[section] = extracted }
+                    activePalette = extracted
                 }
+                return extracted
             }
-            return nil
-        }.value
-        if let urlCachedResult {
-            cacheByURL[urlCachedResult.key] = urlCachedResult.palette
-            if !Task.isCancelled {
-                if let section { sectionPalettes[section] = urlCachedResult.palette }
-                activePalette = urlCachedResult.palette
-            }
-            return urlCachedResult.palette
         }
 
         for url in uniqueURLs {
             if Task.isCancelled { return activePalette }
-            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-            if let (data, response) = try? await URLSession.shared.data(for: request) {
-                URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+            if let data = await SmartArtworkStore.shared.fetchData(for: url) {
                 let extracted = await Task.detached(priority: .userInitiated) {
                     ArtworkColorExtractor.extractPalette(from: data)
                 }.value
@@ -502,8 +486,10 @@ enum CurrentTrackVisualCache {
     private static let maxEntries = 24
     private static var entries: [String: (image: Image, blurred: Image?, palette: [Color])] = [:]
     private static var insertionOrder: [String] = []
+    private static var registeredTrim = false
 
     static func cachedVisual(for images: ImageSet?, scale: CGFloat) -> (image: Image, blurred: Image?, palette: [Color], key: String)? {
+        registerTrimIfNeeded()
         guard let images else { return nil }
         let candidates = [
             images.url(for: 640, scale: scale),
@@ -521,6 +507,7 @@ enum CurrentTrackVisualCache {
     }
 
     static func store(image: Image, blurred: Image? = nil, palette: [Color], key: String) {
+        registerTrimIfNeeded()
         if entries[key] == nil {
             insertionOrder.append(key)
             if insertionOrder.count > maxEntries {
@@ -529,5 +516,14 @@ enum CurrentTrackVisualCache {
             }
         }
         entries[key] = (image, blurred ?? entries[key]?.blurred, palette)
+    }
+
+    private static func registerTrimIfNeeded() {
+        guard !registeredTrim else { return }
+        registeredTrim = true
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            entries.removeAll()
+            insertionOrder.removeAll()
+        }
     }
 }

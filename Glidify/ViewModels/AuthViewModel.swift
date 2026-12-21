@@ -45,14 +45,17 @@ final class AuthViewModel {
     private func startSession() {
         guard sessions.current == nil else { return }
         let session = sessions.start()
-        PlaybackViewModel.shared.attach(store: session.store, trackService: session.trackService)
         #if DEBUG
             // No account and no player: the store and the player model are filled instead.
             if DemoLibrary.isOn {
+                PlaybackViewModel.shared.attach(store: session.store, trackService: session.trackService)
                 DemoLibrary.install(into: session)
                 return
             }
         #endif
+        SmartCacheManager.shared.configureOnLaunch()
+        SessionSnapshotStore.shared.hydrateIfAvailable(into: session.store)
+        PlaybackViewModel.shared.attach(store: session.store, trackService: session.trackService)
         Task { await PlaybackViewModel.shared.initializeIfNeeded() }
         // This Mac's player, if the user has set Soloist up: it plays for the signed-in account,
         // so it starts with its session, and `logout()` makes it forget the account.
@@ -251,6 +254,8 @@ final class AuthViewModel {
             }
         #endif
 
+        SessionSnapshotStore.shared.detach()
+        SmartCacheManager.shared.clearSessionSnapshot()
         await PlaybackViewModel.shared.shutdownForLogout()
         await SoloistEngine.shared.forgetLogin()
         await SpotifyPlayer.clearCredentials()

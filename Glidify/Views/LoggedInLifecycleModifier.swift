@@ -29,6 +29,7 @@ struct LoggedInLifecycleModifier: ViewModifier {
                 // The profile and the start page are independent requests on the same grant, so
                 // they run together. Neither blocks: an app that cannot say who you are is
                 // still an app that plays music.
+                SessionSnapshotStore.shared.attach(store: store, navigation: navigationCoordinator, player: player)
                 async let profile: () = profileService.loadForSession()
                 async let home: () = homeService.loadHome()
                 _ = await (profile, home)

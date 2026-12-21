@@ -20,7 +20,11 @@ private final class CachedArtworkEntry: NSObject {
 private enum DecodedArtworkCache {
     static let cache: NSCache<NSString, CachedArtworkEntry> = {
         let c = NSCache<NSString, CachedArtworkEntry>()
-        c.countLimit = 600
+        c.countLimit = 350
+        c.totalCostLimit = 36 * 1_048_576
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            c.removeAllObjects()
+        }
         return c
     }()
 
@@ -33,7 +37,8 @@ private enum DecodedArtworkCache {
     }
 
     static func store(_ image: Image, for url: URL, maxPixelSize: Int) {
-        cache.setObject(CachedArtworkEntry(image), forKey: cacheKey(url: url, maxPixelSize: maxPixelSize))
+        let cost = max(1024, maxPixelSize * maxPixelSize * 4)
+        cache.setObject(CachedArtworkEntry(image), forKey: cacheKey(url: url, maxPixelSize: maxPixelSize), cost: cost)
     }
 }
 
@@ -143,24 +148,31 @@ struct RetryingAsyncImage<Content: View>: View {
             status = .loaded
             return
         }
-        let request = URLRequest(url: targetURL, cachePolicy: .returnCacheDataElseLoad)
-        let urlCachedDecoded: Image? = await Task.detached(priority: .userInitiated) {
-            guard let cached = URLCache.shared.cachedResponse(for: request) else { return nil }
-            return decodeThumbnailImage(from: cached.data, maxPixelSize: maxPixelSize)
-        }.value
-        if Task.isCancelled || key != currentKey { return }
-        if let urlCachedDecoded {
-            DecodedArtworkCache.store(urlCachedDecoded, for: targetURL, maxPixelSize: maxPixelSize)
-            loadedKey = key
-            loadedImage = urlCachedDecoded
-            failedError = nil
-            status = .loaded
-            return
+        if let data = await SmartArtworkStore.shared.cachedData(for: targetURL) {
+            let diskDecoded: Image? = await Task.detached(priority: .userInitiated) {
+                decodeThumbnailImage(from: data, maxPixelSize: maxPixelSize)
+            }.value
+            if Task.isCancelled || key != currentKey { return }
+            if let diskDecoded {
+                DecodedArtworkCache.store(diskDecoded, for: targetURL, maxPixelSize: maxPixelSize)
+                loadedKey = key
+                loadedImage = diskDecoded
+                failedError = nil
+                status = .loaded
+                return
+            }
         }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            var request = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.timeoutInterval = 15
+            let (data, response) = try await SmartArtworkStore.shared.urlSession.data(for: request)
             if Task.isCancelled || key != currentKey { return }
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+            if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
+                throw URLError(.badServerResponse)
+            }
+            Task.detached(priority: .utility) {
+                await SmartArtworkStore.shared.store(data: data, response: response, for: targetURL)
+            }
             let decoded: Image? = await Task.detached(priority: .userInitiated) {
                 decodeThumbnailImage(from: data, maxPixelSize: maxPixelSize)
             }.value

@@ -8,6 +8,7 @@
 
 import AppKit
 import Observation
+import ObjectiveC.runtime
 import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,6 +53,8 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
     private var observationGeneration: UInt64 = 0
     private var observers: [NSObjectProtocol] = []
     private var lastDocumentWidth: CGFloat = 0
+    private var reorderAnimationUntil: CFTimeInterval = 0
+    private var needsRefreshAfterReorder = false
 
     private var uiScale: CGFloat = 1.0
 
@@ -104,6 +107,11 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         headerView.onPlay = { [weak self] in self?.playPlaylist(shuffled: false) }
         headerView.onShuffle = { [weak self] in self?.playPlaylist(shuffled: true) }
         headerView.onToggleLibrary = { [weak self] in self?.toggleFollow() }
+        headerView.onAddTracks = { [weak self] in
+            guard let id = self?.playlistId else { return }
+            NotificationCenter.default.post(name: .showPlaylistAddTracks, object: id)
+        }
+        headerView.onArtworkClick = nil
 
         columnHeaderView.onSortClick = { [weak self] col in
             guard let self else { return }
@@ -476,6 +484,10 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
     }
 
     private func refresh(forceReload: Bool) {
+        if !forceReload, CACurrentMediaTime() < reorderAnimationUntil {
+            needsRefreshAfterReorder = true
+            return
+        }
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let colorScheme: ColorScheme = isDark ? .dark : .light
         let accentOption = AccentColorState.shared.option
@@ -507,6 +519,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
 
         let tracksPending = tracks.isEmpty && (isLoading || !playlist.tracksLoaded) && failureMessage == nil
 
+        headerView.onArtworkClick = isOwner ? { [weak self] in self?.presentEditDetailsAlert() } : nil
         headerView.configure(.init(
             kind: isOwner || !isFollowed ? String(localized: "detail.kind.playlist") : String(localized: "detail.kind.followed_playlist"),
             title: playlist.name,
@@ -524,6 +537,8 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             showLibraryButton: !isOwner,
             libraryTitle: String(localized: isFollowed ? "detail.in_library" : "detail.add_to_library"),
             librarySymbol: isFollowed ? "checkmark" : "plus",
+            showAddTracksButton: isOwner,
+            addTracksTitle: String(localized: "playlist.add_tracks.button"),
             scale: scale,
             accentColor: accentNS,
             accentForeground: contrastFG,
@@ -553,28 +568,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         let newRawRows = paired.enumerated().map { idx, pair in
             TrackTableRow(id: pair.0.uid, number: idx + 1, track: pair.1, itemUid: pair.0.uid)
         }
-        var hasher = Hasher()
-        hasher.combine(id)
-        hasher.combine(newRawRows.count)
-        hasher.combine(sortColumn)
-        hasher.combine(sortAscending)
-        let count = newRawRows.count
-        if count > 0 {
-            let step = max(1, count / 16)
-            var i = 0
-            while i < count {
-                let r = newRawRows[i]
-                hasher.combine(r.id)
-                hasher.combine(r.number)
-                hasher.combine(r.track.playCount)
-                hasher.combine(r.track.isPlayable)
-                i += step
-            }
-            let last = newRawRows[count - 1]
-            hasher.combine(last.id)
-            hasher.combine(last.number)
-        }
-        let nextRev = hasher.finalize()
+        let nextRev = computeRowsRevision(playlistId: id, rows: newRawRows)
         let rowsChanged = forceReload || nextRev != rowsRevision || lastLoadedPlaylistId != id
 
         if rowsChanged {
@@ -735,6 +729,31 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         }
     }
 
+    private func computeRowsRevision(playlistId id: String, rows list: [TrackTableRow]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(id)
+        hasher.combine(list.count)
+        hasher.combine(sortColumn)
+        hasher.combine(sortAscending)
+        let count = list.count
+        if count > 0 {
+            let step = max(1, count / 16)
+            var i = 0
+            while i < count {
+                let r = list[i]
+                hasher.combine(r.id)
+                hasher.combine(r.number)
+                hasher.combine(r.track.playCount)
+                hasher.combine(r.track.isPlayable)
+                i += step
+            }
+            let last = list[count - 1]
+            hasher.combine(last.id)
+            hasher.combine(last.number)
+        }
+        return hasher.finalize()
+    }
+
     private func move(uid: String, toInsertionIndex index: Int) {
         guard let id = playlistId,
               let items = session.store.playlists[id]?.items,
@@ -742,13 +761,147 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
               index != from, index != from + 1
         else { return }
         let beforeUid = index < items.count ? items[index].uid : nil
+        let destination = index > from ? index - 1 : index
+        var expectedUids = items.map(\.uid)
+        let movedUid = expectedUids.remove(at: from)
+        expectedUids.insert(movedUid, at: destination)
 
-        session.playlistService.previewMove(playlistId: id, fromIndex: from, toIndex: index > from ? index - 1 : index)
-        refresh(forceReload: true)
+        let canAnimateInPlace = sortColumn == .number
+            && sortAscending
+            && from < displayedRows.count
+            && destination < displayedRows.count
+            && tableView.numberOfRows == displayedRows.count
+
+        reorderAnimationUntil = CACurrentMediaTime() + 0.50
+        needsRefreshAfterReorder = false
+        session.playlistService.previewMove(playlistId: id, fromIndex: from, toIndex: destination)
+
+        if canAnimateInPlace, let coord = tableCoordinator {
+            // 1. Snapshot vertical origins before swapping into final layout.
+            var oldYById: [String: CGFloat] = [:]
+            let visible = tableView.rows(in: tableView.visibleRect)
+            if visible.length > 0 {
+                for r in visible.location ..< min(displayedRows.count, visible.location + visible.length) {
+                    oldYById[displayedRows[r].id] = tableView.rect(ofRow: r).minY
+                }
+            }
+            oldYById[uid] = tableView.rect(ofRow: from).minY
+
+            // 2. Commit new order immediately (zero flicker, exact row numbers).
+            let movedRow = displayedRows.remove(at: from)
+            displayedRows.insert(movedRow, at: destination)
+            displayedRows = displayedRows.enumerated().map { idx, row in
+                TrackTableRow(
+                    id: row.id,
+                    number: idx + 1,
+                    track: row.track,
+                    addedAt: row.addedAt,
+                    itemUid: row.itemUid,
+                    isDimmed: row.isDimmed,
+                    tag: row.tag,
+                )
+            }
+            rawRows = displayedRows
+            let nextRev = computeRowsRevision(playlistId: id, rows: rawRows)
+            rowsRevision = nextRev
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let colorScheme: ColorScheme = isDark ? .dark : .light
+            let accentOption = AccentColorState.shared.option
+            let accentCG = (NSColor(accentOption.resolvedColor(for: colorScheme)).usingColorSpace(.sRGB) ?? NSColor.white).cgColor
+            let isOwner = session.store.playlists[id]?.ownerId == session.store.userId
+            coord.parent = makeRepresentable(
+                rows: displayedRows,
+                rowsRevision: nextRev,
+                isOwner: isOwner,
+                accentOption: accentOption,
+                colorScheme: colorScheme,
+            )
+
+            tableView.hideDropIndicator()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            tableView.reloadData()
+            tableView.layoutSubtreeIfNeeded()
+            CATransaction.commit()
+
+            // 3. Juicy spring FLIP animations on every displaced row + landing pop on the dropped track.
+            let newVisible = tableView.rows(in: tableView.visibleRect)
+            if newVisible.length > 0 {
+                for r in newVisible.location ..< min(displayedRows.count, newVisible.location + newVisible.length) {
+                    let rowId = displayedRows[r].id
+                    guard let oldY = oldYById[rowId],
+                          let rowView = tableView.rowView(atRow: r, makeIfNecessary: false)
+                    else { continue }
+                    let newY = tableView.rect(ofRow: r).minY
+                    let deltaY = oldY - newY
+                    let isDropped = (rowId == uid)
+                    guard abs(deltaY) > 0.5 || isDropped else { continue }
+
+                    rowView.wantsLayer = true
+                    guard let layer = rowView.layer else { continue }
+
+                    if abs(deltaY) > 0.5 {
+                        let spring = CASpringAnimation(keyPath: "transform.translation.y")
+                        spring.fromValue = deltaY
+                        spring.toValue = 0
+                        spring.mass = isDropped ? 0.92 : 0.82
+                        spring.stiffness = isDropped ? 360 : 420
+                        spring.damping = isDropped ? 22 : 26
+                        spring.initialVelocity = isDropped ? 1.5 : 0
+                        spring.duration = spring.settlingDuration
+                        layer.add(spring, forKey: "reorderSpringY")
+                    }
+
+                    if isDropped {
+                        let cx = layer.bounds.midX
+                        let cy = layer.bounds.midY
+                        var popStart = CATransform3DIdentity
+                        popStart = CATransform3DTranslate(popStart, cx, cy, 0)
+                        popStart = CATransform3DScale(popStart, 1.022, 1.045, 1)
+                        popStart = CATransform3DTranslate(popStart, -cx, -cy, 0)
+                        let pop = CASpringAnimation(keyPath: "transform")
+                        pop.fromValue = popStart
+                        pop.toValue = CATransform3DIdentity
+                        pop.mass = 0.8
+                        pop.stiffness = 390
+                        pop.damping = 21
+                        pop.duration = pop.settlingDuration
+                        layer.add(pop, forKey: "reorderPop")
+
+                        let flash = CAKeyframeAnimation(keyPath: "backgroundColor")
+                        let peak = NSColor(cgColor: accentCG)?.withAlphaComponent(0.16).cgColor ?? accentCG
+                        let clear = NSColor.clear.cgColor
+                        flash.values = [peak, peak, clear]
+                        flash.keyTimes = [0, 0.22, 1.0]
+                        flash.duration = 0.44
+                        flash.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        layer.add(flash, forKey: "reorderFlash")
+                    }
+                }
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) { [weak self] in
+                guard let self else { return }
+                self.reorderAnimationUntil = 0
+                if self.needsRefreshAfterReorder {
+                    self.needsRefreshAfterReorder = false
+                    self.refresh(forceReload: false)
+                }
+            }
+        } else {
+            reorderAnimationUntil = 0
+            refresh(forceReload: true)
+        }
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await self.session.playlistService.movePlaylistItem(playlistId: id, uid: uid, beforeUid: beforeUid)
+                let serverUids = self.session.store.playlists[id]?.items.map(\.uid) ?? []
+                if serverUids != expectedUids {
+                    self.reorderAnimationUntil = 0
+                    self.refresh(forceReload: true)
+                }
             } catch {
                 guard !isCancellation(error) else { return }
                 debugLog("PlaylistReorder", "Failed to reorder: \(error)")
@@ -757,6 +910,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
                 } catch {
                     self.failureMessage = String(localized: "error.reorder_tracks \(error.localizedDescription)")
                 }
+                self.reorderAnimationUntil = 0
                 self.refresh(forceReload: true)
             }
         }
@@ -781,25 +935,106 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         alert.addButton(withTitle: String(localized: "playlist.edit_details.save"))
         alert.addButton(withTitle: String(localized: "action.cancel"))
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 60))
-        let nameField = NSTextField(frame: NSRect(x: 0, y: 34, width: 280, height: 24))
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 96))
+
+        let preview = NSImageView(frame: NSRect(x: 0, y: 24, width: 68, height: 68))
+        preview.wantsLayer = true
+        preview.layer?.cornerRadius = 8
+        preview.layer?.cornerCurve = .continuous
+        preview.layer?.masksToBounds = true
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        let placeholder = AppKitArtworkCache.placeholder(size: 68, cornerRadius: 8, isDark: isDark, symbolName: "music.note.list")
+        preview.image = placeholder
+        if let url = playlist.images.mediumURL ?? playlist.images.variants.first?.url {
+            if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: 136) {
+                preview.image = hit
+            } else {
+                Task { @MainActor [weak preview] in
+                    if let loaded = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: 136) {
+                        preview?.image = loaded
+                    }
+                }
+            }
+        }
+        container.addSubview(preview)
+
+        var pendingCoverURL: URL?
+        var removeCoverRequested = false
+
+        let changeCoverBtn = NSButton(title: String(localized: "playlist.edit_details.change_cover"), target: nil, action: nil)
+        changeCoverBtn.bezelStyle = .rounded
+        changeCoverBtn.controlSize = .small
+        changeCoverBtn.frame = NSRect(x: 80, y: 0, width: 130, height: 22)
+        let removeCoverBtn = NSButton(title: String(localized: "playlist.remove_cover.action"), target: nil, action: nil)
+        removeCoverBtn.bezelStyle = .rounded
+        removeCoverBtn.controlSize = .small
+        removeCoverBtn.frame = NSRect(x: 218, y: 0, width: 100, height: 22)
+        removeCoverBtn.isEnabled = !playlist.images.isEmpty
+
+        let actionProxy = EditPlaylistCoverActionProxy(
+            onPick: { [weak preview, weak removeCoverBtn] in
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.image]
+                panel.allowsMultipleSelection = false
+                panel.canChooseDirectories = false
+                if panel.runModal() == .OK, let url = panel.url {
+                    pendingCoverURL = url
+                    removeCoverRequested = false
+                    if let img = NSImage(contentsOf: url) {
+                        preview?.image = img
+                    }
+                    removeCoverBtn?.isEnabled = true
+                }
+            },
+            onRemove: { [weak preview, weak removeCoverBtn] in
+                pendingCoverURL = nil
+                removeCoverRequested = true
+                preview?.image = placeholder
+                removeCoverBtn?.isEnabled = false
+            },
+        )
+        changeCoverBtn.target = actionProxy
+        changeCoverBtn.action = #selector(EditPlaylistCoverActionProxy.pick)
+        removeCoverBtn.target = actionProxy
+        removeCoverBtn.action = #selector(EditPlaylistCoverActionProxy.remove)
+        container.addSubview(changeCoverBtn)
+        container.addSubview(removeCoverBtn)
+
+        let nameField = NSTextField(frame: NSRect(x: 80, y: 66, width: 256, height: 24))
         nameField.placeholderString = String(localized: "playlist.edit_details.name")
         nameField.stringValue = playlist.name
-        let descField = NSTextField(frame: NSRect(x: 0, y: 2, width: 280, height: 24))
+        let descField = NSTextField(frame: NSRect(x: 80, y: 34, width: 256, height: 24))
         descField.placeholderString = String(localized: "playlist.edit_details.description")
         descField.stringValue = playlist.description ?? ""
         container.addSubview(nameField)
         container.addSubview(descField)
         alert.accessoryView = container
 
+        // Retain proxy for the lifetime of the alert modal.
+        objc_setAssociatedObject(alert, &EditPlaylistCoverActionProxy.assocKey, actionProxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
         let originalDesc = playlist.description ?? ""
         let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespaces)
-            guard !trimmedName.isEmpty else { return }
-            let desc = descField.stringValue == originalDesc ? nil : descField.stringValue
+            let descChanged = descField.stringValue != originalDesc
+            let nameChanged = !trimmedName.isEmpty && trimmedName != playlist.name
+            let coverToSet = pendingCoverURL
+            let shouldRemoveCover = removeCoverRequested
             self.updating {
-                try await self.session.playlistService.updatePlaylistDetails(playlistId: id, name: trimmedName, description: desc)
+                if nameChanged || descChanged {
+                    try await self.session.playlistService.updatePlaylistDetails(
+                        playlistId: id,
+                        name: trimmedName.isEmpty ? nil : trimmedName,
+                        description: descChanged ? descField.stringValue : nil,
+                    )
+                }
+                if let coverToSet {
+                    try await self.session.playlistService.changePlaylistCover(playlistId: id, imageAt: coverToSet)
+                } else if shouldRemoveCover {
+                    try await self.session.playlistService.removePlaylistCover(playlistId: id)
+                }
             }
         }
         if let window {
@@ -894,5 +1129,25 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         } else {
             handler(alert.runModal())
         }
+    }
+}
+
+@MainActor
+private final class EditPlaylistCoverActionProxy: NSObject {
+    nonisolated(unsafe) static var assocKey: UInt8 = 0
+    let onPick: () -> Void
+    let onRemove: () -> Void
+
+    init(onPick: @escaping () -> Void, onRemove: @escaping () -> Void) {
+        self.onPick = onPick
+        self.onRemove = onRemove
+    }
+
+    @objc func pick() {
+        onPick()
+    }
+
+    @objc func remove() {
+        onRemove()
     }
 }

@@ -8,8 +8,6 @@
 import SwiftUI
 
 /// The redesign's settings window (`plans/done/redesign-settings.md`): only what the app acts on.
-/// The handoff's offline cache, Dock and notification switches, volume levelling and Autoplay
-/// have nothing behind them here, so they are not offered.
 struct PreferencesView: View {
     var body: some View {
         // Each tab its own height, so the window fits the tab shown, as a settings window does.
@@ -21,12 +19,17 @@ struct PreferencesView: View {
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
                 PlaybackSettingsView()
-                    .settingsPage(height: 280)
+                    .settingsPage(height: 440)
             }
 
             Tab("preferences.lyrics", systemImage: "quote.bubble") {
                 LyricsSettingsView()
                     .settingsPage(height: 580)
+            }
+
+            Tab("preferences.storage", systemImage: "internaldrive") {
+                StorageSettingsView()
+                    .settingsPage(height: 460)
             }
 
             Tab("preferences.shortcuts", systemImage: "command") {
@@ -268,9 +271,46 @@ private struct PlaybackSettingsView: View {
     var body: some View {
         Form {
             SoloistSection()
+            SmartAudioSection()
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+    }
+}
+
+private struct SmartAudioSection: View {
+    private let prefs = SmartAudioPreferences.shared
+    private let manager = SmartAudioDeviceManager.shared
+
+    var body: some View {
+        Section {
+            Toggle("preferences.audio.auto_pause", isOn: Bindable(prefs).autoPauseOnDisconnect)
+            Toggle("preferences.audio.remember_volume", isOn: Bindable(prefs).rememberPerOutputVolume)
+            if !prefs.savedVolumesByUID.isEmpty {
+                LabeledContent("preferences.audio.saved_outputs") {
+                    HStack(spacing: 10) {
+                        Text(verbatim: "\(prefs.savedVolumesByUID.count)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button("preferences.audio.clear_volumes") {
+                            prefs.clearSavedVolumes()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            if let activeName = manager.activeOutputName {
+                LabeledContent("preferences.audio.current_output") {
+                    Text(verbatim: activeName)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        } header: {
+            Text("preferences.audio.section")
+        } footer: {
+            Text("preferences.audio.footer")
+        }
     }
 }
 
@@ -1052,6 +1092,175 @@ private struct DiscordRPCSettingsSection: View {
         case .missingClientId: .orange
         default: .secondary
         }
+    }
+}
+
+// MARK: - Storage & Smart Cache
+
+private struct StorageSettingsView: View {
+    private let cachePrefs = CachePreferences.shared
+    private let cacheManager = SmartCacheManager.shared
+    @State private var didClearRecently = false
+
+    private static let formatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowedUnits = [.useKB, .useMB, .useGB]
+        f.includesUnit = true
+        return f
+    }()
+
+    private func formatted(_ bytes: Int64) -> String {
+        if bytes <= 0 {
+            return String(localized: "preferences.cache.empty")
+        }
+        return Self.formatter.string(fromByteCount: bytes)
+    }
+
+    private func countSubtitle(bytes: Int64, count: Int) -> String {
+        if bytes <= 0 && count == 0 {
+            return String(localized: "preferences.cache.empty")
+        }
+        let size = Self.formatter.string(fromByteCount: bytes)
+        return "\(count) · \(size)"
+    }
+
+    var body: some View {
+        let usage = cacheManager.usage
+        let limitBytes = max(1, cachePrefs.budget.totalBytes)
+        let artworkTotal = usage.artworkBytes + usage.legacyURLCacheBytes
+
+        Form {
+            Section {
+                Toggle("preferences.cache.enabled", isOn: Bindable(cachePrefs).isEnabled)
+
+                Picker("preferences.cache.limit", selection: Bindable(cachePrefs).maxDiskMB) {
+                    ForEach(CachePreferences.diskLimitPresetsMB, id: \.self) { mb in
+                        Text(verbatim: "\(mb) MB").tag(mb)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!cachePrefs.isEnabled)
+
+                Toggle("preferences.cache.restore_session", isOn: Bindable(cachePrefs).restoreLastSession)
+                    .disabled(!cachePrefs.isEnabled)
+            } header: {
+                Text("preferences.cache.section")
+            } footer: {
+                Text("preferences.cache.footer")
+            }
+
+            Section {
+                CacheUsageBar(
+                    artworkBytes: artworkTotal,
+                    lyricsBytes: usage.lyricsBytes,
+                    translationsBytes: usage.translationsBytes,
+                    geniusBytes: usage.geniusBytes,
+                    sessionBytes: usage.sessionBytes,
+                    limitBytes: limitBytes,
+                )
+                .padding(.vertical, 4)
+
+                LabeledContent("preferences.cache.artwork") {
+                    Text(verbatim: countSubtitle(bytes: artworkTotal, count: usage.artworkCount))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("preferences.cache.lyrics") {
+                    Text(verbatim: countSubtitle(bytes: usage.lyricsBytes, count: usage.lyricsCount))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("preferences.cache.translations") {
+                    Text(verbatim: formatted(usage.translationsBytes))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("preferences.cache.genius") {
+                    Text(verbatim: countSubtitle(bytes: usage.geniusBytes, count: usage.geniusCount))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("preferences.cache.session") {
+                    Text(verbatim: formatted(usage.sessionBytes))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                LabeledContent("preferences.cache.total") {
+                    HStack(spacing: 10) {
+                        if didClearRecently {
+                            Text("preferences.cache.cleared")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                                .transition(.opacity)
+                        }
+                        Text(verbatim: "\(formatted(usage.totalBytes)) / \(cachePrefs.maxDiskMB) MB")
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                        Button("preferences.cache.clear", role: .destructive) {
+                            Task {
+                                await cacheManager.clearAll()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    didClearRecently = true
+                                }
+                                try? await Task.sleep(for: .seconds(2))
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    didClearRecently = false
+                                }
+                            }
+                        }
+                        .disabled(cacheManager.isClearing || usage.totalBytes == 0)
+                    }
+                }
+            } header: {
+                Text("preferences.cache.usage_section")
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .task {
+            await cacheManager.refreshUsage()
+        }
+    }
+}
+
+private struct CacheUsageBar: View {
+    let artworkBytes: Int64
+    let lyricsBytes: Int64
+    let translationsBytes: Int64
+    let geniusBytes: Int64
+    let sessionBytes: Int64
+    let limitBytes: Int64
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let segments: [(bytes: Int64, color: Color)] = [
+                (artworkBytes, .accentColor),
+                (lyricsBytes, .blue.opacity(0.75)),
+                (translationsBytes, .green.opacity(0.75)),
+                (geniusBytes, .orange.opacity(0.75)),
+                (sessionBytes, .secondary.opacity(0.65)),
+            ]
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                HStack(spacing: 1) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        if seg.bytes > 0 {
+                            let frac = min(1.0, max(0.008, Double(seg.bytes) / Double(limitBytes)))
+                            Capsule()
+                                .fill(seg.color)
+                                .frame(width: max(3, w * frac))
+                        }
+                    }
+                }
+                .animation(.easeInOut(duration: 0.25), value: artworkBytes + lyricsBytes + translationsBytes + geniusBytes + sessionBytes)
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 8)
     }
 }
 

@@ -206,6 +206,9 @@ final class PlaybackViewModel {
         let isLocalSoloist = (targetId == SoloistEngine.shared.readyDeviceId || targetId == "soloist-pending")
         if isLocalSoloist {
             SoloistEngine.shared.setVolume(percent, force: force)
+            if !isSleepFade {
+                SmartAudioDeviceManager.shared.recordVolumeIfApplicable(clamped, immediate: !isUserDraggingVolume)
+            }
         }
         if let remoteId = effectiveVolumeDevice?.id ?? player.activeDeviceId, !remoteId.isEmpty {
             if !remoteSync && isLocalSoloist {

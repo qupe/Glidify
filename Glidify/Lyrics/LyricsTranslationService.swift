@@ -207,19 +207,89 @@ final class LyricsTranslationStore {
 
     private var inFlightLines: Set<String> = []
     private var inFlightTexts: Set<String> = []
+    private var lineOrder: [String] = []
+    private var textOrder: [String] = []
     private var songBatchTasks: [String: Task<Void, Never>] = [:]
     private var diskSaveTask: Task<Void, Never>?
 
     private init() {
+        guard CachePreferences.shared.isEnabled else { return }
         Task { [weak self] in
             guard let loaded = await LyricsTranslationDiskCache.shared.load() else { return }
             guard let self else { return }
             for (k, v) in loaded.lines where self.lineTranslations[k] == nil {
                 self.lineTranslations[k] = v
             }
+            if let order = loaded.lineOrder, !order.isEmpty {
+                var seen = Set<String>()
+                var merged = order.filter { self.lineTranslations[$0] != nil && seen.insert($0).inserted }
+                for k in self.lineTranslations.keys where seen.insert(k).inserted {
+                    merged.append(k)
+                }
+                self.lineOrder = merged
+            } else {
+                self.lineOrder = Array(self.lineTranslations.keys)
+            }
             for (k, v) in loaded.texts where self.textTranslations[k] == nil {
                 self.textTranslations[k] = v
             }
+            if let order = loaded.textOrder, !order.isEmpty {
+                var seen = Set<String>()
+                var merged = order.filter { self.textTranslations[$0] != nil && seen.insert($0).inserted }
+                for k in self.textTranslations.keys where seen.insert(k).inserted {
+                    merged.append(k)
+                }
+                self.textOrder = merged
+            } else {
+                self.textOrder = Array(self.textTranslations.keys)
+            }
+        }
+    }
+
+    func clearDiskAndMemoryCache() {
+        diskSaveTask?.cancel()
+        diskSaveTask = nil
+        lineTranslations.removeAll()
+        textTranslations.removeAll()
+        lineOrder.removeAll()
+        textOrder.removeAll()
+        failedLines.removeAll()
+    }
+
+    func pruneDiskCache(maxBytes: Int64, maxLines: Int, maxTexts: Int) async {
+        guard CachePreferences.shared.isEnabled else { return }
+        let pruned = await LyricsTranslationDiskCache.shared.prune(
+            maxBytes: maxBytes,
+            maxLines: maxLines,
+            maxTexts: maxTexts,
+        )
+        if let pruned {
+            lineTranslations = pruned.lines
+            textTranslations = pruned.texts
+            lineOrder = pruned.lineOrder ?? Array(pruned.lines.keys)
+            textOrder = pruned.textOrder ?? Array(pruned.texts.keys)
+        }
+    }
+
+    private func touchLineLRU(_ key: String) {
+        if let idx = lineOrder.firstIndex(of: key) {
+            if idx != lineOrder.count - 1 {
+                lineOrder.remove(at: idx)
+                lineOrder.append(key)
+            }
+        } else {
+            lineOrder.append(key)
+        }
+    }
+
+    private func touchTextLRU(_ key: String) {
+        if let idx = textOrder.firstIndex(of: key) {
+            if idx != textOrder.count - 1 {
+                textOrder.remove(at: idx)
+                textOrder.append(key)
+            }
+        } else {
+            textOrder.append(key)
         }
     }
 
@@ -314,6 +384,7 @@ final class LyricsTranslationStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !Self.isLikelyRussianFast(trimmed) else { return nil }
         if let cached = lineTranslations[trimmed] {
+            touchLineLRU(trimmed)
             return cached
         }
         if inFlightLines.contains(trimmed) {
@@ -332,6 +403,7 @@ final class LyricsTranslationStore {
         if let translated = await LyricsTranslatorBackend.shared.translate(trimmed, from: langCode, to: "ru") {
             failedLines.remove(trimmed)
             lineTranslations[trimmed] = translated
+            touchLineLRU(trimmed)
             scheduleDiskPersist()
             return translated
         }
@@ -417,6 +489,7 @@ final class LyricsTranslationStore {
                     for (orig, ru) in translatedMap {
                         nextFailed.remove(orig)
                         nextTranslations[orig] = ru
+                        self.touchLineLRU(orig)
                     }
                     self.failedLines = nextFailed
                     self.lineTranslations = nextTranslations
@@ -442,6 +515,7 @@ final class LyricsTranslationStore {
                 for (o, r) in batch {
                     nextFailed.remove(o)
                     nextTranslations[o] = r
+                    self.touchLineLRU(o)
                 }
                 self.failedLines = nextFailed
                 self.lineTranslations = nextTranslations
@@ -453,6 +527,7 @@ final class LyricsTranslationStore {
             for (o, r) in pendingBuffer {
                 nextFailed.remove(o)
                 nextTranslations[o] = r
+                touchLineLRU(o)
             }
             failedLines = nextFailed
             lineTranslations = nextTranslations
@@ -549,6 +624,7 @@ final class LyricsTranslationStore {
         let combined = results.compactMap(\.self).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if !combined.isEmpty {
             textTranslations[cacheKey] = combined
+            touchTextLRU(cacheKey)
             scheduleDiskPersist()
             return combined
         }
@@ -615,13 +691,25 @@ final class LyricsTranslationStore {
     }
 
     private func scheduleDiskPersist() {
+        guard CachePreferences.shared.isEnabled else { return }
         diskSaveTask?.cancel()
         let linesSnapshot = lineTranslations
         let textsSnapshot = textTranslations
+        let lineOrderSnapshot = lineOrder
+        let textOrderSnapshot = textOrder
+        let budget = CachePreferences.shared.budget
         diskSaveTask = Task {
             try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            await LyricsTranslationDiskCache.shared.save(lines: linesSnapshot, texts: textsSnapshot)
+            guard !Task.isCancelled, CachePreferences.shared.isEnabled else { return }
+            await LyricsTranslationDiskCache.shared.save(
+                lines: linesSnapshot,
+                texts: textsSnapshot,
+                lineOrder: lineOrderSnapshot,
+                textOrder: textOrderSnapshot,
+                maxBytes: budget.translationsBytes,
+                maxLines: budget.translationsMaxLines,
+                maxTexts: budget.translationsMaxTexts,
+            )
         }
     }
 }
@@ -1512,10 +1600,9 @@ private actor LyricsTranslationDiskCache {
     struct Payload: Codable, Sendable {
         var lines: [String: String]
         var texts: [String: String]
+        var lineOrder: [String]?
+        var textOrder: [String]?
     }
-
-    private static let maxLines = 2500
-    private static let maxTexts = 400
 
     private var cacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
@@ -1531,23 +1618,104 @@ private actor LyricsTranslationDiskCache {
         return decoded
     }
 
-    func save(lines: [String: String], texts: [String: String]) {
+    func save(
+        lines: [String: String],
+        texts: [String: String],
+        lineOrder: [String],
+        textOrder: [String],
+        maxBytes: Int64,
+        maxLines: Int,
+        maxTexts: Int,
+    ) {
         guard let url = cacheURL else { return }
-        let trimmedLines = lines.count > Self.maxLines
-            ? Dictionary(uniqueKeysWithValues: Array(lines.prefix(Self.maxLines)))
-            : lines
-        let trimmedTexts = texts.count > Self.maxTexts
-            ? Dictionary(uniqueKeysWithValues: Array(texts.prefix(Self.maxTexts)))
-            : texts
-        let payload = Payload(lines: trimmedLines, texts: trimmedTexts)
-
+        let payload = Self.trimmedPayload(
+            lines: lines,
+            texts: texts,
+            lineOrder: lineOrder,
+            textOrder: textOrder,
+            maxBytes: maxBytes,
+            maxLines: maxLines,
+            maxTexts: maxTexts,
+        )
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true,
         )
-        if let data = try? JSONEncoder().encode(payload) {
+        if let data = try? JSONEncoder().encode(payload.payload) {
             try? data.write(to: url, options: .atomic)
         }
+    }
+
+    func prune(maxBytes: Int64, maxLines: Int, maxTexts: Int) -> Payload? {
+        guard let url = cacheURL, let loaded = load() else { return nil }
+        let result = Self.trimmedPayload(
+            lines: loaded.lines,
+            texts: loaded.texts,
+            lineOrder: loaded.lineOrder ?? Array(loaded.lines.keys),
+            textOrder: loaded.textOrder ?? Array(loaded.texts.keys),
+            maxBytes: maxBytes,
+            maxLines: maxLines,
+            maxTexts: maxTexts,
+        )
+        if result.didTrim, let data = try? JSONEncoder().encode(result.payload) {
+            try? data.write(to: url, options: .atomic)
+        }
+        return result.didTrim ? result.payload : nil
+    }
+
+    private nonisolated static func trimmedPayload(
+        lines: [String: String],
+        texts: [String: String],
+        lineOrder: [String],
+        textOrder: [String],
+        maxBytes: Int64,
+        maxLines: Int,
+        maxTexts: Int,
+    ) -> (payload: Payload, didTrim: Bool) {
+        var didTrim = false
+        var seenLines = Set<String>()
+        var orderedLines = lineOrder.filter { lines[$0] != nil && seenLines.insert($0).inserted }
+        for k in lines.keys where seenLines.insert(k).inserted {
+            orderedLines.append(k)
+        }
+
+        var seenTexts = Set<String>()
+        var orderedTexts = textOrder.filter { texts[$0] != nil && seenTexts.insert($0).inserted }
+        for k in texts.keys where seenTexts.insert(k).inserted {
+            orderedTexts.append(k)
+        }
+
+        if orderedLines.count > maxLines {
+            orderedLines = Array(orderedLines.suffix(maxLines))
+            didTrim = true
+        }
+        if orderedTexts.count > maxTexts {
+            orderedTexts = Array(orderedTexts.suffix(maxTexts))
+            didTrim = true
+        }
+
+        func build() -> Payload {
+            let trimmedLines = Dictionary(uniqueKeysWithValues: orderedLines.compactMap { k in lines[k].map { (k, $0) } })
+            let trimmedTexts = Dictionary(uniqueKeysWithValues: orderedTexts.compactMap { k in texts[k].map { (k, $0) } })
+            return Payload(lines: trimmedLines, texts: trimmedTexts, lineOrder: orderedLines, textOrder: orderedTexts)
+        }
+
+        var payload = build()
+        let encoder = JSONEncoder()
+        while let encoded = try? encoder.encode(payload), Int64(encoded.count) > maxBytes {
+            didTrim = true
+            if orderedLines.count > 50 {
+                let drop = max(1, orderedLines.count / 5)
+                orderedLines.removeFirst(drop)
+            } else if orderedTexts.count > 10 {
+                let drop = max(1, orderedTexts.count / 5)
+                orderedTexts.removeFirst(drop)
+            } else {
+                break
+            }
+            payload = build()
+        }
+        return (payload, didTrim)
     }
 }
 

@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_: Notification) {
         CursorSetCoalescer.install()
         if !GlidifyApp.hostsUnitTests {
+            SmartCacheManager.shared.configureOnLaunch()
+            SmartAudioDeviceManager.shared.start()
             MenuBarPlayerController.shared.install()
             AudioSettingsController.shared.pushToEngine()
             AppShortcutStore.shared.start()
@@ -132,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ends with the app's. Two seconds at most, since a PutState on a dead network waits
     /// fifteen.
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        SessionSnapshotStore.shared.flushNow()
+        SessionSnapshotStore.shared.detach()
         AppShortcutStore.shared.stop()
         DiscordRPCService.shared.shutdown()
         AudioFXEngine.shared.shutdown()

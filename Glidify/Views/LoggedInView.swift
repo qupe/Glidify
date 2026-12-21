@@ -43,7 +43,10 @@ struct LoggedInView: View {
     init(session: LoggedInSession, onLogout: @escaping () -> Void) {
         self.session = session
         self.onLogout = onLogout
-        _navigationCoordinator = State(initialValue: NavigationCoordinator(store: session.store))
+        let coordinator = NavigationCoordinator(store: session.store)
+        // Always launch on Startpage instead of restoring the last visited route.
+        _ = SessionSnapshotStore.shared.consumeInitialRoute()
+        _navigationCoordinator = State(initialValue: coordinator)
     }
 
     @State private var searchText = ""
@@ -128,7 +131,7 @@ struct LoggedInView: View {
                         searchText = ""
                     }
                 }
-                .allowsHitTesting(!windowState.isFullScreenPlayer && !windowState.isCommandPalettePresented)
+                .allowsHitTesting(!windowState.isFullScreenPlayer && !windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil)
                 .accessibilityHidden(windowState.isFullScreenPlayer)
                 .alert(
                     "soloist.set_up_title",
@@ -147,7 +150,7 @@ struct LoggedInView: View {
                 FullScreenPlayerView()
                     .layoutFirewall()
                     .ignoresSafeArea(.all)
-                    .allowsHitTesting(!windowState.isCommandPalettePresented)
+                    .allowsHitTesting(!windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil)
                     .zIndex(10)
                     .transition(.opacity)
             }
@@ -164,6 +167,23 @@ struct LoggedInView: View {
                 )
                 .ignoresSafeArea(.all)
                 .zIndex(30)
+            }
+
+            if let addPid = windowState.addTracksPlaylistId, !windowState.isMiniPlayerMode {
+                PlaylistAddTracksOverlay(
+                    playlistId: addPid,
+                    session: session,
+                    playbackViewModel: playbackViewModel,
+                    onRegisterDismiss: { windowState.registerAddTracksDismissHandler($0) },
+                    onDismiss: { windowState.finishAddTracksDismiss() },
+                )
+                .ignoresSafeArea(.all)
+                .zIndex(31)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showPlaylistAddTracks)) { note in
+            if let pid = note.object as? String {
+                windowState.openAddTracks(playlistId: pid)
             }
         }
         .overlay(alignment: debugPrefs.side == .trailing ? .topTrailing : .topLeading) {

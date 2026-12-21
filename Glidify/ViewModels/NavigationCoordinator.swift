@@ -189,6 +189,13 @@ final class NavigationCoordinator {
         restore(next)
     }
 
+    /// Restores the last session's route before the first frame without recording history.
+    func restoreInitialRoute(_ route: Route) {
+        back = []
+        forward = []
+        restore(route)
+    }
+
     // MARK: - Selection Helpers
 
     /// Remove deleted playlist routes from the complete history sequence.

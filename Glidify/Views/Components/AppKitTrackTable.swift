@@ -22,13 +22,34 @@ enum TrackTableSortColumn: Equatable {
     case duration
 }
 
+// MARK: - Track Drag Payload
+
+extension NSPasteboard.PasteboardType {
+    nonisolated static let glidifyTracks = NSPasteboard.PasteboardType("com.qupe.glidify.tracks")
+}
+
+nonisolated struct GlidifyTrackDragPayload: Codable, Sendable {
+    let rowIds: [String]
+    let trackIds: [String]
+    let sourceContext: String
+
+    static func decode(from pasteboard: NSPasteboard) -> GlidifyTrackDragPayload? {
+        guard let data = pasteboard.data(forType: .glidifyTracks) else { return nil }
+        return try? JSONDecoder().decode(GlidifyTrackDragPayload.self, from: data)
+    }
+}
+
 // MARK: - Off-Main NSImage Thumbnail Cache
 
 @MainActor
 enum AppKitArtworkCache {
     static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 800
+        c.countLimit = 450
+        c.totalCostLimit = 48 * 1_048_576
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            c.removeAllObjects()
+        }
         return c
     }()
 
@@ -53,17 +74,9 @@ enum AppKitArtworkCache {
         }
 
         let task = Task<NSImage?, Never> {
-            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-            if let decoded = await Task.detached(priority: .userInitiated, operation: { () -> NSImage? in
-                guard let cached = URLCache.shared.cachedResponse(for: request) else { return nil }
-                return Self.decodeNSImage(from: cached.data, maxPixelSize: maxPixelSize)
-            }).value {
-                return decoded
-            }
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else {
+            guard let data = await SmartArtworkStore.shared.fetchData(for: url) else {
                 return nil
             }
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
             return await Task.detached(priority: .userInitiated) {
                 Self.decodeNSImage(from: data, maxPixelSize: maxPixelSize)
             }.value
@@ -73,7 +86,8 @@ enum AppKitArtworkCache {
         let image = await task.value
         inFlight.removeValue(forKey: key)
         if let image {
-            cache.setObject(image, forKey: key)
+            let cost = max(1024, Int(image.size.width * image.size.height * 4))
+            cache.setObject(image, forKey: key, cost: cost)
         }
         return image
     }
@@ -213,7 +227,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         tableView.rowSizeStyle = .custom
         tableView.usesAutomaticRowHeights = false
         tableView.focusRingType = .none
-        tableView.draggingDestinationFeedbackStyle = .gap
+        tableView.draggingDestinationFeedbackStyle = .none
         tableView.wantsLayer = true
         tableView.layer?.masksToBounds = true
 
@@ -234,7 +248,8 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         tableView.onScrollViewAttached = { [weak coordinator] sv in
             coordinator?.attachScrollObservers(to: sv)
         }
-        tableView.registerForDraggedTypes([.string])
+        tableView.registerForDraggedTypes([.glidifyTracks, .string])
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         // Do not call reloadData() here: updateNSView runs immediately after makeNSView and triggers the single initial load.
         return tableView
     }
@@ -312,7 +327,15 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         weak var tableView: TrackNSTableView?
         weak var observedScrollView: NSScrollView?
 
-        var selectedRowId: String?
+        var selectedRowIds: Set<String> = []
+        var selectionAnchorRow: Int?
+        var selectedRowId: String? {
+            get { selectedRowIds.first }
+            set {
+                selectedRowIds = newValue.map { [$0] } ?? []
+                selectionAnchorRow = nil
+            }
+        }
         var hoveredRow: Int = -1
         var hoveredHitZone: TrackRowHitZone = .none
         var lastContextKey: String = ""
@@ -403,41 +426,212 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
         }
 
         func tableView(_: NSTableView, pasteboardWriterForRow rowIndex: Int) -> (any NSPasteboardWriting)? {
-            guard rowIndex >= 0,
-                  parent.canReorder,
-                  parent.isInListOrder,
-                  let row = dataRow(at: rowIndex)
-            else { return nil }
+            guard rowIndex >= 0, let row = dataRow(at: rowIndex) else { return nil }
+            let draggedRows: [TrackTableRow]
+            if selectedRowIds.contains(row.id), selectedRowIds.count > 1 {
+                draggedRows = parent.rows.filter { selectedRowIds.contains($0.id) }
+            } else {
+                draggedRows = [row]
+            }
+            let payload = GlidifyTrackDragPayload(
+                rowIds: draggedRows.map(\.id),
+                trackIds: draggedRows.map(\.track.id),
+                sourceContext: lastContextKey,
+            )
             let item = NSPasteboardItem()
-            item.setString(row.id, forType: .string)
+            if let data = try? JSONEncoder().encode(payload) {
+                item.setData(data, forType: .glidifyTracks)
+            }
+            if parent.canReorder, parent.isInListOrder, draggedRows.count == 1 {
+                item.setString(row.id, forType: .string)
+            }
             return item
         }
 
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+            clearHover()
+            if rowIndexes.count > 1 || selectedRowIds.count > 1 {
+                session.draggingFormation = .stack
+            }
+            if let tv = tableView as? TrackNSTableView {
+                tv.hideDropIndicator()
+            }
+
+            // Replace AppKit's ugly full-width opaque row snapshot with a compact floating pill card.
+            guard let firstIndex = rowIndexes.first, let row = dataRow(at: firstIndex) else { return }
+            let dragCount: Int = if selectedRowIds.contains(row.id), selectedRowIds.count > 1 {
+                parent.rows.count(where: { selectedRowIds.contains($0.id) })
+            } else {
+                1
+            }
+            let artSize: CGFloat = 32
+            let pillSize = NSSize(width: 268, height: 48)
+            let artURL = row.track.images.url(for: artSize, scale: tableView.window?.backingScaleFactor ?? 2.0)
+            let artImage = artURL.flatMap { AppKitArtworkCache.cachedImage(for: $0, maxPixelSize: 64) }
+                ?? AppKitArtworkCache.placeholder(size: artSize, cornerRadius: 6, isDark: isDark)
+            let preview = Self.renderDragPreviewImage(
+                title: row.track.name,
+                subtitle: dragCount > 1 ? String(localized: "track.menu.selected_count \(dragCount)") : row.track.artistName,
+                artwork: artImage,
+                count: dragCount,
+                isDark: isDark,
+                accent: accentNSColor,
+                size: pillSize,
+            )
+            let localOrigin: NSPoint
+            if let win = tableView.window {
+                let winPt = win.convertPoint(fromScreen: screenPoint)
+                let tblPt = tableView.convert(winPt, from: nil)
+                localOrigin = NSPoint(x: tblPt.x - 24, y: tblPt.y - pillSize.height * 0.5)
+            } else {
+                localOrigin = NSPoint(x: 0, y: 0)
+            }
+            session.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, _, _ in
+                item.draggingFrame = NSRect(origin: localOrigin, size: pillSize)
+                item.imageComponentsProvider = {
+                    let comp = NSDraggingImageComponent(key: .icon)
+                    comp.contents = preview
+                    comp.frame = NSRect(origin: .zero, size: pillSize)
+                    return [comp]
+                }
+            }
+        }
+
+        private static func renderDragPreviewImage(
+            title: String,
+            subtitle: String,
+            artwork: NSImage,
+            count: Int,
+            isDark: Bool,
+            accent: NSColor,
+            size: NSSize,
+        ) -> NSImage {
+            let img = NSImage(size: size, flipped: false) { rect in
+                let cardRect = rect.insetBy(dx: 1, dy: 1)
+                let path = NSBezierPath(roundedRect: cardRect, xRadius: 11, yRadius: 11)
+                let bg = isDark
+                    ? NSColor(calibratedWhite: 0.14, alpha: 0.94)
+                    : NSColor(calibratedWhite: 0.98, alpha: 0.95)
+                bg.setFill()
+                path.fill()
+
+                let border = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.18 : 0.12)
+                border.setStroke()
+                path.lineWidth = 1
+                path.stroke()
+
+                let artRect = NSRect(x: 9, y: (rect.height - 32) * 0.5, width: 32, height: 32)
+                let artClip = NSBezierPath(roundedRect: artRect, xRadius: 6, yRadius: 6)
+                NSGraphicsContext.saveGraphicsState()
+                artClip.addClip()
+                artwork.draw(in: artRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                NSGraphicsContext.restoreGraphicsState()
+
+                let badgeReserve: CGFloat = count > 1 ? 34 : 10
+                let textX: CGFloat = 50
+                let textW = max(40, rect.width - textX - badgeReserve)
+                let para = NSMutableParagraphStyle()
+                para.lineBreakMode = .byTruncatingTail
+
+                let titleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+                    .foregroundColor: isDark ? NSColor.white : NSColor.black,
+                    .paragraphStyle: para,
+                ]
+                let subAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                    .foregroundColor: (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.62),
+                    .paragraphStyle: para,
+                ]
+                (title as NSString).draw(in: NSRect(x: textX, y: 24, width: textW, height: 17), withAttributes: titleAttrs)
+                (subtitle as NSString).draw(in: NSRect(x: textX, y: 8, width: textW, height: 15), withAttributes: subAttrs)
+
+                if count > 1 {
+                    let label = "\(count)" as NSString
+                    let badgeAttrs: [NSAttributedString.Key: Any] = [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
+                        .foregroundColor: isDark && accent.brightnessComponent > 0.7 ? NSColor.black : NSColor.white,
+                    ]
+                    let textSz = label.size(withAttributes: badgeAttrs)
+                    let bw = max(20, ceil(textSz.width) + 10)
+                    let bh: CGFloat = 20
+                    let badgeRect = NSRect(x: rect.width - bw - 10, y: (rect.height - bh) * 0.5, width: bw, height: bh)
+                    let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: bh * 0.5, yRadius: bh * 0.5)
+                    accent.setFill()
+                    badgePath.fill()
+                    label.draw(
+                        at: NSPoint(x: badgeRect.midX - textSz.width * 0.5, y: badgeRect.midY - textSz.height * 0.5),
+                        withAttributes: badgeAttrs,
+                    )
+                }
+                return true
+            }
+            return img
+        }
+
+        func tableView(_ tableView: NSTableView, draggingSession _: NSDraggingSession, endedAt _: NSPoint, operation _: NSDragOperation) {
+            if let tv = tableView as? TrackNSTableView {
+                tv.hideDropIndicator()
+            }
+        }
+
         func tableView(
-            _: NSTableView,
+            _ tableView: NSTableView,
             validateDrop info: any NSDraggingInfo,
             proposedRow rowIndex: Int,
             proposedDropOperation _: NSTableView.DropOperation,
         ) -> NSDragOperation {
-            guard parent.canReorder,
-                  parent.isInListOrder,
-                  info.draggingPasteboard.string(forType: .string) != nil
-            else { return [] }
+            let tv = tableView as? TrackNSTableView
+            guard parent.canReorder, parent.isInListOrder else {
+                tv?.hideDropIndicator()
+                return []
+            }
+            let draggedId: String?
+            if let payload = GlidifyTrackDragPayload.decode(from: info.draggingPasteboard) {
+                guard payload.sourceContext == lastContextKey, payload.rowIds.count == 1 else {
+                    tv?.hideDropIndicator()
+                    return []
+                }
+                draggedId = payload.rowIds.first
+            } else {
+                draggedId = info.draggingPasteboard.string(forType: .string)
+            }
+            guard let draggedId else {
+                tv?.hideDropIndicator()
+                return []
+            }
             let clamped = max(0, min(rowIndex, parent.rows.count))
-            tableView?.setDropRow(clamped, dropOperation: .above)
+            if let fromIdx = parent.rows.firstIndex(where: { $0.id == draggedId }),
+               clamped == fromIdx || clamped == fromIdx + 1
+            {
+                tv?.hideDropIndicator()
+                return []
+            }
+            tableView.setDropRow(clamped, dropOperation: .above)
+            tv?.showDropIndicator(atInsertionRow: clamped, accentColor: accentNSColor)
             return .move
         }
 
         func tableView(
-            _: NSTableView,
+            _ tableView: NSTableView,
             acceptDrop info: any NSDraggingInfo,
             row rowIndex: Int,
             dropOperation _: NSTableView.DropOperation,
         ) -> Bool {
-            guard parent.canReorder,
-                  parent.isInListOrder,
-                  let droppedId = info.draggingPasteboard.string(forType: .string)
-            else { return false }
+            defer {
+                (tableView as? TrackNSTableView)?.hideDropIndicator()
+            }
+            guard parent.canReorder, parent.isInListOrder else { return false }
+            let droppedId: String?
+            if let payload = GlidifyTrackDragPayload.decode(from: info.draggingPasteboard),
+               payload.sourceContext == lastContextKey,
+               payload.rowIds.count == 1
+            {
+                droppedId = payload.rowIds.first
+            } else {
+                droppedId = info.draggingPasteboard.string(forType: .string)
+            }
+            guard let droppedId else { return false }
             let insertionIndex = max(0, min(rowIndex, parent.rows.count))
             parent.onReorder?(droppedId, insertionIndex)
             return true
@@ -469,7 +663,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 
         private func configure(cell: TrackTableRowCellView, with row: TrackTableRow, tableRow: Int) {
             let isPlaying = row.isPlaying(currentRowId: parent.currentRowId, playingUri: parent.playingUri)
-            let isSelected = (selectedRowId == row.id)
+            let isSelected = selectedRowIds.contains(row.id)
             let isHovered = (!isLiveScrolling && hoveredRow == tableRow)
             let isFavorite = parent.favoriteTrackIds.contains(row.track.id)
             let resolvedAlbumName: String = if !row.album.isEmpty {
@@ -555,25 +749,90 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             guard let tableView else { return }
             let rowIdx = tableView.clickedRow
             guard rowIdx >= 0, let row = dataRow(at: rowIdx) else { return }
-            let prevId = selectedRowId
-            selectedRowId = row.id
-            if prevId != row.id {
-                refreshRow(withId: prevId)
-                refreshRow(at: rowIdx)
+            tableView.window?.makeFirstResponder(tableView)
+            let flags = NSApp.currentEvent?.modifierFlags ?? []
+            let prevIds = selectedRowIds
+
+            if flags.contains(.shift), let anchor = selectionAnchorRow {
+                let low = max(0, min(anchor, rowIdx))
+                let high = min(parent.rows.count - 1, max(anchor, rowIdx))
+                var rangeIds = Set<String>()
+                for idx in low ... high {
+                    rangeIds.insert(parent.rows[idx].id)
+                }
+                if flags.contains(.command) {
+                    selectedRowIds.formUnion(rangeIds)
+                } else {
+                    selectedRowIds = rangeIds
+                }
+            } else if flags.contains(.command) {
+                if selectedRowIds.contains(row.id) {
+                    selectedRowIds.remove(row.id)
+                } else {
+                    selectedRowIds.insert(row.id)
+                }
+                selectionAnchorRow = rowIdx
+            } else {
+                selectedRowIds = [row.id]
+                selectionAnchorRow = rowIdx
             }
+
+            refreshRows(forIds: prevIds.symmetricDifference(selectedRowIds))
         }
 
         @objc func handleDoubleClick() {
             guard let tableView else { return }
             let rowIdx = tableView.clickedRow
             guard rowIdx >= 0, let row = dataRow(at: rowIdx) else { return }
-            let prevId = selectedRowId
-            selectedRowId = row.id
-            if prevId != row.id {
-                refreshRow(withId: prevId)
-                refreshRow(at: rowIdx)
+            let prevIds = selectedRowIds
+            if !selectedRowIds.contains(row.id) || selectedRowIds.count > 1 {
+                selectedRowIds = [row.id]
+                selectionAnchorRow = rowIdx
+                refreshRows(forIds: prevIds.symmetricDifference(selectedRowIds))
             }
             parent.onPlayRow(row)
+        }
+
+        func selectAllRows() {
+            let prevIds = selectedRowIds
+            selectedRowIds = Set(parent.rows.map(\.id))
+            selectionAnchorRow = parent.rows.isEmpty ? nil : 0
+            refreshRows(forIds: prevIds.symmetricDifference(selectedRowIds))
+        }
+
+        func clearSelection() {
+            guard !selectedRowIds.isEmpty else { return }
+            let prevIds = selectedRowIds
+            selectedRowIds.removeAll()
+            selectionAnchorRow = nil
+            refreshRows(forIds: prevIds)
+        }
+
+        func removeSelectedFromPlaylistIfAllowed() {
+            guard parent.currentSection == .playlists,
+                  let playlistId = parent.selectionId,
+                  parent.store.playlists[playlistId]?.ownerId == parent.store.userId
+            else { return }
+            let targets = parent.rows.filter { selectedRowIds.contains($0.id) }
+            let uids = targets.compactMap(\.itemUid)
+            guard !uids.isEmpty else { return }
+            let service = parent.playlistService
+            let vm = parent.playbackViewModel
+            clearSelection()
+            Task {
+                do {
+                    try await service.removePlaylistItems(playlistId: playlistId, uids: uids)
+                } catch {
+                    vm.errorMessage = String(localized: "error.remove_from_playlist \(error.localizedDescription)")
+                }
+            }
+        }
+
+        private func refreshRows(forIds ids: Set<String>) {
+            guard !ids.isEmpty else { return }
+            for (idx, row) in parent.rows.enumerated() where ids.contains(row.id) {
+                refreshRow(at: idx)
+            }
         }
 
         func updateHover(rowIndex: Int, windowPoint: NSPoint) {
@@ -658,15 +917,30 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 
         func contextMenu(forRow rowIndex: Int) -> NSMenu? {
             guard rowIndex >= 0, let row = dataRow(at: rowIndex) else { return nil }
+            if !selectedRowIds.contains(row.id) {
+                let prev = selectedRowIds
+                selectedRowIds = [row.id]
+                selectionAnchorRow = rowIndex
+                refreshRows(forIds: prev.symmetricDifference(selectedRowIds))
+            }
             return buildMenu(for: row)
         }
 
         private func presentMenu(for row: TrackTableRow, relativeTo view: NSView) {
+            if !selectedRowIds.contains(row.id) {
+                let prev = selectedRowIds
+                selectedRowIds = [row.id]
+                refreshRows(forIds: prev.symmetricDifference(selectedRowIds))
+            }
             let menu = buildMenu(for: row)
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height), in: view)
         }
 
         private func buildMenu(for row: TrackTableRow) -> NSMenu {
+            let selectedRows = parent.rows.filter { selectedRowIds.contains($0.id) }
+            if selectedRows.count > 1 {
+                return buildBatchMenu(for: selectedRows)
+            }
             let track = row.track
             let menu = NSMenu()
             menu.autoenablesItems = false
@@ -797,6 +1071,128 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             return menu
         }
 
+        private func buildBatchMenu(for selectedRows: [TrackTableRow]) -> NSMenu {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let count = selectedRows.count
+            let trackIds = selectedRows.map(\.track.id)
+            let playableUris = selectedRows.filter(\.track.isPlayable).map(\.track.uri)
+
+            let header = NSMenuItem(
+                title: String(localized: "track.menu.selected_count \(count)"),
+                action: nil,
+                keyEquivalent: "",
+            )
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(.separator())
+
+            let queueItem = makeMenuItem(
+                title: String(localized: "track.menu.add_n_to_queue \(playableUris.count)"),
+                symbol: "text.line.first.and.arrowtriangle.forward",
+                enabled: !playableUris.isEmpty,
+            ) { [weak self] in
+                guard let vm = self?.parent.playbackViewModel else { return }
+                Task {
+                    for uri in playableUris {
+                        await vm.addToQueue(uri: uri)
+                    }
+                }
+            }
+            menu.addItem(queueItem)
+
+            let allFav = trackIds.allSatisfy { parent.store.isFavorite($0) }
+            let favItem = makeMenuItem(
+                title: allFav
+                    ? String(localized: "track.menu.remove_n_from_favorites \(count)")
+                    : String(localized: "track.menu.add_n_to_favorites \(count)"),
+                symbol: allFav ? "heart.slash" : "heart",
+                enabled: true,
+            ) { [weak self] in
+                guard let self else { return }
+                let trackService = self.parent.trackService
+                let vm = self.parent.playbackViewModel
+                let store = self.parent.store
+                let uniqueIds = trackIds.uniqued()
+                Task {
+                    do {
+                        for tid in uniqueIds {
+                            let isFav = store.isFavorite(tid)
+                            if allFav && isFav {
+                                try await trackService.toggleFavorite(trackId: tid)
+                            } else if !allFav && !isFav {
+                                try await trackService.toggleFavorite(trackId: tid)
+                            }
+                        }
+                    } catch {
+                        vm.errorMessage = String(localized: "error.update_favorite \(error.localizedDescription)")
+                    }
+                }
+            }
+            menu.addItem(favItem)
+
+            let addPlaylistItem = NSMenuItem(
+                title: String(localized: "track.menu.add_n_to_playlist \(count)"),
+                action: nil,
+                keyEquivalent: "",
+            )
+            addPlaylistItem.image = NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            let submenuDelegate = PlaylistSubmenuDelegate(
+                trackIds: trackIds,
+                store: parent.store,
+                playlistService: parent.playlistService,
+                playbackViewModel: parent.playbackViewModel,
+                onNewPlaylist: { [weak self] in
+                    guard let first = trackIds.first else { return }
+                    self?.parent.onNewPlaylist(first)
+                },
+            )
+            submenu.delegate = submenuDelegate
+            objc_setAssociatedObject(submenu, &PlaylistSubmenuDelegate.assocKey, submenuDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            addPlaylistItem.submenu = submenu
+            menu.addItem(addPlaylistItem)
+
+            if parent.currentSection == .playlists,
+               let playlistId = parent.selectionId,
+               parent.store.playlists[playlistId]?.ownerId == parent.store.userId
+            {
+                let uids = selectedRows.compactMap(\.itemUid)
+                if !uids.isEmpty {
+                    let removeItem = makeMenuItem(
+                        title: String(localized: "track.menu.remove_n_from_playlist \(uids.count)"),
+                        symbol: "minus.circle",
+                        enabled: true,
+                    ) { [weak self] in
+                        guard let self else { return }
+                        let service = self.parent.playlistService
+                        let vm = self.parent.playbackViewModel
+                        self.clearSelection()
+                        Task {
+                            do {
+                                try await service.removePlaylistItems(playlistId: playlistId, uids: uids)
+                            } catch {
+                                vm.errorMessage = String(localized: "error.remove_from_playlist \(error.localizedDescription)")
+                            }
+                        }
+                    }
+                    menu.addItem(removeItem)
+                }
+            }
+
+            menu.addItem(.separator())
+            let clearItem = makeMenuItem(
+                title: String(localized: "track.menu.clear_selection"),
+                symbol: "xmark.circle",
+                enabled: true,
+            ) { [weak self] in
+                self?.clearSelection()
+            }
+            menu.addItem(clearItem)
+            return menu
+        }
+
         private func makeMenuItem(
             title: String,
             symbol: String,
@@ -835,14 +1231,14 @@ final class ClosureMenuItem: NSMenuItem {
 final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
     nonisolated(unsafe) static var assocKey: UInt8 = 0
 
-    let trackId: String
+    let trackIds: [String]
     let store: AppStore
     let playlistService: PlaylistService
     let playbackViewModel: PlaybackViewModel
     let onNewPlaylist: () -> Void
     let onPlaylistAdded: (() -> Void)?
 
-    init(
+    convenience init(
         trackId: String,
         store: AppStore,
         playlistService: PlaylistService,
@@ -850,7 +1246,25 @@ final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
         onNewPlaylist: @escaping () -> Void,
         onPlaylistAdded: (() -> Void)? = nil,
     ) {
-        self.trackId = trackId
+        self.init(
+            trackIds: [trackId],
+            store: store,
+            playlistService: playlistService,
+            playbackViewModel: playbackViewModel,
+            onNewPlaylist: onNewPlaylist,
+            onPlaylistAdded: onPlaylistAdded,
+        )
+    }
+
+    init(
+        trackIds: [String],
+        store: AppStore,
+        playlistService: PlaylistService,
+        playbackViewModel: PlaybackViewModel,
+        onNewPlaylist: @escaping () -> Void,
+        onPlaylistAdded: (() -> Void)? = nil,
+    ) {
+        self.trackIds = trackIds
         self.store = store
         self.playlistService = playlistService
         self.playbackViewModel = playbackViewModel
@@ -884,12 +1298,12 @@ final class PlaylistSubmenuDelegate: NSObject, NSMenuDelegate {
                     guard let self else { return }
                     let service = self.playlistService
                     let vm = self.playbackViewModel
-                    let tid = self.trackId
+                    let tids = self.trackIds
                     let pid = playlist.id
                     let onAdded = self.onPlaylistAdded
                     Task {
                         do {
-                            try await service.addTracksToPlaylist(playlistId: pid, trackIds: [tid])
+                            try await service.addTracksToPlaylist(playlistId: pid, trackIds: tids)
                             onAdded?()
                         } catch {
                             vm.errorMessage = String(localized: "error.add_to_playlist \(error.localizedDescription)")
@@ -908,13 +1322,199 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class DropIndicatorView: NSView {
+    private let dotView = NSView()
+    private let lineView = NSView()
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 3.5
+        dotView.layer?.shadowColor = NSColor.black.cgColor
+        dotView.layer?.shadowOpacity = 0.35
+        dotView.layer?.shadowRadius = 2
+        dotView.layer?.shadowOffset = .zero
+        lineView.wantsLayer = true
+        lineView.layer?.cornerRadius = 1
+        lineView.layer?.shadowColor = NSColor.black.cgColor
+        lineView.layer?.shadowOpacity = 0.25
+        lineView.layer?.shadowRadius = 2
+        lineView.layer?.shadowOffset = .zero
+        addSubview(lineView)
+        addSubview(dotView)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    func setAccentColor(_ color: NSColor) {
+        let cg = (color.usingColorSpace(.sRGB) ?? color).cgColor
+        dotView.layer?.backgroundColor = cg
+        lineView.layer?.backgroundColor = cg
+    }
+
+    override func layout() {
+        super.layout()
+        dotView.frame = NSRect(x: 0, y: (bounds.height - 7) * 0.5, width: 7, height: 7)
+        lineView.frame = NSRect(x: 5, y: (bounds.height - 2) * 0.5, width: max(20, bounds.width - 5), height: 2)
+    }
+}
+
 final class TrackNSTableView: NSTableView {
     weak var coordinator: AppKitTrackTableRepresentable.Coordinator?
     var onScrollViewAttached: ((NSScrollView) -> Void)?
     private var trackingArea: NSTrackingArea?
+    private lazy var dropIndicatorView: DropIndicatorView = {
+        let v = DropIndicatorView()
+        v.isHidden = true
+        return v
+    }()
 
+    override var acceptsFirstResponder: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override var fittingSize: NSSize { bounds.size }
+
+    func showDropIndicator(atInsertionRow rowIndex: Int, accentColor: NSColor) {
+        addSubview(dropIndicatorView, positioned: .above, relativeTo: nil)
+        let y: CGFloat
+        if numberOfRows == 0 {
+            y = 4
+        } else if rowIndex >= numberOfRows {
+            y = rect(ofRow: numberOfRows - 1).maxY - 4
+        } else {
+            y = max(4, rect(ofRow: rowIndex).minY)
+        }
+        let targetFrame = NSRect(x: 10, y: y - 4, width: max(40, bounds.width - 20), height: 8)
+        dropIndicatorView.setAccentColor(accentColor)
+
+        guard let indLayer = dropIndicatorView.layer else {
+            dropIndicatorView.frame = targetFrame
+            dropIndicatorView.isHidden = false
+            return
+        }
+
+        if dropIndicatorView.isHidden || indLayer.opacity < 0.05 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dropIndicatorView.frame = targetFrame
+            dropIndicatorView.layoutSubtreeIfNeeded()
+            dropIndicatorView.isHidden = false
+            indLayer.opacity = 1
+            CATransaction.commit()
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            indLayer.add(fade, forKey: "indFade")
+
+            let pop = CASpringAnimation(keyPath: "transform.scale.x")
+            pop.fromValue = 0.92
+            pop.toValue = 1.0
+            pop.mass = 0.65
+            pop.stiffness = 560
+            pop.damping = 30
+            pop.duration = pop.settlingDuration
+            indLayer.add(pop, forKey: "indPop")
+        } else if abs(dropIndicatorView.frame.origin.y - targetFrame.origin.y) > 0.5
+            || abs(dropIndicatorView.frame.width - targetFrame.width) > 0.5
+        {
+            let fromY = indLayer.presentation()?.position.y ?? indLayer.position.y
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dropIndicatorView.frame = targetFrame
+            indLayer.opacity = 1
+            CATransaction.commit()
+
+            let spring = CASpringAnimation(keyPath: "position.y")
+            spring.fromValue = fromY
+            spring.toValue = indLayer.position.y
+            spring.mass = 0.72
+            spring.stiffness = 540
+            spring.damping = 31
+            spring.duration = spring.settlingDuration
+            indLayer.removeAnimation(forKey: "indSlide")
+            indLayer.add(spring, forKey: "indSlide")
+        }
+    }
+
+    func hideDropIndicator() {
+        guard !dropIndicatorView.isHidden, let indLayer = dropIndicatorView.layer else {
+            dropIndicatorView.isHidden = true
+            return
+        }
+        let fromOp = indLayer.presentation()?.opacity ?? indLayer.opacity
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = fromOp
+        fade.toValue = 0
+        fade.duration = 0.11
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        indLayer.opacity = 0
+        CATransaction.commit()
+        indLayer.removeAnimation(forKey: "indFade")
+        indLayer.add(fade, forKey: "indFade")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, (self.dropIndicatorView.layer?.opacity ?? 0) < 0.02 else { return }
+            self.dropIndicatorView.isHidden = true
+        }
+    }
+
+    override func concludeDragOperation(_: (any NSDraggingInfo)?) {
+        // NSTableView does not implement concludeDragOperation: on NSView; calling super throws doesNotRecognizeSelector.
+        hideDropIndicator()
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        hideDropIndicator()
+        if NSTableView.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) {
+            super.draggingExited(sender)
+        }
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        hideDropIndicator()
+        if NSTableView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) {
+            super.draggingEnded(sender)
+        }
+    }
+
+    override func reloadData() {
+        dropIndicatorView.alphaValue = 0
+        dropIndicatorView.isHidden = true
+        super.reloadData()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
+            coordinator?.selectAllRows()
+            return
+        }
+        if flags.isEmpty {
+            switch event.keyCode {
+            case 53: // Escape
+                coordinator?.clearSelection()
+                return
+            case 51, 117: // Delete / Forward Delete
+                coordinator?.removeSelectedFromPlaylistIfAllowed()
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)

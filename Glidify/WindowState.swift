@@ -27,6 +27,9 @@ final class WindowState {
     func toggleCommandPalette() {
         if isCommandPalettePresented {
             dismissCommandPalette()
+        } else if addTracksPlaylistId != nil {
+            pendingOpenCommandPalette = true
+            dismissAddTracks()
         } else {
             isCommandPalettePresented = true
         }
@@ -36,16 +39,57 @@ final class WindowState {
         if let handler = commandPaletteDismissHandler {
             handler()
         } else {
-            isCommandPalettePresented = false
+            finishCommandPaletteDismiss()
         }
     }
 
     func finishCommandPaletteDismiss() {
         commandPaletteDismissHandler = nil
         isCommandPalettePresented = false
+        if let pid = pendingAddTracksPlaylistId {
+            pendingAddTracksPlaylistId = nil
+            addTracksPlaylistId = pid
+        }
     }
     private static let inspectorPresentedKey = "windowInspectorPresented"
     private static let sidebarVisibleKey = "windowSidebarVisible"
+
+    /// Non-nil when the Command+K-style "Add Tracks" overlay is open for an owned playlist.
+    var addTracksPlaylistId: String?
+    private var addTracksDismissHandler: (() -> Void)?
+    private var pendingAddTracksPlaylistId: String?
+    private var pendingOpenCommandPalette = false
+
+    func registerAddTracksDismissHandler(_ handler: (() -> Void)?) {
+        addTracksDismissHandler = handler
+    }
+
+    func openAddTracks(playlistId: String) {
+        pendingOpenCommandPalette = false
+        if isCommandPalettePresented {
+            pendingAddTracksPlaylistId = playlistId
+            dismissCommandPalette()
+        } else {
+            addTracksPlaylistId = playlistId
+        }
+    }
+
+    func dismissAddTracks() {
+        if let handler = addTracksDismissHandler {
+            handler()
+        } else {
+            finishAddTracksDismiss()
+        }
+    }
+
+    func finishAddTracksDismiss() {
+        addTracksDismissHandler = nil
+        addTracksPlaylistId = nil
+        if pendingOpenCommandPalette {
+            pendingOpenCommandPalette = false
+            isCommandPalettePresented = true
+        }
+    }
 
     /// Whether the Now Playing inspector is desired by the user (persisted across launches).
     var isInspectorPresented: Bool {

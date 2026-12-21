@@ -3157,6 +3157,7 @@ private struct AppKitLibraryColumnRouterView: View {
     @State private var incomingOpacity: Double = 1.0
     @State private var outgoingOpacity: Double = 0.0
     @State private var transitionToken: UInt64 = 0
+    @State private var drawerWidth: CGFloat = 0
 
     var body: some View {
         let shown = displayedSection ?? activeSection
@@ -3190,6 +3191,12 @@ private struct AppKitLibraryColumnRouterView: View {
                     .zIndex(isActive ? 2 : (isOutgoing ? 1 : 0))
                     .allowsHitTesting(isActive)
                     .accessibilityHidden(!isActive)
+            }
+        }
+        .environment(\.libraryDrawerWidth, drawerWidth)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 10, abs(newWidth - drawerWidth) > 0.5 {
+                drawerWidth = newWidth
             }
         }
         .onChange(of: activeSection, initial: true) { _, next in

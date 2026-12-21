@@ -58,13 +58,17 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
     let isLoaded: Bool
     let onSelect: (String) -> Void
     let onNearBottom: () -> Void
+    var canAcceptTrackDrop: ((_ id: String) -> Bool)? = nil
+    var onDropTrackIds: ((_ targetId: String, _ trackIds: [String]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: LibraryNSTableView, context _: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions(by: nsView.bounds.size)
+        let w = proposal.width ?? max(60, initialWidth)
+        let h = proposal.height ?? nsView.bounds.height
+        return CGSize(width: w, height: h)
     }
 
     func makeNSView(context: Context) -> LibraryNSTableView {
@@ -89,8 +93,11 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         let col = NSTableColumn(identifier: Coordinator.columnId)
         col.resizingMask = .autoresizingMask
         col.isEditable = false
+        col.minWidth = 20
+        col.maxWidth = 800
         col.width = initW
         tableView.addTableColumn(col)
+        tableView.explicitWidth = initW
 
         // Size before reloadData so Frame 0 cells never lay out at width=0 (which snapped artContainer from -5 to +6).
         CATransaction.begin()
@@ -109,6 +116,8 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         tableView.onScrollViewAttached = { [weak coordinator] sv in
             coordinator?.attachScrollObservers(to: sv)
         }
+        tableView.registerForDraggedTypes([.glidifyTracks])
+        tableView.draggingDestinationFeedbackStyle = .none
         tableView.reloadData()
 
         return tableView
@@ -132,7 +141,23 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         let selectionChanged = old.selectedId != selectedId
         let paginationChanged = old.canLoadMore != canLoadMore || old.isLoaded != isLoaded
 
-        if rowsChanged || modeChanged {
+        let targetW = max(60, initialWidth)
+        let widthChanged = abs(tableView.explicitWidth - targetW) > 0.5
+            || abs(tableView.bounds.width - targetW) > 0.5
+        tableView.explicitWidth = targetW
+        if widthChanged {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            tableView.setFrameSize(NSSize(width: targetW, height: max(1, tableView.bounds.height)))
+            if let col = tableView.tableColumns.first {
+                col.minWidth = 20
+                col.maxWidth = 800
+                col.width = targetW
+            }
+            CATransaction.commit()
+        }
+
+        if rowsChanged || modeChanged || widthChanged {
             let span = PerfProbe.beginSpan("AppKitLibraryList.reload", detail: "\(items.count) rows")
             let newHeight = AppKitLibraryListMetrics.rowStride(isCompact: isCompact, scale: uiScale)
             CATransaction.begin()
@@ -143,7 +168,13 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
             if modeChanged {
                 coordinator.clearHover()
             }
-            tableView.reloadData()
+            if rowsChanged || modeChanged {
+                tableView.reloadData()
+                tableView.layoutSubtreeIfNeeded()
+                coordinator.reconfigureVisibleRows()
+            } else {
+                coordinator.reconfigureVisibleRows()
+            }
             CATransaction.commit()
             PerfProbe.endSpan(span, minMs: 2.0)
             coordinator.scheduleNearBottomCheck()
@@ -173,6 +204,7 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
         private var scrollObservers: [NSObjectProtocol] = []
         private var isLiveScrolling = false
         private var hoveredRow = -1
+        private var dropTargetRow = -1
         var lastRequestedKey: String?
 
         private var isDark: Bool {
@@ -288,14 +320,77 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
             false
         }
 
+        func tableView(
+            _ tableView: NSTableView,
+            validateDrop info: any NSDraggingInfo,
+            proposedRow rowIndex: Int,
+            proposedDropOperation dropOperation: NSTableView.DropOperation,
+        ) -> NSDragOperation {
+            guard let canDrop = parent.canAcceptTrackDrop,
+                  rowIndex >= 0, rowIndex < parent.items.count,
+                  let payload = GlidifyTrackDragPayload.decode(from: info.draggingPasteboard),
+                  !payload.trackIds.isEmpty
+            else {
+                clearDropTarget()
+                return []
+            }
+            let item = parent.items[rowIndex]
+            guard canDrop(item.id) else {
+                clearDropTarget()
+                return []
+            }
+            if dropOperation != .on {
+                tableView.setDropRow(rowIndex, dropOperation: .on)
+            }
+            setDropTarget(rowIndex)
+            return .copy
+        }
+
+        func tableView(
+            _: NSTableView,
+            acceptDrop info: any NSDraggingInfo,
+            row rowIndex: Int,
+            dropOperation _: NSTableView.DropOperation,
+        ) -> Bool {
+            defer { clearDropTarget() }
+            guard let onDrop = parent.onDropTrackIds,
+                  let canDrop = parent.canAcceptTrackDrop,
+                  rowIndex >= 0, rowIndex < parent.items.count,
+                  let payload = GlidifyTrackDragPayload.decode(from: info.draggingPasteboard),
+                  !payload.trackIds.isEmpty
+            else { return false }
+            let item = parent.items[rowIndex]
+            guard canDrop(item.id) else { return false }
+            onDrop(item.id, payload.trackIds)
+            return true
+        }
+
+        func setDropTarget(_ rowIndex: Int) {
+            guard rowIndex != dropTargetRow else { return }
+            let old = dropTargetRow
+            dropTargetRow = rowIndex
+            if old >= 0 { refreshRow(at: old) }
+            if rowIndex >= 0 { refreshRow(at: rowIndex) }
+        }
+
+        func clearDropTarget() {
+            guard dropTargetRow >= 0 else { return }
+            let old = dropTargetRow
+            dropTargetRow = -1
+            refreshRow(at: old)
+        }
+
         private func configure(cell: LibraryListRowCellView, with item: LibraryListRowItem, tableRow: Int) {
+            let rowW = max(60, parent.initialWidth)
             cell.configure(
                 item: item,
                 isSelected: parent.selectedId == item.id,
                 isHovered: !isLiveScrolling && hoveredRow == tableRow,
+                isDropTarget: dropTargetRow == tableRow,
                 isCompact: parent.isCompact,
                 isCircular: parent.isCircular,
                 placeholderGlyph: parent.placeholderGlyph,
+                columnWidth: rowW,
                 scale: parent.uiScale,
                 isDark: isDark,
                 accentColor: accentNSColor,
@@ -368,15 +463,33 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
 final class LibraryNSTableView: NSTableView {
     weak var coordinator: AppKitLibraryListRepresentable.Coordinator?
     var onScrollViewAttached: ((NSScrollView) -> Void)?
+    var explicitWidth: CGFloat = 0
     private var trackingArea: NSTrackingArea?
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override var fittingSize: NSSize { bounds.size }
 
+    override func layout() {
+        super.layout()
+        let desiredW: CGFloat = explicitWidth > 10
+            ? explicitWidth
+            : (enclosingScrollView?.contentSize.width ?? bounds.width)
+        if desiredW > 10, abs(bounds.width - desiredW) > 0.5 {
+            super.setFrameSize(NSSize(width: desiredW, height: bounds.height))
+        }
+        if let col = tableColumns.first, desiredW > 10, abs(col.width - desiredW) > 0.5 {
+            col.width = desiredW
+        }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        if let col = tableColumns.first, newSize.width > 20, abs(col.width - newSize.width) > 0.5 {
-            col.width = newSize.width
+        let clampedW: CGFloat = explicitWidth > 10
+            ? explicitWidth
+            : ((enclosingScrollView?.contentSize.width).flatMap { $0 > 10 ? $0 : nil } ?? newSize.width)
+        let resolvedSize = NSSize(width: clampedW, height: newSize.height)
+        super.setFrameSize(resolvedSize)
+        if let col = tableColumns.first, resolvedSize.width > 20, abs(col.width - resolvedSize.width) > 0.5 {
+            col.width = resolvedSize.width
         }
     }
 
@@ -410,6 +523,20 @@ final class LibraryNSTableView: NSTableView {
     override func mouseExited(with _: NSEvent) {
         coordinator?.clearHover()
     }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        coordinator?.clearDropTarget()
+        if NSTableView.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) {
+            super.draggingExited(sender)
+        }
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        coordinator?.clearDropTarget()
+        if NSTableView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) {
+            super.draggingEnded(sender)
+        }
+    }
 }
 
 // MARK: - Reusable Row Cell View
@@ -427,9 +554,11 @@ final class LibraryListRowCellView: NSTableCellView {
     private var isSelected = false
     private var hasSubtitle = false
     private var uiScale: CGFloat = 1.0
+    private var explicitColumnWidth: CGFloat = 0
     private var configuredItemId: String?
     private var lastHoverState = false
     private var lastSelectedState = false
+    private var lastDropTargetState = false
     private var lastCompactState: Bool?
     private var lastPillFrame: NSRect = .zero
     private var currentArtworkKey: String?
@@ -499,17 +628,27 @@ final class LibraryListRowCellView: NSTableCellView {
         item: LibraryListRowItem,
         isSelected: Bool,
         isHovered: Bool,
+        isDropTarget: Bool = false,
         isCompact: Bool,
         isCircular: Bool,
         placeholderGlyph: String,
+        columnWidth: CGFloat = 0,
         scale s: CGFloat,
         isDark: Bool,
         accentColor: NSColor,
     ) {
         let _ = PerfProbe.recordRender("AppKitLibraryRow")
+        let widthChanged = columnWidth > 10 && abs(explicitColumnWidth - columnWidth) > 0.5
+        if columnWidth > 10 {
+            explicitColumnWidth = columnWidth
+        }
         let sameRow = (configuredItemId == item.id) && (lastCompactState == isCompact)
         configuredItemId = item.id
-        lastCompactState = isCompact
+        if lastCompactState != isCompact || widthChanged {
+            lastCompactState = isCompact
+            lastPillFrame = .zero
+            needsLayout = true
+        }
         self.isCompact = isCompact
         self.isCircular = isCircular
         self.isSelected = isSelected
@@ -517,12 +656,16 @@ final class LibraryListRowCellView: NSTableCellView {
 
         let hoverChanged = sameRow && (lastHoverState != isHovered)
         let selectionChanged = sameRow && (lastSelectedState != isSelected)
+        let dropChanged = sameRow && (lastDropTargetState != isDropTarget)
         lastHoverState = isHovered
         lastSelectedState = isSelected
+        lastDropTargetState = isDropTarget
 
         // Colors normalized to sRGB so CoreAnimation interpolates cleanly without color-space snapping.
         let clearTint = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.0)
-        let bgRaw: NSColor = if isSelected {
+        let bgRaw: NSColor = if isDropTarget {
+            accentColor.withAlphaComponent(0.26)
+        } else if isSelected {
             accentColor.withAlphaComponent(isHovered ? (isCompact ? 0.24 : 0.22) : 0.16)
         } else if isHovered {
             (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isCompact ? 0.10 : 0.075)
@@ -530,21 +673,36 @@ final class LibraryListRowCellView: NSTableCellView {
             clearTint
         }
         let bg = (bgRaw.usingColorSpace(.sRGB) ?? bgRaw).cgColor
+        let dropBorderWidth: CGFloat = isDropTarget ? 1.5 : 0
+        let dropBorderCG = (accentColor.withAlphaComponent(isDropTarget ? 0.85 : 0.0).usingColorSpace(.sRGB) ?? accentColor).cgColor
 
         let ringRaw = isSelected && isCompact ? accentColor : accentColor.withAlphaComponent(0.0)
         let ringColor = (ringRaw.usingColorSpace(.sRGB) ?? ringRaw).cgColor
 
-        let pillScale: CGFloat = (!isCompact && isHovered) ? 1.016 : 1.0
-        let pillOffsetX: CGFloat = (!isCompact && isHovered) ? 3.0 : 0.0
-        let artScale: CGFloat = (isCompact && isHovered) ? 1.06 : 1.0
+        let pillScale: CGFloat = (!isCompact && (isHovered || isDropTarget)) ? 1.016 : 1.0
+        let pillOffsetX: CGFloat = (!isCompact && isHovered && !isDropTarget) ? 3.0 : 0.0
+        let artScale: CGFloat = (isCompact && (isHovered || isDropTarget)) ? 1.06 : 1.0
 
-        if hoverChanged || selectionChanged {
-            let colorDuration: CFTimeInterval = selectionChanged && !hoverChanged ? 0.20 : 0.18
+        if hoverChanged || selectionChanged || dropChanged {
+            let colorDuration: CFTimeInterval = (selectionChanged || dropChanged) && !hoverChanged ? 0.16 : 0.18
             animateLayerColor(pillView.layer, keyPath: "backgroundColor", to: bg, duration: colorDuration)
+            animateLayerColor(pillView.layer, keyPath: "borderColor", to: dropBorderCG, duration: colorDuration)
+            if let layer = pillView.layer {
+                let anim = CABasicAnimation(keyPath: "borderWidth")
+                anim.fromValue = layer.presentation()?.borderWidth ?? layer.borderWidth
+                anim.toValue = dropBorderWidth
+                anim.duration = colorDuration
+                anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.borderWidth = dropBorderWidth
+                CATransaction.commit()
+                layer.add(anim, forKey: "anim_borderWidth")
+            }
             if isCompact {
                 animateLayerColor(selectionRingView.layer, keyPath: "borderColor", to: ringColor, duration: colorDuration)
             }
-            if hoverChanged {
+            if hoverChanged || dropChanged {
                 if isCompact {
                     animateCenteredScale(artContainer.layer, to: artScale, offsetX: 0, stiffness: 685.4, damping: 39.8)
                 } else {
@@ -557,6 +715,8 @@ final class LibraryListRowCellView: NSTableCellView {
             pillView.layer?.removeAnimation(forKey: "anim_backgroundColor")
             selectionRingView.layer?.removeAnimation(forKey: "anim_borderColor")
             pillView.layer?.backgroundColor = bg
+            pillView.layer?.borderWidth = dropBorderWidth
+            pillView.layer?.borderColor = dropBorderCG
             selectionRingView.layer?.borderColor = ringColor
             if !sameRow {
                 pillView.layer?.removeAnimation(forKey: "hoverScale")
@@ -662,7 +822,8 @@ final class LibraryListRowCellView: NSTableCellView {
 
         let outerX: CGFloat = isCompact ? 6 : 8
         let gapY: CGFloat = AppKitLibraryListMetrics.rowSpacing(isCompact: isCompact)
-        let pillW = max(40, bounds.width - outerX * 2)
+        let effectiveRowW: CGFloat = explicitColumnWidth > 10 ? explicitColumnWidth : bounds.width
+        let pillW = max(40, effectiveRowW - outerX * 2)
         let pillH = max(24, bounds.height - gapY)
         let targetPillFrame = NSRect(x: outerX, y: gapY * 0.5, width: pillW, height: pillH)
 

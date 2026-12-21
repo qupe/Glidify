@@ -7,6 +7,17 @@
 
 import SwiftUI
 
+struct LibraryDrawerWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var libraryDrawerWidth: CGFloat {
+        get { self[LibraryDrawerWidthKey.self] }
+        set { self[LibraryDrawerWidthKey.self] = newValue }
+    }
+}
+
 /// What a library section needs of an entity in order to list it.
 protocol LibraryEntity: Identifiable, Equatable where ID == String {
     var name: String { get }
@@ -52,11 +63,15 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     let filterPrompt: LocalizedStringKey
     /// The row's second line, under the name, where the kind has one.
     var subtitle: (Entity) -> String? = { _ in nil }
+    /// Optional drop target hooks (enabled on owned playlists so dragged tracks can be added).
+    var canAcceptTrackDrop: ((_ id: String) -> Bool)?
+    var onDropTrackIds: ((_ targetId: String, _ trackIds: [String]) -> Void)?
     /// False while kept warmly mounted off-screen so background loads never hijack navigation.
     var isActive = true
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryDrawerWidth) private var drawerWidth
 
     @State private var filter = ""
     @State private var columnWidth: CGFloat = {
@@ -67,8 +82,12 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     }()
     @State private var isScrolling = false
 
+    private var effectiveColumnWidth: CGFloat {
+        drawerWidth > 10 ? drawerWidth : columnWidth
+    }
+
     private var isCompactThumbnails: Bool {
-        columnWidth < 142 * UIScaleState.shared.scale
+        effectiveColumnWidth < 142 * UIScaleState.shared.scale
     }
 
     /// The loaded entries the filter leaves, by name and second line.
@@ -223,7 +242,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                     items: rowItems,
                                     rowsRevision: computeRowsRevision(rowItems),
                                     selectedId: selectedId,
-                                    initialWidth: columnWidth,
+                                    initialWidth: effectiveColumnWidth,
                                     isCompact: isCompactThumbnails,
                                     isCircular: style.placeholderGlyph == "person.fill",
                                     placeholderGlyph: style.placeholderGlyph,
@@ -238,7 +257,10 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                     onNearBottom: {
                                         Task { await loadMoreItems() }
                                     },
+                                    canAcceptTrackDrop: canAcceptTrackDrop,
+                                    onDropTrackIds: onDropTrackIds,
                                 )
+                                .frame(maxWidth: .infinity)
                                 .frame(height: max(0, tableHeight))
 
                                 if filter.isEmpty, pagination.hasMore {
@@ -275,6 +297,11 @@ struct LibraryListView<Entity: LibraryEntity>: View {
         .animation(.easeOut(duration: 0.16), value: hasContent)
         .animation(.easeOut(duration: 0.16), value: pagination.isLoading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 10, abs(newWidth - columnWidth) > 1 {
+                columnWidth = newWidth
+            }
+        }
+        .onChange(of: drawerWidth) { _, newWidth in
             if newWidth > 10, abs(newWidth - columnWidth) > 1 {
                 columnWidth = newWidth
             }

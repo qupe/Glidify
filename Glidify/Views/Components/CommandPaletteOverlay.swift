@@ -110,6 +110,10 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
 
     private var keyMonitor: Any?
     private var pointerMonitor: Any?
+    private var trackingArea: NSTrackingArea?
+    private var windowKeyObserver: NSObjectProtocol?
+    private var appActiveObserver: NSObjectProtocol?
+    private var previousAcceptsMouseMovedEvents: Bool?
     private weak var previousFirstResponder: NSResponder?
     private var hasAnimatedIn = false
     private var isClosing = false
@@ -352,6 +356,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if !hasAnimatedIn {
             hasAnimatedIn = true
             previousFirstResponder = window.firstResponder
+            ensureMouseMovedEnabled(on: window)
             layoutCard()
             focusSearchField()
             DispatchQueue.main.async { [weak self, weak window] in
@@ -359,9 +364,11 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
                 if window.firstResponder !== self.searchField.currentEditor() {
                     self.focusSearchField()
                 }
+                self.ensureMouseMovedEnabled(on: window)
             }
             startKeyMonitor()
             startPointerMonitor()
+            installWindowObservers(for: window)
             animateIn()
         }
     }
@@ -736,15 +743,85 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         }
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    private func ensureMouseMovedEnabled(on window: NSWindow) {
+        if previousAcceptsMouseMovedEvents == nil {
+            previousAcceptsMouseMovedEvents = window.acceptsMouseMovedEvents
+        }
+        if !window.acceptsMouseMovedEvents {
+            window.acceptsMouseMovedEvents = true
+        }
+    }
+
+    private func restoreMouseMovedEnabled() {
+        if let prev = previousAcceptsMouseMovedEvents, let window {
+            window.acceptsMouseMovedEvents = prev
+        }
+        previousAcceptsMouseMovedEvents = nil
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        removeWindowObservers()
+        windowKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main,
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isClosing, let win = self.window else { return }
+                win.acceptsMouseMovedEvents = true
+                self.updateTrackingAreas()
+                self.documentView.resetMousePointCache()
+            }
+        }
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isClosing, let win = self.window else { return }
+                win.acceptsMouseMovedEvents = true
+                self.updateTrackingAreas()
+                self.documentView.resetMousePointCache()
+            }
+        }
+    }
+
+    private func removeWindowObservers() {
+        if let windowKeyObserver {
+            NotificationCenter.default.removeObserver(windowKeyObserver)
+            self.windowKeyObserver = nil
+        }
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+            self.appActiveObserver = nil
+        }
+    }
+
     private func startPointerMonitor() {
         guard pointerMonitor == nil else { return }
         // Intercept tracking-area hover and backdrop scroll so nothing behind ⌘K reacts until closed.
         let mask: NSEvent.EventTypeMask = [.mouseEntered, .mouseExited, .mouseMoved, .cursorUpdate, .scrollWheel]
         pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            guard let self,
-                  let window = self.window,
-                  event.window === window
-            else { return event }
+            guard let self, let window = self.window else { return event }
+            if let evWin = event.window, evWin !== window {
+                return event
+            }
 
             switch event.type {
             case .mouseEntered, .mouseExited, .cursorUpdate:
@@ -755,9 +832,10 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
 
             case .mouseMoved:
                 if !self.isClosing, !self.scrollView.isHidden {
-                    let ptInScroll = self.scrollView.convert(event.locationInWindow, from: nil)
+                    let winPt = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+                    let ptInScroll = self.scrollView.convert(winPt, from: nil)
                     if self.scrollView.bounds.contains(ptInScroll) {
-                        self.documentView.handleMouseMoved(windowPoint: event.locationInWindow)
+                        self.documentView.handleMouseMoved(windowPoint: winPt)
                     }
                 }
                 return nil
@@ -777,6 +855,8 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
             NSEvent.removeMonitor(pointerMonitor)
             self.pointerMonitor = nil
         }
+        removeWindowObservers()
+        restoreMouseMovedEnabled()
     }
 
     private func moveSelection(delta: Int) {
@@ -800,10 +880,13 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
     func controlTextDidChange(_: Notification) {
         let newQuery = searchField.stringValue
         guard newQuery != query else { return }
+        let prevCount = entries.count
         query = newQuery
         reloadEntries(resetSelection: true, animatePill: false, animateNewRows: true, animateHeight: true)
-        scrollView.contentView.scroll(to: .zero)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        if scrollView.contentView.bounds.origin.y > 0.5, entries.count != prevCount || selectedIndex == 0 {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         scheduleRemoteSearch(for: newQuery)
     }
 
@@ -1025,7 +1108,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 if lhs.group != rhs.group { return lhs.group < rhs.group }
-                return lhs.entry.title.localizedCaseInsensitiveCompare(rhs.entry.title) == .orderedAscending
+                let cmp = lhs.entry.title.localizedCaseInsensitiveCompare(rhs.entry.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.entry.id < rhs.entry.id
             }
             .prefix(8)
             .map(\.entry)
@@ -1046,7 +1131,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         }
         scoredTracks.sort { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 > rhs.0 }
-            return lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name) == .orderedAscending
+            let cmp = lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.1.id < rhs.1.id
         }
         var finalTracks: [Track] = []
         for (_, t) in scoredTracks.prefix(6) where seenTrackIDs.insert(t.id).inserted {
@@ -1055,6 +1142,13 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if hasMatchingRemote {
             for t in remoteTracks where seenTrackIDs.insert(t.id).inserted && finalTracks.count < 8 {
                 finalTracks.append(t)
+            }
+        } else if isRemoteSearching, !remoteTracks.isEmpty {
+            for t in remoteTracks where seenTrackIDs.insert(t.id).inserted && finalTracks.count < 8 {
+                let extra = [t.artistName, t.albumName ?? ""].joined(separator: " ")
+                if scoreEntity(primary: t.name, secondary: extra, fullQuery: normQuery, tokens: tokens) != nil {
+                    finalTracks.append(t)
+                }
             }
         }
         for track in finalTracks {
@@ -1086,7 +1180,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         }
         scoredPlaylists.sort { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 > rhs.0 }
-            return lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name) == .orderedAscending
+            let cmp = lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.1.id < rhs.1.id
         }
         var finalPlaylists: [Playlist] = []
         for (_, p) in scoredPlaylists.prefix(5) where seenPlaylistIDs.insert(p.id).inserted {
@@ -1095,6 +1191,12 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if hasMatchingRemote {
             for p in remotePlaylists where seenPlaylistIDs.insert(p.id).inserted && finalPlaylists.count < 6 {
                 finalPlaylists.append(p)
+            }
+        } else if isRemoteSearching, !remotePlaylists.isEmpty {
+            for p in remotePlaylists where seenPlaylistIDs.insert(p.id).inserted && finalPlaylists.count < 6 {
+                if scoreEntity(primary: p.name, secondary: "", fullQuery: normQuery, tokens: tokens) != nil {
+                    finalPlaylists.append(p)
+                }
             }
         }
         for playlist in finalPlaylists {
@@ -1127,7 +1229,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         }
         scoredAlbums.sort { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 > rhs.0 }
-            return lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name) == .orderedAscending
+            let cmp = lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.1.id < rhs.1.id
         }
         var finalAlbums: [Album] = []
         for (_, a) in scoredAlbums.prefix(4) where seenAlbumIDs.insert(a.id).inserted {
@@ -1136,6 +1240,12 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if hasMatchingRemote {
             for a in remoteAlbums where seenAlbumIDs.insert(a.id).inserted && finalAlbums.count < 5 {
                 finalAlbums.append(a)
+            }
+        } else if isRemoteSearching, !remoteAlbums.isEmpty {
+            for a in remoteAlbums where seenAlbumIDs.insert(a.id).inserted && finalAlbums.count < 5 {
+                if scoreEntity(primary: a.name, secondary: a.artistName, fullQuery: normQuery, tokens: tokens) != nil {
+                    finalAlbums.append(a)
+                }
             }
         }
         for album in finalAlbums {
@@ -1168,7 +1278,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         }
         scoredArtists.sort { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 > rhs.0 }
-            return lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name) == .orderedAscending
+            let cmp = lhs.1.name.localizedCaseInsensitiveCompare(rhs.1.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.1.id < rhs.1.id
         }
         var finalArtists: [Artist] = []
         for (_, a) in scoredArtists.prefix(4) where seenArtistIDs.insert(a.id).inserted {
@@ -1177,6 +1289,12 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         if hasMatchingRemote {
             for a in remoteArtists where seenArtistIDs.insert(a.id).inserted && finalArtists.count < 5 {
                 finalArtists.append(a)
+            }
+        } else if isRemoteSearching, !remoteArtists.isEmpty {
+            for a in remoteArtists where seenArtistIDs.insert(a.id).inserted && finalArtists.count < 5 {
+                if scoreEntity(primary: a.name, secondary: "", fullQuery: normQuery, tokens: tokens) != nil {
+                    finalArtists.append(a)
+                }
             }
         }
         for artist in finalArtists {
@@ -1578,6 +1696,8 @@ private final class PaletteDocumentView: NSView {
     private var rowViews: [PaletteItemRowView] = []
     private var rowViewsByID: [String: PaletteItemRowView] = [:]
     private var rowFrames: [CGRect] = []
+    private var lastEntryIDs: [String] = []
+    private var lastEntrySections: [String] = []
     private var outgoingViews: [NSView] = []
     private var outgoingGeneration: UInt64 = 0
     private var selectedIndex: Int = 0
@@ -1615,12 +1735,16 @@ private final class PaletteDocumentView: NSView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil,
         )
         addTrackingArea(area)
         trackingArea = area
+    }
+
+    func resetMousePointCache() {
+        lastMouseWindowPoint = nil
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -1634,7 +1758,7 @@ private final class PaletteDocumentView: NSView {
         }
         lastMouseWindowPoint = winPoint
         let pt = convert(winPoint, from: nil)
-        if let idx = rowFrames.firstIndex(where: { $0.contains(pt) }) {
+        if let idx = rowFrames.firstIndex(where: { pt.y >= $0.minY - 1.5 && pt.y <= $0.maxY + 1.5 }) {
             onHoverIndex?(idx)
         }
     }
@@ -1657,20 +1781,30 @@ private final class PaletteDocumentView: NSView {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let shouldAnimate = animateNewRows && !reduceMotion
         let previousSelectedID = lastSelectedID
+        let prevIDs = lastEntryIDs
+        let prevSections = lastEntrySections
+        let nextIDs = entries.map(\.id)
+        let nextSections = entries.map(\.section)
+        let prevCount = prevIDs.count
+        let hadRows = !prevIDs.isEmpty
         self.selectedIndex = selectedIndex
         lastSelectedID = entries.indices.contains(selectedIndex) ? entries[selectedIndex].id : nil
+        lastEntryIDs = nextIDs
+        lastEntrySections = nextSections
 
-        // Capture live on-screen positions BEFORE layout so surviving rows glide smoothly when reordered.
-        var oldRowPosByID: [String: CGPoint] = [:]
-        for (id, row) in rowViewsByID {
-            oldRowPosByID[id] = row.layer?.presentation()?.position ?? row.layer?.position
-        }
-        var oldSectionPosByKey: [String: CGPoint] = [:]
-        for (key, lbl) in sectionLabelsByKey {
-            oldSectionPosByKey[key] = lbl.layer?.presentation()?.position ?? lbl.layer?.position
+        // Exact same rows & sections in the exact same order: update in place with zero flicker.
+        if prevIDs == nextIDs, prevSections == nextSections, !rowViews.isEmpty {
+            for (idx, entry) in entries.enumerated() where rowViews.indices.contains(idx) {
+                rowViews[idx].update(entry: entry)
+                rowViews[idx].setSelected(idx == selectedIndex, animated: animatePill)
+            }
+            let targetW = width > 0 ? width : bounds.width
+            let totalHeight = targetW > 0 ? computeAndApplyFrames(width: targetW) : 0
+            updatePillPosition(animated: animatePill)
+            return totalHeight
         }
 
-        // Flush any stale fading views from an earlier rapid keystroke so ghosts never accumulate.
+        // Flush any stale trailing views from a previous shrink so ghosts never pile up.
         outgoingGeneration &+= 1
         let gen = outgoingGeneration
         for v in outgoingViews {
@@ -1679,11 +1813,18 @@ private final class PaletteDocumentView: NSView {
         }
         outgoingViews.removeAll(keepingCapacity: true)
 
+        let isPureShrink = !entries.isEmpty && entries.count < prevCount &&
+            zip(prevIDs, nextIDs).allSatisfy(==) &&
+            zip(prevSections, nextSections).allSatisfy(==)
+        let isPureAppend = hadRows && entries.count > prevCount &&
+            zip(prevIDs, nextIDs).allSatisfy(==) &&
+            zip(prevSections, nextSections).allSatisfy(==)
+
         var newRowViewsByID: [String: PaletteItemRowView] = [:]
         var newSectionLabelsByKey: [String: NSTextField] = [:]
         var newRowViews: [PaletteItemRowView] = []
         var newSectionLabels: [NSTextField] = []
-        var newlyAddedRows: [PaletteItemRowView] = []
+        var newlyAddedRows: [(idx: Int, row: PaletteItemRowView)] = []
         var newlyAddedSections: [NSTextField] = []
         var sectionOccurrence: [String: Int] = [:]
         var lastSection: String?
@@ -1699,6 +1840,8 @@ private final class PaletteDocumentView: NSView {
                 if let reused = sectionLabelsByKey.removeValue(forKey: sKey) {
                     lbl = reused
                     lbl.stringValue = entry.section
+                    lbl.layer?.removeAnimation(forKey: "sectionReveal")
+                    lbl.layer?.opacity = 1
                 } else {
                     let created = NSTextField(labelWithString: entry.section)
                     created.font = .systemFont(ofSize: 10.5, weight: .semibold)
@@ -1720,25 +1863,28 @@ private final class PaletteDocumentView: NSView {
             let isSelected = (idx == selectedIndex)
             if let reused = rowViewsByID.removeValue(forKey: entry.id) {
                 row = reused
+                row.layer?.removeAnimation(forKey: "rowExit")
+                row.layer?.opacity = 1
                 row.update(entry: entry)
-                row.setSelected(isSelected, animated: shouldAnimate)
+                row.setSelected(isSelected, animated: false)
             } else {
                 row = PaletteItemRowView(entry: entry)
                 row.setSelected(isSelected, animated: false)
                 addSubview(row)
                 if shouldAnimate && !existingIDs.contains(entry.id) {
-                    newlyAddedRows.append(row)
+                    newlyAddedRows.append((idx, row))
                 }
             }
             newRowViewsByID[entry.id] = row
             newRowViews.append(row)
         }
 
-        // Smoothly fade out rows & section headers that disappeared instead of vanishing in 1 frame.
+        // Only fade out removed rows during a pure trailing shrink (empty space below survivors).
+        // On general replacements, detach immediately (0 ms) so old & new text never collide into mush.
         let removedViews: [NSView] = Array(rowViewsByID.values) + Array(sectionLabelsByKey.values)
         for v in rowViewsByID.values { v.cancelArtworkLoad() }
-        if shouldAnimate && !removedViews.isEmpty {
-            let fadeTiming = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+        if shouldAnimate && isPureShrink && !removedViews.isEmpty {
+            let fadeTiming = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
             for v in removedViews {
                 outgoingViews.append(v)
                 guard let l = v.layer else { continue }
@@ -1747,7 +1893,7 @@ private final class PaletteDocumentView: NSView {
                 let outAnim = CABasicAnimation(keyPath: "opacity")
                 outAnim.fromValue = fromAlpha
                 outAnim.toValue = 0.0
-                outAnim.duration = 0.13
+                outAnim.duration = 0.11
                 outAnim.timingFunction = fadeTiming
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -1755,7 +1901,7 @@ private final class PaletteDocumentView: NSView {
                 CATransaction.commit()
                 l.add(outAnim, forKey: "rowExit")
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
                 guard let self, self.outgoingGeneration == gen else { return }
                 for v in self.outgoingViews {
                     v.removeFromSuperview()
@@ -1763,7 +1909,10 @@ private final class PaletteDocumentView: NSView {
                 self.outgoingViews.removeAll(keepingCapacity: true)
             }
         } else {
-            for v in removedViews { v.removeFromSuperview() }
+            for v in removedViews {
+                v.layer?.removeAllAnimations()
+                v.removeFromSuperview()
+            }
         }
 
         rowViewsByID = newRowViewsByID
@@ -1779,58 +1928,33 @@ private final class PaletteDocumentView: NSView {
 
         let targetW = width > 0 ? width : bounds.width
         let totalHeight = targetW > 0 ? computeAndApplyFrames(width: targetW) : 0
-        let selectedKeptAndMoved: Bool
-        if let prevID = previousSelectedID, prevID == lastSelectedID, rowViews.indices.contains(selectedIndex) {
-            selectedKeptAndMoved = oldRowPosByID[prevID] != rowViews[selectedIndex].layer?.position
-        } else {
-            selectedKeptAndMoved = false
-        }
-        updatePillPosition(animated: animatePill || (shouldAnimate && selectedKeptAndMoved))
+        let selectedKept = previousSelectedID != nil && previousSelectedID == lastSelectedID
+        updatePillPosition(animated: animatePill || (shouldAnimate && selectedKept && hadRows))
 
         if shouldAnimate {
             let now = CACurrentMediaTime()
             let smoothTiming = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
 
-            // Glide surviving rows smoothly to their new slot when remote hits insert above/around them.
-            for (id, row) in rowViewsByID {
-                guard let oldPos = oldRowPosByID[id],
-                      let l = row.layer,
-                      abs(oldPos.y - l.position.y) > 0.5 || abs(oldPos.x - l.position.x) > 0.5
-                else { continue }
-                let slide = CABasicAnimation(keyPath: "position")
-                slide.fromValue = oldPos
-                slide.toValue = l.position
-                slide.duration = 0.26
-                slide.timingFunction = smoothTiming
-                l.add(slide, forKey: "rowMove")
-            }
-            for (key, lbl) in sectionLabelsByKey {
-                guard let oldPos = oldSectionPosByKey[key],
-                      let l = lbl.layer,
-                      abs(oldPos.y - l.position.y) > 0.5 || abs(oldPos.x - l.position.x) > 0.5
-                else { continue }
-                let slide = CABasicAnimation(keyPath: "position")
-                slide.fromValue = oldPos
-                slide.toValue = l.position
-                slide.duration = 0.26
-                slide.timingFunction = smoothTiming
-                l.add(slide, forKey: "sectionMove")
-            }
-
-            // Softly dissolve newly appearing headers & rows with a light cascade stagger (zero upward jump).
             for lbl in newlyAddedSections {
+                let isAppended = isPureAppend || lbl.tag >= prevCount || !hadRows
                 let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = 0.0
+                fade.fromValue = isAppended ? 0.0 : 0.55
                 fade.toValue = 1.0
-                fade.duration = 0.24
-                fade.fillMode = .backwards
+                fade.duration = isAppended ? 0.18 : 0.11
                 fade.timingFunction = smoothTiming
                 lbl.layer?.add(fade, forKey: "sectionReveal")
             }
-            for (i, row) in newlyAddedRows.enumerated() {
-                row.layoutSubtreeIfNeeded()
-                let delay = min(0.11, Double(i) * 0.018)
-                row.animateReveal(timing: smoothTiming, delay: delay, beginTimeBase: now)
+            for item in newlyAddedRows {
+                item.row.layoutSubtreeIfNeeded()
+                let isAppendedEmptySlot = isPureAppend || item.idx >= prevCount || !hadRows
+                let delay = isAppendedEmptySlot ? min(0.084, Double(max(0, isPureAppend ? (item.idx - prevCount) : item.idx)) * 0.014) : 0
+                item.row.animateReveal(
+                    timing: smoothTiming,
+                    fromOpacity: isAppendedEmptySlot ? 0.0 : 0.55,
+                    duration: isAppendedEmptySlot ? 0.18 : 0.11,
+                    delay: delay,
+                    beginTimeBase: now,
+                )
             }
         }
         return totalHeight
@@ -2020,20 +2144,26 @@ private final class PaletteItemRowView: NSView {
             iconView.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: nil)?
                 .withSymbolConfiguration(cfg)
             iconView.imageScaling = .scaleProportionallyDown
-            iconView.contentTintColor = NSColor.white.withAlphaComponent(0.56)
+            iconView.contentTintColor = .white
+            iconView.wantsLayer = true
+            iconView.layer?.opacity = 0.56
             contentContainer.addSubview(iconView)
         }
 
         titleLabel.stringValue = entry.title
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
-        titleLabel.textColor = NSColor.white.withAlphaComponent(0.74)
+        titleLabel.textColor = .white
+        titleLabel.wantsLayer = true
+        titleLabel.layer?.opacity = 0.72
         titleLabel.lineBreakMode = .byTruncatingTail
         contentContainer.addSubview(titleLabel)
 
         if hasSubtitle, let sub = entry.subtitle {
             subtitleLabel.stringValue = sub
             subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
-            subtitleLabel.textColor = NSColor.white.withAlphaComponent(0.46)
+            subtitleLabel.textColor = .white
+            subtitleLabel.wantsLayer = true
+            subtitleLabel.layer?.opacity = 0.46
             subtitleLabel.lineBreakMode = .byTruncatingTail
             contentContainer.addSubview(subtitleLabel)
         }
@@ -2045,7 +2175,9 @@ private final class PaletteItemRowView: NSView {
             badgeContainer.layer?.backgroundColor = NSColor.white.withAlphaComponent(isBadgeActive ? 0.16 : 0.07).cgColor
             badgeLabel.stringValue = badge
             badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-            badgeLabel.textColor = NSColor.white.withAlphaComponent(isBadgeActive ? 0.90 : 0.50)
+            badgeLabel.textColor = .white
+            badgeLabel.wantsLayer = true
+            badgeLabel.layer?.opacity = isBadgeActive ? 0.90 : 0.50
             badgeLabel.alignment = .center
             badgeContainer.addSubview(badgeLabel)
             contentContainer.addSubview(badgeContainer)
@@ -2079,15 +2211,22 @@ private final class PaletteItemRowView: NSView {
         }
     }
 
-    func animateReveal(timing: CAMediaTimingFunction, delay: CFTimeInterval, beginTimeBase: CFTimeInterval) {
+    func animateReveal(
+        timing: CAMediaTimingFunction,
+        fromOpacity: Float = 0.0,
+        duration: CFTimeInterval = 0.18,
+        delay: CFTimeInterval,
+        beginTimeBase: CFTimeInterval,
+    ) {
         guard let rowLayer = contentContainer.layer else { return }
-        // Pure opacity dissolve with backwards fill so newly appearing tracks never pop in for a frame.
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.0
+        fade.fromValue = fromOpacity
         fade.toValue = 1.0
-        fade.duration = 0.28
-        fade.beginTime = beginTimeBase + delay
-        fade.fillMode = .backwards
+        fade.duration = duration
+        if delay > 0 {
+            fade.beginTime = beginTimeBase + delay
+            fade.fillMode = .backwards
+        }
         fade.timingFunction = timing
         rowLayer.add(fade, forKey: "rowRevealOpacity")
     }
@@ -2105,28 +2244,42 @@ private final class PaletteItemRowView: NSView {
         return t
     }
 
+    private func animateLayerOpacity(_ layer: CALayer?, to target: Float, animated: Bool, timing: CAMediaTimingFunction) {
+        guard let layer else { return }
+        if animated {
+            let from = layer.presentation()?.opacity ?? layer.opacity
+            layer.removeAnimation(forKey: "hoverOpacity")
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = from
+            anim.toValue = target
+            anim.duration = 0.24
+            anim.timingFunction = timing
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = target
+            CATransaction.commit()
+            layer.add(anim, forKey: "hoverOpacity")
+        } else {
+            layer.removeAnimation(forKey: "hoverOpacity")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = target
+            CATransaction.commit()
+        }
+    }
+
     func setSelected(_ selected: Bool, animated: Bool) {
+        guard isSelectedState != selected || !animated else { return }
         isSelectedState = selected
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let shouldAnimate = animated && !reduceMotion
+        let ease = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
 
-        // Constant font weight (zero width jump); smooth brighter white + gentle 1.014 scale lift like albums/playlists.
-        let targetIconAlpha: CGFloat = selected ? 1.0 : 0.56
-        let targetTitleAlpha: CGFloat = selected ? 1.0 : 0.74
-        let targetSubtitleAlpha: CGFloat = selected ? 0.72 : 0.46
+        let targetIconAlpha: Float = selected ? 1.0 : 0.56
+        let targetTitleAlpha: Float = selected ? 1.0 : 0.72
+        let targetSubtitleAlpha: Float = selected ? 0.74 : 0.46
         let targetBadgeBgAlpha: CGFloat = (selected || isBadgeActive) ? 0.17 : 0.07
-        let targetBadgeFgAlpha: CGFloat = (selected || isBadgeActive) ? 0.96 : 0.50
-
-        let applyColors = {
-            self.iconView.contentTintColor = NSColor.white.withAlphaComponent(targetIconAlpha)
-            self.titleLabel.textColor = NSColor.white.withAlphaComponent(targetTitleAlpha)
-            if self.hasSubtitle {
-                self.subtitleLabel.textColor = NSColor.white.withAlphaComponent(targetSubtitleAlpha)
-            }
-            if !self.badgeLabel.stringValue.isEmpty {
-                self.badgeLabel.textColor = NSColor.white.withAlphaComponent(targetBadgeFgAlpha)
-            }
-        }
+        let targetBadgeFgAlpha: Float = (selected || isBadgeActive) ? 0.96 : 0.50
 
         if let rowLayer = contentContainer.layer {
             let targetTransform = reduceMotion ? CATransform3DIdentity : rowTransform(selected: selected)
@@ -2156,15 +2309,19 @@ private final class PaletteItemRowView: NSView {
         }
 
         if !badgeLabel.stringValue.isEmpty, let bgLayer = badgeContainer.layer {
-            let newColor = NSColor.white.withAlphaComponent(targetBadgeBgAlpha).cgColor
+            let bgColor = NSColor.white.withAlphaComponent(targetBadgeBgAlpha).usingColorSpace(.sRGB) ?? .white
+            let newColor = bgColor.cgColor
             if shouldAnimate {
                 let prevColor = bgLayer.presentation()?.backgroundColor ?? bgLayer.backgroundColor
                 let bgAnim = CABasicAnimation(keyPath: "backgroundColor")
                 bgAnim.fromValue = prevColor
                 bgAnim.toValue = newColor
-                bgAnim.duration = 0.22
-                bgAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                bgAnim.duration = 0.24
+                bgAnim.timingFunction = ease
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 bgLayer.backgroundColor = newColor
+                CATransaction.commit()
                 bgLayer.add(bgAnim, forKey: "badgeBg")
             } else {
                 CATransaction.begin()
@@ -2174,14 +2331,14 @@ private final class PaletteItemRowView: NSView {
             }
         }
 
-        if shouldAnimate {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                applyColors()
-            }
-        } else {
-            applyColors()
+        // Animate GPU layer opacity instead of NSTextField.textColor / contentTintColor (which snap in 1 frame).
+        animateLayerOpacity(iconView.layer, to: targetIconAlpha, animated: shouldAnimate, timing: ease)
+        animateLayerOpacity(titleLabel.layer, to: targetTitleAlpha, animated: shouldAnimate, timing: ease)
+        if hasSubtitle {
+            animateLayerOpacity(subtitleLabel.layer, to: targetSubtitleAlpha, animated: shouldAnimate, timing: ease)
+        }
+        if !badgeLabel.stringValue.isEmpty {
+            animateLayerOpacity(badgeLabel.layer, to: targetBadgeFgAlpha, animated: shouldAnimate, timing: ease)
         }
     }
 

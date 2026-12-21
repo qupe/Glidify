@@ -97,6 +97,9 @@ final class AppStore {
         homeSections.first(where: \.isRecentlyPlayed)
     }
 
+    /// Top content ranges loaded only from the last-session snapshot (should refresh in background).
+    @ObservationIgnored var staleSnapshotTopRanges: Set<TopContentRange> = []
+
     /// The listener's top tracks and artists, by time range, as ids. A range is absent until it
     /// has been loaded, and replaced whole by each load.
     private(set) var topContent: [TopContentRange: TopContent] = [:]
@@ -722,6 +725,7 @@ final class AppStore {
 
     /// One range's top lists, after their entities are upserted.
     func setTopContent(_ content: TopContent, for range: TopContentRange) {
+        staleSnapshotTopRanges.remove(range)
         topContent[range] = content
     }
 

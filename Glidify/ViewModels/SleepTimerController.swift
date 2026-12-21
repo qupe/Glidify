@@ -70,7 +70,7 @@ final class SleepTimerController {
     private var restoreVolumeTask: Task<Void, Never>?
     private var savedVolume: Double?
     private var pendingRestoreVolume: Double?
-    private var isFadingOut = false
+    private(set) var isFadingOut = false
 
     private init() {}
 

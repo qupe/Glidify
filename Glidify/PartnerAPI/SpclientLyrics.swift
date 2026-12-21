@@ -113,7 +113,7 @@ nonisolated struct SpclientLyricLine: Decodable, Sendable, Equatable, Identifiab
 
 // MARK: - Word-by-Word Karaoke Model (Vitrine KaraokeTiming)
 
-nonisolated struct TimedLyricWord: Sendable, Equatable, Identifiable {
+nonisolated struct TimedLyricWord: Codable, Sendable, Equatable, Identifiable {
     let id: Int
     let text: String
     let startTimeMs: Int
@@ -122,7 +122,7 @@ nonisolated struct TimedLyricWord: Sendable, Equatable, Identifiable {
     let joined: Bool
 }
 
-nonisolated struct TimedLyricLine: Sendable, Equatable, Identifiable {
+nonisolated struct TimedLyricLine: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let startTimeMs: Int
     let endTimeMs: Int
@@ -133,7 +133,7 @@ nonisolated struct TimedLyricLine: Sendable, Equatable, Identifiable {
 }
 
 /// Processed track lyrics ready for word-by-word karaoke rendering.
-nonisolated struct TrackLyrics: Sendable, Equatable {
+nonisolated struct TrackLyrics: Codable, Sendable, Equatable {
     let trackId: String
     let lines: [TimedLyricLine]
     let isSynced: Bool
@@ -416,6 +416,14 @@ final class LyricsStore {
         return states[trackId] ?? .idle
     }
 
+    func clearCache() {
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
+        states.removeAll()
+    }
+
     func loadIfNeeded(
         trackId: String,
         imageURL: URL?,
@@ -444,6 +452,21 @@ final class LyricsStore {
 
         states[trackId] = .loading
         let task = Task {
+            if !force {
+                switch await SmartLyricsDiskCache.shared.load(trackId: trackId) {
+                case let .loaded(cached):
+                    states[trackId] = .loaded(cached)
+                    inFlight[trackId] = nil
+                    return
+                case .unavailable:
+                    states[trackId] = .unavailable
+                    inFlight[trackId] = nil
+                    return
+                case .miss:
+                    break
+                }
+            }
+
             var spotifyFailed = false
             do {
                 if let response = try await SpclientAPI().lyrics(trackId: trackId, imageURL: imageURL),
@@ -456,13 +479,17 @@ final class LyricsStore {
                         defaultRtl: lyrics.isRtlLanguage ?? false,
                     )
                     if !timedLines.isEmpty {
-                        states[trackId] = .loaded(TrackLyrics(
+                        let resolved = TrackLyrics(
                             trackId: trackId,
                             lines: timedLines,
                             isSynced: lyrics.isSynced,
                             isRtlLanguage: lyrics.isRtlLanguage ?? false,
                             providerName: lyrics.providerDisplayName,
-                        ))
+                        )
+                        states[trackId] = .loaded(resolved)
+                        Task.detached(priority: .utility) {
+                            await SmartLyricsDiskCache.shared.save(lyrics: resolved, for: trackId)
+                        }
                         inFlight[trackId] = nil
                         return
                     }
@@ -483,6 +510,9 @@ final class LyricsStore {
                         durationMs: durationMs,
                     ) {
                         states[trackId] = .loaded(fallback)
+                        Task.detached(priority: .utility) {
+                            await SmartLyricsDiskCache.shared.save(lyrics: fallback, for: trackId)
+                        }
                         inFlight[trackId] = nil
                         return
                     }
@@ -496,7 +526,14 @@ final class LyricsStore {
                 }
             }
 
-            states[trackId] = spotifyFailed ? .failed(String(localized: "lyrics.load_failed")) : .unavailable
+            if spotifyFailed {
+                states[trackId] = .failed(String(localized: "lyrics.load_failed"))
+            } else {
+                states[trackId] = .unavailable
+                Task.detached(priority: .utility) {
+                    await SmartLyricsDiskCache.shared.saveUnavailable(trackId: trackId)
+                }
+            }
             inFlight[trackId] = nil
         }
         inFlight[trackId] = task

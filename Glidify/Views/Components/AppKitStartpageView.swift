@@ -707,12 +707,13 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     private func loadTopContent() {
         topContentFailed = false
         let targetRange = range
-        let wasCached = session.store.topContent[targetRange] != nil
+        let isStale = session.store.staleSnapshotTopRanges.contains(targetRange)
+        let wasCached = session.store.topContent[targetRange] != nil && !isStale
         topTask?.cancel()
         if wasCached { return }
         topTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.session.homeService.loadTopContent(range: targetRange)
+            await self.session.homeService.loadTopContent(range: targetRange, forceRefresh: isStale)
             guard !Task.isCancelled, self.range == targetRange else { return }
             self.topContentFailed = self.session.store.topContent[targetRange] == nil
             self.refresh(animateTransition: false, animateTopSection: true)
@@ -1248,7 +1249,11 @@ private final class AppKitFixedSizeContainer: NSView {
 private enum AppKitMutedArtworkCache {
     private static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 400
+        c.countLimit = 200
+        c.totalCostLimit = 24 * 1_048_576
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            c.removeAllObjects()
+        }
         return c
     }()
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -1267,7 +1272,8 @@ private enum AppKitMutedArtworkCache {
         }
         let img = NSImage(cgImage: cg, size: source.size)
         img.cacheMode = .always
-        cache.setObject(img, forKey: cacheKey)
+        let cost = max(1024, Int(source.size.width * source.size.height * 4))
+        cache.setObject(img, forKey: cacheKey, cost: cost)
         return img
     }
 }

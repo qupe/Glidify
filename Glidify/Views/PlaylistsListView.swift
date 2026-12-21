@@ -13,6 +13,7 @@ struct PlaylistsListView: View {
     @Environment(AppStore.self) private var store
     @Environment(PlaylistService.self) private var playlistService
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
 
     /// The ephemeral playlist being viewed (if not in user's library)
     private var ephemeralPlaylist: Playlist? {
@@ -47,6 +48,18 @@ struct PlaylistsListView: View {
             ),
             filterPrompt: "library.filter.playlists",
             subtitle: { localizedTextString("metadata.by_owner", $0.ownerName) },
+            canAcceptTrackDrop: { playlistId in
+                store.playlists[playlistId]?.ownerId == store.userId
+            },
+            onDropTrackIds: { playlistId, trackIds in
+                Task {
+                    do {
+                        try await playlistService.addTracksToPlaylist(playlistId: playlistId, trackIds: trackIds)
+                    } catch {
+                        playbackViewModel.errorMessage = String(localized: "error.add_to_playlist \(error.localizedDescription)")
+                    }
+                }
+            },
             isActive: isActive,
         )
     }

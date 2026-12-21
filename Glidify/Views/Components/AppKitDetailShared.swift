@@ -1093,8 +1093,11 @@ func configureAppKitTrackTableView(_ tableView: TrackNSTableView) {
     tableView.rowSizeStyle = .custom
     tableView.usesAutomaticRowHeights = false
     tableView.focusRingType = .none
+    tableView.draggingDestinationFeedbackStyle = .none
     tableView.wantsLayer = true
     tableView.layer?.masksToBounds = true
+    tableView.registerForDraggedTypes([.glidifyTracks, .string])
+    tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
 
     if tableView.tableColumns.isEmpty {
         let col = NSTableColumn(identifier: AppKitTrackTableRepresentable.Coordinator.columnId)
@@ -1129,6 +1132,8 @@ final class AppKitDetailHeaderView: NSView {
         var showLibraryButton = true
         var libraryTitle = ""
         var librarySymbol = "plus"
+        var showAddTracksButton = false
+        var addTracksTitle = ""
         let scale: CGFloat
         let accentColor: NSColor
         let accentForeground: NSColor
@@ -1137,6 +1142,7 @@ final class AppKitDetailHeaderView: NSView {
 
     private let artShadowView = NSView()
     private let artView = AppKitAspectFillImageView()
+    private let artClickButton = NSButton()
     private let kindLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
@@ -1146,6 +1152,7 @@ final class AppKitDetailHeaderView: NSView {
     private let playButton = AppKitCapsuleButton()
     private let shuffleButton = AppKitCapsuleButton()
     private let libraryButton = AppKitCapsuleButton()
+    private let addTracksButton = AppKitCapsuleButton()
 
     private var currentLinkId: String?
     private var currentArtworkKey: String?
@@ -1162,7 +1169,14 @@ final class AppKitDetailHeaderView: NSView {
     var onPlay: (() -> Void)?
     var onShuffle: (() -> Void)?
     var onToggleLibrary: (() -> Void)?
+    var onAddTracks: (() -> Void)?
     var onLeadingLinkClick: ((String) -> Void)?
+    var onArtworkClick: (() -> Void)? {
+        didSet {
+            artClickButton.isHidden = (onArtworkClick == nil)
+            artClickButton.toolTip = onArtworkClick == nil ? nil : String(localized: "playlist.edit_details.title")
+        }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -1180,6 +1194,14 @@ final class AppKitDetailHeaderView: NSView {
 
         artView.cornerRadius = 10
         artShadowView.addSubview(artView)
+        artClickButton.isBordered = false
+        artClickButton.title = ""
+        artClickButton.isTransparent = true
+        artClickButton.refusesFirstResponder = true
+        artClickButton.isHidden = true
+        artClickButton.target = self
+        artClickButton.action = #selector(handleArtworkClick)
+        artShadowView.addSubview(artClickButton)
         addSubview(artShadowView)
 
         for label in [kindLabel, titleLabel, descriptionLabel, metadataLabel] {
@@ -1227,10 +1249,13 @@ final class AppKitDetailHeaderView: NSView {
         shuffleButton.action = #selector(handleShuffle)
         libraryButton.target = self
         libraryButton.action = #selector(handleLibrary)
+        addTracksButton.target = self
+        addTracksButton.action = #selector(handleAddTracks)
 
         addSubview(playButton)
         addSubview(shuffleButton)
         addSubview(libraryButton)
+        addSubview(addTracksButton)
     }
 
     required init?(coder _: NSCoder) {
@@ -1403,6 +1428,18 @@ final class AppKitDetailHeaderView: NSView {
             )
         }
 
+        addTracksButton.isHidden = !config.showAddTracksButton
+        if config.showAddTracksButton {
+            addTracksButton.configure(
+                title: config.addTracksTitle,
+                symbol: "plus",
+                fill: secFill,
+                foreground: .labelColor,
+                border: secBorder,
+                scale: s,
+            )
+        }
+
         if let customShadow = config.customShadowColor {
             artShadowView.layer?.shadowColor = customShadow.cgColor
             artShadowView.layer?.shadowOpacity = 0.42
@@ -1471,6 +1508,7 @@ final class AppKitDetailHeaderView: NSView {
 
         artShadowView.frame = NSRect(x: padX, y: topY, width: artSize, height: artSize)
         artView.frame = artShadowView.bounds
+        artClickButton.frame = artShadowView.bounds
         let shadowRect = artShadowView.bounds
         artShadowView.layer?.shadowPath = isCircular
             ? CGPath(ellipseIn: shadowRect, transform: nil)
@@ -1495,6 +1533,11 @@ final class AppKitDetailHeaderView: NSView {
         if !libraryButton.isHidden {
             let w = libraryButton.preferredWidth()
             libraryButton.frame = NSRect(x: bx, y: btnY, width: w, height: btnH)
+            bx += w + 8 * s
+        }
+        if !addTracksButton.isHidden {
+            let w = addTracksButton.preferredWidth()
+            addTracksButton.frame = NSRect(x: bx, y: btnY, width: w, height: btnH)
         }
 
         var bottomY = btnY - 12 * s
@@ -1554,6 +1597,11 @@ final class AppKitDetailHeaderView: NSView {
     @objc private func handlePlay() { onPlay?() }
     @objc private func handleShuffle() { onShuffle?() }
     @objc private func handleLibrary() { onToggleLibrary?() }
+    @objc private func handleAddTracks() {
+        addTracksButton.resetHover()
+        onAddTracks?()
+    }
+    @objc private func handleArtworkClick() { onArtworkClick?() }
     @objc private func handleLinkClick() {
         if let id = currentLinkId { onLeadingLinkClick?(id) }
     }
@@ -1673,6 +1721,10 @@ final class AppKitCapsuleButton: NSButton {
     }
 
     override func mouseExited(with _: NSEvent) {
+        animateScale(to: 1.0)
+    }
+
+    func resetHover() {
         animateScale(to: 1.0)
     }
 

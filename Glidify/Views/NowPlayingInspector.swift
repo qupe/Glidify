@@ -288,23 +288,21 @@ private struct InspectorLyricsCard: View {
             }
             return
         }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        let cachedVisual: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
-            guard let cached = URLCache.shared.cachedResponse(for: request),
-                  let thumb = decodeThumbnailImage(from: cached.data, maxPixelSize: 320)
-            else { return nil }
-            let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 44, saturation: 1.65)
-            let pal = ArtworkColorExtractor.extractPalette(from: cached.data)
-            return (thumb, blurred, pal)
-        }.value
-        if Task.isCancelled { return }
-        if let cachedVisual {
-            CurrentTrackVisualCache.store(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, key: key)
-            apply(image: cachedVisual.blurred ?? cachedVisual.image, palette: cachedVisual.palette, key: key)
-            return
+        if let cachedData = await SmartArtworkStore.shared.cachedData(for: url) {
+            let cachedVisual: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+                guard let thumb = decodeThumbnailImage(from: cachedData, maxPixelSize: 320) else { return nil }
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cachedData, radius: 44, saturation: 1.65)
+                let pal = ArtworkColorExtractor.extractPalette(from: cachedData)
+                return (thumb, blurred, pal)
+            }.value
+            if Task.isCancelled { return }
+            if let cachedVisual {
+                CurrentTrackVisualCache.store(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, key: key)
+                apply(image: cachedVisual.blurred ?? cachedVisual.image, palette: cachedVisual.palette, key: key)
+                return
+            }
         }
-        if let (data, response) = try? await URLSession.shared.data(for: request) {
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+        if let data = await SmartArtworkStore.shared.fetchData(for: url) {
             let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let thumb = decodeThumbnailImage(from: data, maxPixelSize: 320) else { return nil }
                 let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 44, saturation: 1.65)

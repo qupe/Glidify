@@ -463,21 +463,21 @@ struct FullScreenPlayerView: View {
             return
         }
 
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
         let mediumURL = track?.images.mediumURL
+        let fullData = await SmartArtworkStore.shared.cachedData(for: url)
+        let medData: Data? = if fullData == nil, let mediumURL, mediumURL != url {
+            await SmartArtworkStore.shared.cachedData(for: mediumURL)
+        } else {
+            nil
+        }
         let cachedVisual: (image: Image, blurred: Image?, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
-            if let cached = URLCache.shared.cachedResponse(for: request),
-               let img = decodeThumbnailImage(from: cached.data, maxPixelSize: 640)
-            {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cached.data, radius: 68, saturation: 1.92)
-                return (img, blurred, ArtworkColorExtractor.extractPalette(from: cached.data), true)
+            if let fullData, let img = decodeThumbnailImage(from: fullData, maxPixelSize: 640) {
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: fullData, radius: 68, saturation: 1.92)
+                return (img, blurred, ArtworkColorExtractor.extractPalette(from: fullData), true)
             }
-            if let mediumURL, mediumURL != url,
-               let mediumCached = URLCache.shared.cachedResponse(for: URLRequest(url: mediumURL)),
-               let mediumImg = decodeThumbnailImage(from: mediumCached.data, maxPixelSize: 640)
-            {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: mediumCached.data, radius: 68, saturation: 1.92)
-                return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: mediumCached.data), false)
+            if let medData, let mediumImg = decodeThumbnailImage(from: medData, maxPixelSize: 640) {
+                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: medData, radius: 68, saturation: 1.92)
+                return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: medData), false)
             }
             return nil
         }.value
@@ -487,9 +487,7 @@ struct FullScreenPlayerView: View {
             if cachedVisual.isFull { return }
         }
 
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+        if let data = await SmartArtworkStore.shared.fetchData(for: url) {
             let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let img = decodeThumbnailImage(from: data, maxPixelSize: 640) else { return nil }
                 let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 68, saturation: 1.92)
@@ -499,8 +497,8 @@ struct FullScreenPlayerView: View {
             if let decoded {
                 applyVisual(image: decoded.image, blurred: decoded.blurred, palette: decoded.palette, urlString: urlString)
             }
-        } catch {
-            debugLog("FullScreenPlayer", "Failed to load artwork: \(error)")
+        } else {
+            debugLog("FullScreenPlayer", "Failed to load artwork for \(url)")
         }
     }
 }
