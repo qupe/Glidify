@@ -283,7 +283,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             retryButton.isHidden = true
             tableSkeleton.configure(
                 rowCount: 12,
-                showArtwork: false,
+                showArtwork: true,
                 showNumber: true,
                 showHeaderBar: true,
                 showAlbumColumn: false,
@@ -435,6 +435,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         let isSaved = session.store.userAlbumIds.contains(id)
         let totalPlays = tracks.compactMap(\.playCount).reduce(0, +)
         let playsSummary = totalPlays > 0 ? totalPlays.formatted(.number) + " " + String(localized: "table.plays").lowercased() : nil
+        let tracksPending = tracks.isEmpty && (isLoading || !album.tracksLoaded) && failureMessage == nil
         let rest = metadataLine(
             localizedNumberString("metadata.tracks", album.trackCount),
             tracks.isEmpty ? nil : totalDuration(of: tracks),
@@ -446,7 +447,8 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             title: album.name,
             leadingLinkTitle: album.artistName,
             leadingLinkId: album.artistId,
-            metadata: "\(String(localized: "metadata.separator")) \(rest)",
+            metadata: tracksPending ? nil : "\(String(localized: "metadata.separator")) \(rest)",
+            metadataIsLoading: tracksPending,
             images: album.images,
             placeholderSymbol: "music.note",
             playEnabled: !tracks.isEmpty,

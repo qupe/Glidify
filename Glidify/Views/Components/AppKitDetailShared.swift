@@ -1115,6 +1115,7 @@ final class AppKitDetailHeaderView: NSView {
         var leadingLinkTitle: String?
         var leadingLinkId: String?
         var metadata: String?
+        var metadataIsLoading = false
         let images: ImageSet
         let placeholderSymbol: String
         var customArtwork: NSImage?
@@ -1141,6 +1142,7 @@ final class AppKitDetailHeaderView: NSView {
     private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
     private let artistButton = NSButton()
     private let metadataLabel = NSTextField(labelWithString: "")
+    private let metadataSkeletonView = NSView()
     private let playButton = AppKitCapsuleButton()
     private let shuffleButton = AppKitCapsuleButton()
     private let libraryButton = AppKitCapsuleButton()
@@ -1153,6 +1155,8 @@ final class AppKitDetailHeaderView: NSView {
     private var hasDescription = false
     private var hasLeadingLink = false
     private var hasMetadata = false
+    private var metadataIsLoading = false
+    private var metadataFadeGen: UInt64 = 0
     private var cachedArtistTextWidth: CGFloat = 0
 
     var onPlay: (() -> Void)?
@@ -1204,11 +1208,18 @@ final class AppKitDetailHeaderView: NSView {
         metadataLabel.usesSingleLineMode = true
         metadataLabel.lineBreakMode = .byTruncatingTail
         metadataLabel.textColor = .secondaryLabelColor
+        metadataLabel.wantsLayer = true
+
+        metadataSkeletonView.wantsLayer = true
+        metadataSkeletonView.layer?.cornerRadius = 5
+        metadataSkeletonView.layer?.cornerCurve = .continuous
+        metadataSkeletonView.isHidden = true
 
         addSubview(kindLabel)
         addSubview(titleLabel)
         addSubview(descriptionLabel)
         addSubview(metadataLabel)
+        addSubview(metadataSkeletonView)
 
         playButton.target = self
         playButton.action = #selector(handlePlay)
@@ -1278,12 +1289,75 @@ final class AppKitDetailHeaderView: NSView {
         }
 
         let meta = config.metadata ?? ""
-        hasMetadata = !meta.isEmpty
-        metadataLabel.isHidden = !hasMetadata
-        if hasMetadata {
-            metadataLabel.font = .systemFont(ofSize: 13 * s, weight: .regular)
-            metadataLabel.textColor = secondary
-            metadataLabel.stringValue = meta
+        let wasMetaLoading = metadataIsLoading
+        metadataIsLoading = config.metadataIsLoading
+        hasMetadata = !meta.isEmpty && !metadataIsLoading
+        let bone = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.085).cgColor
+        metadataSkeletonView.layer?.backgroundColor = bone
+        metadataSkeletonView.layer?.cornerRadius = 5 * s
+
+        if metadataIsLoading {
+            metadataFadeGen &+= 1
+            metadataLabel.layer?.removeAnimation(forKey: "metaFade")
+            metadataSkeletonView.layer?.removeAnimation(forKey: "metaFade")
+            metadataLabel.isHidden = true
+            metadataLabel.alphaValue = 1
+            metadataLabel.layer?.opacity = 1
+            metadataSkeletonView.isHidden = false
+            metadataSkeletonView.alphaValue = 1
+            metadataSkeletonView.layer?.opacity = 1
+            syncAppKitShimmer(on: metadataSkeletonView)
+        } else {
+            if hasMetadata {
+                metadataLabel.font = .systemFont(ofSize: 13 * s, weight: .regular)
+                metadataLabel.textColor = secondary
+                metadataLabel.stringValue = meta
+            }
+            if wasMetaLoading && hasMetadata && window != nil && !isEffectivelyHidden {
+                metadataFadeGen &+= 1
+                let gen = metadataFadeGen
+                metadataSkeletonView.layer?.removeAnimation(forKey: "shimmer")
+                metadataSkeletonView.layer?.removeAnimation(forKey: "metaFade")
+                metadataLabel.layer?.removeAnimation(forKey: "metaFade")
+                let skelStart: Float = metadataSkeletonView.isHidden ? 0 : (metadataSkeletonView.layer?.presentation()?.opacity ?? 1)
+                metadataLabel.isHidden = false
+                metadataSkeletonView.isHidden = false
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                metadataLabel.alphaValue = 1
+                metadataLabel.layer?.opacity = 1
+                metadataSkeletonView.alphaValue = 0
+                metadataSkeletonView.layer?.opacity = 0
+                let inAnim = CABasicAnimation(keyPath: "opacity")
+                inAnim.fromValue = Float(0)
+                inAnim.toValue = Float(1)
+                inAnim.duration = 0.22
+                inAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                metadataLabel.layer?.add(inAnim, forKey: "metaFade")
+                let outAnim = CABasicAnimation(keyPath: "opacity")
+                outAnim.fromValue = skelStart
+                outAnim.toValue = Float(0)
+                outAnim.duration = 0.22
+                outAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                metadataSkeletonView.layer?.add(outAnim, forKey: "metaFade")
+                CATransaction.commit()
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, self.metadataFadeGen == gen else { return }
+                    self.metadataSkeletonView.isHidden = true
+                    self.metadataSkeletonView.alphaValue = 1
+                    self.metadataSkeletonView.layer?.opacity = 1
+                }
+            } else {
+                metadataFadeGen &+= 1
+                metadataLabel.layer?.removeAnimation(forKey: "metaFade")
+                metadataSkeletonView.layer?.removeAnimation(forKey: "metaFade")
+                metadataSkeletonView.layer?.removeAnimation(forKey: "shimmer")
+                metadataSkeletonView.isHidden = true
+                metadataLabel.isHidden = !hasMetadata
+                metadataLabel.alphaValue = 1
+                metadataLabel.layer?.opacity = 1
+            }
         }
 
         playButton.isHidden = !config.showPlay
@@ -1424,22 +1498,34 @@ final class AppKitDetailHeaderView: NSView {
         }
 
         var bottomY = btnY - 12 * s
-        if hasLeadingLink || hasMetadata {
+        let showMetaSkeleton = metadataIsLoading || !metadataSkeletonView.isHidden
+        if hasLeadingLink || hasMetadata || showMetaSkeleton {
             let metaH = max(16, ceil(metadataLabel.font?.boundingRectForFont.height ?? 16))
             let metaY = bottomY - metaH
+            let skelH = (12 * s).rounded()
+            let skelY = metaY + (metaH - skelH) * 0.5
             if hasLeadingLink {
                 let artistW = min(maxTextW * 0.65, cachedArtistTextWidth)
                 artistButton.frame = NSRect(x: textX, y: metaY, width: artistW, height: metaH)
+                let metaX = textX + artistW + 4 * s
+                let metaW = max(20, maxTextW - artistW - 4 * s)
                 if hasMetadata {
-                    let metaX = textX + artistW + 4 * s
                     metadataLabel.lineBreakMode = .byTruncatingTail
                     metadataLabel.cell?.truncatesLastVisibleLine = true
-                    metadataLabel.frame = NSRect(x: metaX, y: metaY, width: max(20, maxTextW - artistW - 4 * s), height: metaH)
+                    metadataLabel.frame = NSRect(x: metaX, y: metaY, width: metaW, height: metaH)
                 }
-            } else if hasMetadata {
-                metadataLabel.lineBreakMode = .byTruncatingTail
-                metadataLabel.cell?.truncatesLastVisibleLine = true
-                metadataLabel.frame = NSRect(x: textX, y: metaY, width: maxTextW, height: metaH)
+                if showMetaSkeleton {
+                    metadataSkeletonView.frame = NSRect(x: metaX + 4 * s, y: skelY, width: min(max(20, metaW - 4 * s), 124 * s), height: skelH)
+                }
+            } else {
+                if hasMetadata {
+                    metadataLabel.lineBreakMode = .byTruncatingTail
+                    metadataLabel.cell?.truncatesLastVisibleLine = true
+                    metadataLabel.frame = NSRect(x: textX, y: metaY, width: maxTextW, height: metaH)
+                }
+                if showMetaSkeleton {
+                    metadataSkeletonView.frame = NSRect(x: textX, y: skelY, width: min(maxTextW, 184 * s), height: skelH)
+                }
             }
             bottomY = metaY
         }
@@ -1975,7 +2061,7 @@ final class AppKitDetailHeaderSkeletonView: NSView {
 
     func preferredHeight(scale s: CGFloat) -> CGFloat {
         let artSize = (132 * s).rounded()
-        return (16 * s) + artSize + (18 * s) + (circularArtwork ? 10 : 0)
+        return (16 * s) + artSize + (18 * s) + 10
     }
 
     override func layout() {
@@ -2184,7 +2270,7 @@ final class AppKitTrackTableSkeletonView: NSView {
         let padX = 28 * s
         let rowStride = (48 * s).rounded() + 2
         let rowH = (48 * s).rounded()
-        let artSide = (36 * s).rounded()
+        let artSide = (32 * s).rounded()
         let hair = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
 
         let compact = W < 560 * s
@@ -2199,7 +2285,7 @@ final class AppKitTrackTableSkeletonView: NSView {
         let rightLimit = effPlays ? (playsX - 14 * s) : (showDurationColumn ? (durX - 14 * s) : (W - padX))
 
         let titleStartX = padX + numW + (showNumber ? 8 * s : 0)
-        let textStartX = titleStartX + (showArtwork ? (artSide + 12 * s) : 0)
+        let textStartX = titleStartX + (showArtwork ? (artSide + 10 * s) : 0)
         let availMiddle = max(80, rightLimit - textStartX)
         let albumW = effAlbum ? min(180 * s, availMiddle * 0.34) : 0
         let albumX = rightLimit - albumW
@@ -2380,6 +2466,203 @@ final class AppKitCardGridSkeletonView: NSView {
     }
 }
 
+/// Shared native AppKit loading skeleton matching `AppKitAlbumPageView`, `AppKitPlaylistPageView`,
+/// and `AppKitArtistPageView` pixel-for-pixel so handing off from `threeColHost` to the native
+/// detail page never jumps height, row metrics, or discography column count.
+@MainActor
+final class AppKitThreeColSkeletonView: NSView {
+    enum Mode: Equatable {
+        case albums
+        case playlists
+        case artists
+    }
+
+    private let headerSkeleton = AppKitDetailHeaderSkeletonView()
+    private let tableSkeleton = AppKitTrackTableSkeletonView()
+    private let popularHeaderBone = CALayer()
+    private let popularActionBone = CALayer()
+    private let discographyHeaderBone = CALayer()
+    private let discographyPickerBone = CALayer()
+    private let cardGridSkeleton = AppKitCardGridSkeletonView()
+
+    private var mode: Mode = .albums
+    private var uiScale: CGFloat = 1.0
+    private var isDark = true
+    private var lastConfigKey = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        headerSkeleton.isHidden = false
+        tableSkeleton.isHidden = false
+        cardGridSkeleton.isHidden = true
+        addSubview(headerSkeleton)
+        addSubview(tableSkeleton)
+        addSubview(cardGridSkeleton)
+
+        for (b, r) in [(popularHeaderBone, CGFloat(6)), (popularActionBone, 6), (discographyHeaderBone, 6), (discographyPickerBone, 12)] {
+            b.cornerRadius = r
+            b.cornerCurve = .continuous
+            b.isHidden = true
+            layer?.addSublayer(b)
+        }
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAppKitShimmer(on: self)
+    }
+
+    func configure(mode: Mode, scale s: CGFloat, isDark: Bool) {
+        let key = "\(mode)|\(Int((s * 100).rounded()))|\(isDark)"
+        guard key != lastConfigKey else { return }
+        lastConfigKey = key
+        self.mode = mode
+        self.uiScale = s
+        self.isDark = isDark
+
+        let bone = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.085).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for b in [popularHeaderBone, popularActionBone, discographyHeaderBone, discographyPickerBone] {
+            b.backgroundColor = bone
+            b.isHidden = mode != .artists
+        }
+        CATransaction.commit()
+
+        switch mode {
+        case .albums:
+            headerSkeleton.configure(circularArtwork: false, scale: s, isDark: isDark)
+            tableSkeleton.configure(
+                rowCount: 12,
+                showArtwork: true,
+                showNumber: true,
+                showHeaderBar: true,
+                showAlbumColumn: false,
+                showPlaysColumn: true,
+                showDurationColumn: true,
+                scale: s,
+                isDark: isDark,
+            )
+            cardGridSkeleton.isHidden = true
+        case .playlists:
+            headerSkeleton.configure(circularArtwork: false, scale: s, isDark: isDark)
+            tableSkeleton.configure(
+                rowCount: 16,
+                showArtwork: true,
+                showNumber: true,
+                showHeaderBar: true,
+                showAlbumColumn: true,
+                showPlaysColumn: false,
+                showDurationColumn: true,
+                scale: s,
+                isDark: isDark,
+            )
+            cardGridSkeleton.isHidden = true
+        case .artists:
+            headerSkeleton.configure(circularArtwork: true, scale: s, isDark: isDark)
+            tableSkeleton.configure(
+                rowCount: 5,
+                showArtwork: true,
+                showNumber: true,
+                showHeaderBar: false,
+                showAlbumColumn: true,
+                showPlaysColumn: true,
+                showDurationColumn: true,
+                scale: s,
+                isDark: isDark,
+            )
+            cardGridSkeleton.isHidden = false
+            cardGridSkeleton.configure(count: 12, scale: s, isDark: isDark)
+        }
+        syncAppKitShimmer(on: self)
+        needsLayout = true
+    }
+
+    private func sectionHeaderHeight(scale s: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: (22 * s).rounded(), weight: .bold)
+        return (24 * s) + ceil(font.boundingRectForFont.height) + (10 * s)
+    }
+
+    func preferredHeight(width W: CGFloat) -> CGFloat {
+        let s = uiScale
+        let headerH = headerSkeleton.preferredHeight(scale: s)
+        let tableH = tableSkeleton.preferredHeight(scale: s)
+        switch mode {
+        case .albums, .playlists:
+            return headerH + tableH + 8
+        case .artists:
+            let sh = sectionHeaderHeight(scale: s)
+            let gridH = cardGridSkeleton.preferredHeight(width: max(120, W), scale: s)
+            return headerH + sh + 4 + tableH + 4 + sh + gridH + 28
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 20 else { return }
+        let W = bounds.width
+        let s = uiScale
+        let padX = 28 * s
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let headerH = headerSkeleton.preferredHeight(scale: s)
+        headerSkeleton.frame = NSRect(x: 0, y: 0, width: W, height: headerH)
+        var y = headerH
+
+        if mode == .artists {
+            let sh = sectionHeaderHeight(scale: s)
+            let contentH = max(20, sh - 34 * s)
+            popularHeaderBone.frame = CGRect(x: padX, y: y + 24 * s + (contentH - 22 * s) * 0.5, width: min(96 * s, W - padX * 2), height: 22 * s)
+            popularActionBone.frame = CGRect(x: W - padX - 74 * s, y: y + 24 * s + (contentH - 14 * s) * 0.5, width: 74 * s, height: 14 * s)
+            y += sh + 4
+            let psh = tableSkeleton.preferredHeight(scale: s)
+            tableSkeleton.frame = NSRect(x: 0, y: y, width: W, height: psh)
+            y += psh + 4
+            discographyHeaderBone.frame = CGRect(x: padX, y: y + 24 * s + (contentH - 22 * s) * 0.5, width: min(136 * s, W - padX * 2), height: 22 * s)
+            discographyPickerBone.frame = CGRect(x: W - padX - 240 * s, y: y + 24 * s + (contentH - 28 * s) * 0.5, width: 240 * s, height: 28 * s)
+            y += sh
+            let gridH = cardGridSkeleton.preferredHeight(width: W, scale: s)
+            cardGridSkeleton.frame = NSRect(x: 0, y: y, width: W, height: gridH)
+        } else {
+            let skelH = tableSkeleton.preferredHeight(scale: s)
+            tableSkeleton.frame = NSRect(x: 0, y: y, width: W, height: skelH)
+        }
+        CATransaction.commit()
+    }
+}
+
+struct AppKitThreeColSkeletonBridge: NSViewRepresentable {
+    let mode: AppKitThreeColSkeletonView.Mode
+    let scale: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeNSView(context _: Context) -> AppKitThreeColSkeletonView {
+        let view = AppKitThreeColSkeletonView()
+        view.configure(mode: mode, scale: scale, isDark: colorScheme == .dark)
+        return view
+    }
+
+    func updateNSView(_ nsView: AppKitThreeColSkeletonView, context _: Context) {
+        nsView.configure(mode: mode, scale: scale, isDark: colorScheme == .dark)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AppKitThreeColSkeletonView, context _: Context) -> CGSize? {
+        let w = max(120, proposal.width ?? nsView.bounds.width)
+        nsView.configure(mode: mode, scale: scale, isDark: colorScheme == .dark)
+        return CGSize(width: w, height: max(1, nsView.preferredHeight(width: w)))
+    }
+}
+
 /// Manages smooth, cancellation-safe skeleton -> content crossfades on AppKit detail pages.
 @MainActor
 final class AppKitSkeletonCrossfader {
@@ -2396,29 +2679,52 @@ final class AppKitSkeletonCrossfader {
         let token = nextToken
         fadingOut[id] = (token, skeleton)
 
+        if !skeleton.wantsLayer { skeleton.wantsLayer = true }
         skeleton.layer?.removeAnimation(forKey: "shimmer")
+        skeleton.layer?.removeAnimation(forKey: "skelFade")
+        let skelStart: Float = skeleton.isHidden ? 0 : (skeleton.layer?.presentation()?.opacity ?? skeleton.layer?.opacity ?? 1)
         skeleton.isHidden = false
-        for target in targets {
-            target.alphaValue = 0
-        }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = duration
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            ctx.allowsImplicitAnimation = true
-            skeleton.animator().alphaValue = 0
-            for target in targets {
-                target.animator().alphaValue = 1
-            }
-        } completionHandler: { [weak self, weak skeleton] in
-            Task { @MainActor in
-                guard let self else { return }
-                guard self.fadingOut[id]?.token == token else { return }
-                self.fadingOut.removeValue(forKey: id)
-                if let skeleton {
-                    skeleton.isHidden = true
-                    skeleton.alphaValue = 1
-                }
+        // Use explicit CABasicAnimation so enclosing CATransaction.setDisableActions(true)
+        // during layout() never suppresses the crossfade into a 1-frame snap.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        skeleton.alphaValue = 0
+        skeleton.layer?.opacity = 0
+        let outAnim = CABasicAnimation(keyPath: "opacity")
+        outAnim.fromValue = skelStart
+        outAnim.toValue = Float(0)
+        outAnim.duration = duration
+        outAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        skeleton.layer?.add(outAnim, forKey: "skelFade")
+
+        for target in targets {
+            if !target.wantsLayer { target.wantsLayer = true }
+            target.layer?.removeAnimation(forKey: "skelFade")
+            target.alphaValue = 1
+            target.layer?.opacity = 1
+            let inAnim = CABasicAnimation(keyPath: "opacity")
+            inAnim.fromValue = Float(0)
+            inAnim.toValue = Float(1)
+            inAnim.duration = duration
+            inAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            target.layer?.add(inAnim, forKey: "skelFade")
+        }
+        CATransaction.commit()
+
+        let settleMs = Int((duration + 0.05) * 1000)
+        Task { @MainActor [weak self, weak skeleton] in
+            try? await Task.sleep(for: .milliseconds(settleMs))
+            guard let self else { return }
+            guard self.fadingOut[id]?.token == token else { return }
+            self.fadingOut.removeValue(forKey: id)
+            if let skeleton {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                skeleton.isHidden = true
+                skeleton.alphaValue = 1
+                skeleton.layer?.opacity = 1
+                CATransaction.commit()
             }
         }
     }
@@ -2426,8 +2732,13 @@ final class AppKitSkeletonCrossfader {
     func cancelAll(restoring views: [NSView]) {
         fadingOut.removeAll()
         nextToken &+= 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for v in views {
+            v.layer?.removeAnimation(forKey: "skelFade")
             v.alphaValue = 1
+            v.layer?.opacity = 1
         }
+        CATransaction.commit()
     }
 }

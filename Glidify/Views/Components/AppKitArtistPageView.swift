@@ -256,7 +256,7 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         favoriteTask?.cancel()
         paletteTask?.cancel()
         cancelDiscographyFade()
-        crossfader.cancelAll(restoring: [headerView, headerSkeleton, popularClipView, popularSkeleton, discographyGrid, discographySkeleton, emptyDiscographyLabel])
+        crossfader.cancelAll(restoring: [headerView, headerSkeleton, popularClipView, popularSkeleton, showMoreButton, discographyGrid, discographySkeleton, emptyDiscographyLabel])
         if let enc = enclosingScrollView {
             enc.contentView.scroll(to: NSPoint(x: 0, y: -enc.contentInsets.top))
             enc.reflectScrolledClipView(enc.contentView)
@@ -351,7 +351,8 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
             }
             if wasPopularSkeletonVisible {
                 popularSkeleton.frame = NSRect(x: 0, y: y, width: W, height: popularSkeleton.preferredHeight(scale: s))
-                crossfader.crossfade(from: popularSkeleton, to: [popularClipView])
+                let targets: [NSView] = showMoreButton.isHidden ? [popularClipView] : [popularClipView, showMoreButton]
+                crossfader.crossfade(from: popularSkeleton, to: targets)
             } else if !crossfader.isFadingOut(popularSkeleton) {
                 popularSkeleton.isHidden = true
             }

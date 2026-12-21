@@ -505,15 +505,18 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         }
         let tracks = paired.map(\.1)
 
+        let tracksPending = tracks.isEmpty && (isLoading || !playlist.tracksLoaded) && failureMessage == nil
+
         headerView.configure(.init(
             kind: isOwner || !isFollowed ? String(localized: "detail.kind.playlist") : String(localized: "detail.kind.followed_playlist"),
             title: playlist.name,
             descriptionText: playlist.description,
-            metadata: metadataLine(
+            metadata: tracksPending ? nil : metadataLine(
                 localizedTextString("metadata.by_owner", playlist.ownerName),
-                localizedNumberString("metadata.tracks", tracks.isEmpty ? playlist.trackCount : tracks.count),
+                localizedNumberString("metadata.tracks", tracks.count),
                 tracks.isEmpty ? nil : totalDuration(of: tracks),
             ),
+            metadataIsLoading: tracksPending,
             images: playlist.images,
             placeholderSymbol: "music.note.list",
             playEnabled: !tracks.isEmpty,

@@ -376,6 +376,11 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             if state.isFilteringFavorites != targetIsFilteringFav { state.isFilteringFavorites = targetIsFilteringFav }
             if state.favoritesFilter != nextFavFilter { state.favoritesFilter = nextFavFilter }
 
+            for paneState in [coordinator.nativeStartpageState, coordinator.twoColState, coordinator.threeColState, coordinator.nativeDetailState].compactMap({ $0 }) {
+                if paneState.isSidebarVisible != targetSidebarVisible { paneState.isSidebarVisible = targetSidebarVisible }
+                if paneState.isInspectorPresented != targetInspectorPresented { paneState.isInspectorPresented = targetInspectorPresented }
+                if abs(paneState.uiScale - targetUiScale) > 0.001 { paneState.uiScale = targetUiScale }
+            }
             if !targetThreeColumn {
                 if nextNativeTwoCol != nil {
                     coordinator.nativeStartpageState?.sync(from: state)
@@ -1039,6 +1044,7 @@ private struct AppKitThreeColTopBarOnlyView: View {
 }
 
 private struct AppKitThreeColPaneView: View {
+    @Environment(AppStore.self) private var store
     let state: AppKitPanelShellState
     @Binding var searchText: String
     let onSubmitSearch: () -> Void
@@ -1053,14 +1059,53 @@ private struct AppKitThreeColPaneView: View {
             if state.hasMountedThreeCol {
                 // Non-nil album/artist/playlist selections always render in native AppKit hosts;
                 // never mount legacy SwiftUI detail views (TrackTable/Button churn) inside threeColHost.
+                // Reuse the exact native AppKit skeleton views so handing off to native*Host never
+                // jumps height, row metrics, or discography columns. Show "Select..." only when
+                // the list actually finished loading empty (or failed) so it never flashes mid-fade.
                 Group {
                     switch state.activeNavigationItem {
                     case .albums:
-                        Text("empty.select_album")
+                        let isEmpty = store.albumsPagination.isLoaded && store.userAlbumIds.isEmpty
+                        let hasError = store.albumsPagination.failure != nil
+                        if !isEmpty && !hasError {
+                            ScrollView {
+                                AppKitThreeColSkeletonBridge(mode: .albums, scale: s)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .scrollDisabled(true)
+                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Text("empty.select_album")
+                        }
                     case .artists:
-                        Text("empty.select_artist")
+                        let isEmpty = store.artistsPagination.isLoaded && store.userArtistIds.isEmpty
+                        let hasError = store.artistsPagination.failure != nil
+                        if !isEmpty && !hasError {
+                            ScrollView {
+                                AppKitThreeColSkeletonBridge(mode: .artists, scale: s)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .scrollDisabled(true)
+                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Text("empty.select_artist")
+                        }
                     case .playlists:
-                        Text("empty.select_playlist")
+                        let isEmpty = store.playlistsPagination.isLoaded && store.userPlaylistIds.isEmpty
+                        let hasError = store.playlistsPagination.failure != nil
+                        if !isEmpty && !hasError {
+                            ScrollView {
+                                AppKitThreeColSkeletonBridge(mode: .playlists, scale: s)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .scrollDisabled(true)
+                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Text("empty.select_playlist")
+                        }
                     default:
                         Color.clear
                     }
@@ -1327,6 +1372,7 @@ final class AppKitPanelShellView: NSView {
     var activeNativeDetail: NativeDetailKind?
     var activeNativeTwoCol: NativeTwoColKind?
     private weak var lastDisplayedContentView: NSView?
+    private weak var fadingOutContentView: NSView?
     private let liveResizeLockKey = NSObject()
     private var liveResizeObservers: [NSObjectProtocol] = []
     private var nativeFadeGeneration: UInt64 = 0
@@ -1696,11 +1742,26 @@ final class AppKitPanelShellView: NSView {
     }
 
     private func performCrossfade(
-        outgoing: NSView,
+        outgoing rawOutgoing: NSView,
         incoming: NSView,
         targetFrame: NSRect,
         duration: CFTimeInterval,
     ) {
+        // When a real page (e.g. Startpage) is still mid-fade into the empty threeColHost
+        // placeholder and the first selection arrives, keep crossfading directly from that
+        // outgoing page instead of parking it instantly (which looked like a 1-frame vanish).
+        let outgoing: NSView = {
+            if rawOutgoing === threeColHost,
+               let prevOut = fadingOutContentView,
+               prevOut !== incoming,
+               prevOut.layer?.animation(forKey: "panelAlpha") != nil,
+               currentHostOpacity(prevOut) > 0.02
+            {
+                return prevOut
+            }
+            return rawOutgoing
+        }()
+
         nativeFadeGeneration &+= 1
         let gen = nativeFadeGeneration
         let outStartAlpha = currentHostOpacity(outgoing)
@@ -1727,6 +1788,7 @@ final class AppKitPanelShellView: NSView {
         incoming.layer?.opacity = 1
 
         lastDisplayedContentView = incoming
+        fadingOutContentView = outgoing
 
         // Leave beginTime unset (0) and add inside the same CATransaction so CoreAnimation
         // latches both curves to the actual render-commit timestamp (never eaten by cold stalls).
@@ -1749,6 +1811,7 @@ final class AppKitPanelShellView: NSView {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(settleMs))
             guard let self, self.nativeFadeGeneration == gen else { return }
+            self.fadingOutContentView = nil
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             self.setContentHostParked(outgoing, parked: true)
@@ -2709,6 +2772,7 @@ final class AppKitPanelShellView: NSView {
             incoming.layer?.opacity = 1
 
             lastDisplayedContentView = incoming
+            fadingOutContentView = outgoing
             let duration = AppKitPanelMetrics.paneSwitchFadeDuration
 
             // Leave beginTime unset (0) and add inside the same CATransaction so cold first-launch
@@ -2736,6 +2800,7 @@ final class AppKitPanelShellView: NSView {
                     ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
                 }
                 guard self.animationGeneration == gen, self.nativeFadeGeneration == fadeGen else { return }
+                self.fadingOutContentView = nil
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.setContentHostParked(outgoing, parked: true)

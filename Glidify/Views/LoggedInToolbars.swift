@@ -142,12 +142,7 @@ struct DetailTopBar: View {
 
                 if isAlbumsSection {
                     AlbumSortPicker(scale: s, compact: compactAlbumSort)
-                        .transition(
-                            .asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.86, anchor: .leading)),
-                                removal: .opacity.combined(with: .scale(scale: 0.86, anchor: .leading)),
-                            ),
-                        )
+                        .transition(.opacity)
                 }
 
                 if let title, !compactAlbumSort {
