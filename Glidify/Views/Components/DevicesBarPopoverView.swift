@@ -211,13 +211,22 @@ private struct DevicePopoverRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
+                let isDark = colorScheme == .dark
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(device.isActive ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08)))
+                        .fill(
+                            device.isActive
+                                ? (isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.14))
+                                : Color.primary.opacity(isDark ? 0.08 : 0.06),
+                        )
                         .frame(width: 30, height: 30)
                     Image(systemName: iconName)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(device.isActive ? activeForeground : .primary.opacity(0.86))
+                        .font(.system(size: 13.5, weight: device.isActive ? .semibold : .medium))
+                        .foregroundStyle(
+                            device.isActive
+                                ? (isDark ? Color.white.opacity(0.98) : Color.black.opacity(0.92))
+                                : .primary.opacity(0.76),
+                        )
                 }
                 .scaleEffect(isHovering && !device.isRestricted ? 1.04 : 1.0)
 

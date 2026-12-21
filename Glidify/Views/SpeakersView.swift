@@ -151,16 +151,19 @@ struct SpeakerRow: View {
                 }
             } label: {
                 HStack(spacing: 12) {
+                    let isDark = colorScheme == .dark
                     Image(systemName: deviceService.deviceIcon(for: device.type))
-                        .font(.system(size: 15))
+                        .font(.system(size: 15, weight: device.isActive ? .semibold : .medium))
                         .foregroundStyle(
                             device.isActive
-                                ? AccentColorState.shared.option.contrastingForeground(for: colorScheme)
-                                : Color.primary,
+                                ? (isDark ? Color.white.opacity(0.98) : Color.black.opacity(0.92))
+                                : Color.primary.opacity(0.76),
                         )
                         .frame(width: 28, height: 28)
                         .background(
-                            device.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
+                            device.isActive
+                                ? (isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.14))
+                                : Color.primary.opacity(isDark ? 0.08 : 0.06),
                             in: .rect(cornerRadius: 7),
                         )
                         .scaleEffect(device.isActive ? 1.04 : (isHovering ? 1.05 : 1.0))
