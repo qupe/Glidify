@@ -27,6 +27,7 @@ struct LoggedInContentRouterView: View {
     private enum ContentSlot: Equatable {
         case startpage
         case favorites
+        case searchActive
         case other(String)
     }
 
@@ -70,16 +71,18 @@ struct LoggedInContentRouterView: View {
             FavoritesListView.pinkBackdropPalette
         case .startpage:
             resolvedStartpagePalette
+        case .searchActive:
+            if let topArt = currentSearchTopArtwork {
+                DetailHeaderPaletteMemory.shared.cachedPalette(for: topArt, scale: displayScale)
+                    ?? (loadedSearchArtworkKey == topArt.variants.first?.url.absoluteString ? searchPalette : nil)
+            } else {
+                nil
+            }
         case .other(let route):
             if route.contains("localFiles") {
                 LocalFilesView.localBackdropPalette
-            } else if route == "search:active" {
-                if let topArt = currentSearchTopArtwork {
-                    DetailHeaderPaletteMemory.shared.cachedPalette(for: topArt, scale: displayScale)
-                        ?? (loadedSearchArtworkKey == topArt.variants.first?.url.absoluteString ? searchPalette : nil)
-                } else {
-                    nil
-                }
+            } else if route == "queue" {
+                resolvedStartpagePalette
             } else {
                 nil
             }
@@ -104,7 +107,15 @@ struct LoggedInContentRouterView: View {
         let isSearching = store.searchIsLoading || navigationCoordinator.displayedSearchQuery != nil
         let isTargetStartpage = !isSearching && navItem == .startpage
         let isTargetFavorites = !isSearching && navItem == .favorites
-        let targetSlot: ContentSlot = isTargetStartpage ? .startpage : (isTargetFavorites ? .favorites : .other(activeRoute))
+        let targetSlot: ContentSlot = if isSearching {
+            .searchActive
+        } else if isTargetStartpage {
+            .startpage
+        } else if isTargetFavorites {
+            .favorites
+        } else {
+            .other(activeRoute)
+        }
         let shownSlot = displayedSlot ?? targetSlot
         // When leaving 2-col for Albums/Playlists/Artists, freeze the backdrop on shownSlot so
         // Favorites' / Startpage's gradient stays alive while fading out instead of cutting on frame 0.
@@ -127,6 +138,8 @@ struct LoggedInContentRouterView: View {
             let isStartpageOutgoing = !isStartpageShown && outgoingSlot == .startpage
             let isFavoritesShown = shownSlot == .favorites
             let isFavoritesOutgoing = !isFavoritesShown && outgoingSlot == .favorites
+            let isSearchShown = shownSlot == .searchActive
+            let isSearchOutgoing = !isSearchShown && outgoingSlot == .searchActive
             let isOtherShown: Bool = {
                 if case .other = shownSlot { return true }
                 return false
@@ -136,6 +149,7 @@ struct LoggedInContentRouterView: View {
                 return false
             }()
             let showOther = isOtherShown || isOtherOutgoing
+            let showSearch = isSearchShown || isSearchOutgoing
 
             ZStack {
                 if hasMountedStartpage {
@@ -158,25 +172,31 @@ struct LoggedInContentRouterView: View {
                         .accessibilityHidden(!isFavoritesShown)
                 }
 
-                if showOther {
-                    Group {
-                        if isSearching {
-                            let activeQuery = navigationCoordinator.displayedSearchQuery ?? ""
-                            SearchResultsView(
-                                query: activeQuery,
-                                isLoading: store.searchIsLoading,
-                                searchResults: store.searchIsLoading ? nil : store.searchResults(for: activeQuery),
-                                failure: store.searchIsLoading ? nil : store.searchFailure(for: activeQuery),
-                                scope: navigationCoordinator.current.searchScope,
-                            )
-                        } else {
-                            otherContentView(for: frozenOtherNavItem ?? navItem)
-                        }
-                    }
-                    .id(isSearching ? "search:active" : (frozenOtherRoute ?? activeRoute))
-                    .opacity(isOtherShown ? incomingOpacity : outgoingOpacity)
-                    .zIndex(isOtherShown ? 2 : 1)
+                if showSearch {
+                    let activeQuery = navigationCoordinator.displayedSearchQuery ?? ""
+                    SearchResultsView(
+                        query: activeQuery,
+                        isLoading: store.searchIsLoading,
+                        searchResults: store.searchIsLoading ? nil : store.searchResults(for: activeQuery),
+                        failure: store.searchIsLoading ? nil : store.searchFailure(for: activeQuery),
+                        scope: navigationCoordinator.current.searchScope,
+                    )
+                    .id("search:active")
+                    .opacity(isSearchShown ? incomingOpacity : outgoingOpacity)
+                    .zIndex(isSearchShown ? 2 : 1)
+                    .allowsHitTesting(isSearchShown)
+                    .accessibilityHidden(!isSearchShown)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if showOther {
+                    otherContentView(for: frozenOtherNavItem ?? navItem)
+                        .id(frozenOtherRoute ?? activeRoute)
+                        .opacity(isOtherShown ? incomingOpacity : outgoingOpacity)
+                        .zIndex(isOtherShown ? 2 : 1)
+                        .allowsHitTesting(isOtherShown)
+                        .accessibilityHidden(!isOtherShown)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -194,7 +214,9 @@ struct LoggedInContentRouterView: View {
                 }
                 transitionToken &+= 1
                 let token = transitionToken
-                guard animateTransitions, let current = displayedSlot, current != next else {
+                let shouldAnimate = animateTransitions
+                    || (displayedSlot != nil && (displayedSlot == .searchActive || next == .searchActive))
+                guard shouldAnimate, let current = displayedSlot, current != next else {
                     var tx = Transaction()
                     tx.animation = nil
                     withTransaction(tx) {

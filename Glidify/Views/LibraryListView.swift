@@ -68,12 +68,17 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     var onDropTrackIds: ((_ targetId: String, _ trackIds: [String]) -> Void)?
     /// False while kept warmly mounted off-screen so background loads never hijack navigation.
     var isActive = true
+    /// False as soon as the user navigates to another section (even while this rail is sliding/fading out),
+    /// so any ephemeral row stays frozen during exit transitions instead of disappearing on frame 0.
+    var isSectionSelected = true
 
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.libraryDrawerWidth) private var drawerWidth
 
     @State private var filter = ""
+    @State private var displayedEphemeral: Entity?
+    @State private var displayedSelectedId: String?
     @State private var columnWidth: CGFloat = {
         let s = UIScaleState.shared.scale
         let saved = UserDefaults.standard.double(forKey: "libraryColumnWidth")
@@ -99,9 +104,13 @@ struct LibraryListView<Entity: LibraryEntity>: View {
         }
     }
 
+    private var isSectionLive: Bool {
+        isActive && isSectionSelected
+    }
+
     /// Whether we have content to show (either the ephemeral entity or the library)
     private var hasContent: Bool {
-        ephemeral != nil || !items.isEmpty
+        displayedEphemeral != nil || ephemeral != nil || !items.isEmpty
     }
 
     var body: some View {
@@ -173,7 +182,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                     ScrollView {
                         VStack(spacing: isCompactThumbnails ? 6 : 2) {
                             // Back button when navigated from another section
-                            if !isCompactThumbnails, ephemeral != nil, let backTitle = navigationCoordinator.backNavigationTitle {
+                            if !isCompactThumbnails, displayedEphemeral != nil, let backTitle = navigationCoordinator.backNavigationTitle {
                                 Button {
                                     navigationCoordinator.navigateBackward()
                                 } label: {
@@ -188,35 +197,46 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                 .buttonStyle(.plain)
                                 .padding(.horizontal, 8)
                                 .padding(.bottom, 8)
+                                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
                             }
 
-                            // Ephemeral "Currently Viewing" section
-                            if let ephemeral {
-                                VStack(alignment: isCompactThumbnails ? .center : .leading, spacing: 8) {
-                                    if !isCompactThumbnails {
-                                        Text("nav.currently_viewing")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                            .textCase(.uppercase)
+                            // Ephemeral "Currently Viewing" section (kept frozen while leaving the tab,
+                            // smoothly animated when dismissed on the same tab).
+                            if let ephemeralEntity = displayedEphemeral {
+                                VStack(spacing: 0) {
+                                    VStack(alignment: isCompactThumbnails ? .center : .leading, spacing: 8) {
+                                        if !isCompactThumbnails {
+                                            Text("nav.currently_viewing")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                                .textCase(.uppercase)
+                                        }
+
+                                        row(for: ephemeralEntity)
                                     }
+                                    .padding(.horizontal, isCompactThumbnails ? 6 : 8)
 
-                                    row(for: ephemeral)
-                                }
-                                .padding(.horizontal, isCompactThumbnails ? 6 : 8)
+                                    if !items.isEmpty {
+                                        Divider()
+                                            .padding(.vertical, 8)
+                                            .padding(.horizontal, isCompactThumbnails ? 6 : 8)
 
-                                if !items.isEmpty {
-                                    Divider()
-                                        .padding(.vertical, 8)
-                                        .padding(.horizontal, isCompactThumbnails ? 6 : 8)
-
-                                    if !isCompactThumbnails {
-                                        Text("nav.your_library")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                            .textCase(.uppercase)
-                                            .padding(.horizontal, 8)
+                                        if !isCompactThumbnails {
+                                            Text("nav.your_library")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                                .textCase(.uppercase)
+                                                .padding(.horizontal, 8)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
                                     }
                                 }
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .top)),
+                                        removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .top)),
+                                    ),
+                                )
                             }
 
                             let shown = filteredItems
@@ -241,7 +261,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                 AppKitLibraryListRepresentable(
                                     items: rowItems,
                                     rowsRevision: computeRowsRevision(rowItems),
-                                    selectedId: selectedId,
+                                    selectedId: isSectionLive ? selectedId : displayedSelectedId,
                                     initialWidth: effectiveColumnWidth,
                                     isCompact: isCompactThumbnails,
                                     isCircular: style.placeholderGlyph == "person.fill",
@@ -277,6 +297,7 @@ struct LibraryListView<Entity: LibraryEntity>: View {
                                 }
                             }
                         }
+                        .frame(width: effectiveColumnWidth)
                         .padding(.top, isCompactThumbnails ? 4 : 2)
                         .padding(.bottom, 8)
                         .trackpadScrollOptimized()
@@ -315,6 +336,25 @@ struct LibraryListView<Entity: LibraryEntity>: View {
         .onChange(of: items) { _, _ in
             selectFirstIfNeeded()
         }
+        .onChange(of: isSectionLive, initial: true) { _, live in
+            guard live else { return }
+            var tx = Transaction()
+            tx.animation = nil
+            withTransaction(tx) {
+                displayedEphemeral = ephemeral
+                displayedSelectedId = selectedId
+            }
+        }
+        .onChange(of: ephemeral) { _, next in
+            guard isSectionLive else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                displayedEphemeral = next
+            }
+        }
+        .onChange(of: selectedId) { _, next in
+            guard isSectionLive else { return }
+            displayedSelectedId = next
+        }
         .onChange(of: isActive) { _, active in
             if active {
                 selectFirstIfNeeded()
@@ -335,12 +375,14 @@ struct LibraryListView<Entity: LibraryEntity>: View {
     }
 
     private func row(for entity: Entity) -> some View {
-        LibraryRow(
+        let activeSelection = isSectionLive ? selectedId : displayedSelectedId
+        return LibraryRow(
             entity: entity,
             subtitle: subtitle(entity),
             style: style,
-            isSelected: selectedId == entity.id,
+            isSelected: activeSelection == entity.id,
             isCompactThumbnails: isCompactThumbnails,
+            compactPillWidth: isCompactThumbnails ? max(40, (effectiveColumnWidth - 12).rounded()) : nil,
             isScrolling: isScrolling,
             onSelect: {
                 select(entity.id, true)
@@ -373,6 +415,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
             && lhs.subtitle == rhs.subtitle
             && lhs.isSelected == rhs.isSelected
             && lhs.isCompactThumbnails == rhs.isCompactThumbnails
+            && lhs.compactPillWidth == rhs.compactPillWidth
             && lhs.isScrolling == rhs.isScrolling
     }
 
@@ -381,6 +424,7 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
     let style: LibrarySectionStyle
     let isSelected: Bool
     let isCompactThumbnails: Bool
+    let compactPillWidth: CGFloat?
     let isScrolling: Bool
     let onSelect: () -> Void
 
@@ -426,8 +470,8 @@ private struct LibraryRow<Entity: LibraryEntity>: View, Equatable {
             }
             .scaleEffect(isHovering ? 1.06 : 1.0)
             .allowsHitTesting(false)
-            .frame(maxWidth: .infinity)
-            .frame(height: artworkSize + 14)
+            .frame(width: compactPillWidth, height: artworkSize + 14, alignment: .center)
+            .frame(maxWidth: compactPillWidth == nil ? .infinity : nil, alignment: .center)
             .background(
                 isSelected
                     ? accentColor.opacity(isHovering ? 0.24 : 0.16)

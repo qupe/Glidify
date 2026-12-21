@@ -48,6 +48,7 @@ struct AlbumsListView: View {
             filterPrompt: "library.filter.albums",
             subtitle: { $0.artistName },
             isActive: isActive,
+            isSectionSelected: navigationCoordinator.selectedNavigationItem == .albums,
         )
     }
 }

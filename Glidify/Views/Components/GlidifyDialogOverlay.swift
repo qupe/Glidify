@@ -652,6 +652,13 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
                 case .mouseMoved:
                     let ptInContent = self.contentView.convert(event.locationInWindow, from: nil)
                     let overInput = self.fieldContainers.contains { $0.container.frame.contains(ptInContent) }
+                    // Hit-test dialog buttons deterministically from untransformed layout frames so
+                    // spring scale transforms and swallowed mouseMoved events never miss or stick hover.
+                    for button in self.dialogButtons {
+                        let ptInButton = button.superview?.convert(event.locationInWindow, from: nil) ?? ptInContent
+                        let hovered = !self.isDismissing && button.isEnabled && button.frame.contains(ptInButton)
+                        button.setHovered(hovered)
+                    }
                     if !overInput {
                         NSCursor.arrow.set()
                         return nil
@@ -672,7 +679,17 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
         addCursorRect(bounds, cursor: .arrow)
     }
 
+    private var dialogButtons: [GlidifyGlassDialogButton] {
+        var list: [GlidifyGlassDialogButton] = [cancelButton, primaryButton]
+        if let coverChangeButton { list.append(coverChangeButton) }
+        if let coverRemoveButton { list.append(coverRemoveButton) }
+        return list
+    }
+
     private func removeMonitors() {
+        for button in dialogButtons {
+            button.setHovered(false)
+        }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -1198,16 +1215,23 @@ private final class GlidifyGlassDialogButton: NSView {
         label.frame = NSRect(x: 10, y: ((bounds.height - textH) * 0.5).rounded(), width: max(0, bounds.width - 20), height: textH)
     }
 
-    override func mouseEntered(with _: NSEvent) {
-        guard isEnabled else { return }
-        isHovered = true
+    func setHovered(_ hovered: Bool) {
+        let next = isEnabled && hovered
+        guard next != isHovered else { return }
+        isHovered = next
+        if !next {
+            isPressed = false
+        }
         updateVisualState(animated: true)
     }
 
+    override func mouseEntered(with _: NSEvent) {
+        setHovered(true)
+    }
+
     override func mouseExited(with _: NSEvent) {
-        isHovered = false
         isPressed = false
-        updateVisualState(animated: true)
+        setHovered(false)
     }
 
     override func mouseDown(with _: NSEvent) {

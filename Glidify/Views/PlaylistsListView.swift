@@ -61,6 +61,7 @@ struct PlaylistsListView: View {
                 }
             },
             isActive: isActive,
+            isSectionSelected: navigationCoordinator.selectedNavigationItem == .playlists,
         )
     }
 }

@@ -47,6 +47,7 @@ struct ArtistsListView: View {
             ),
             filterPrompt: "library.filter.artists",
             isActive: isActive,
+            isSectionSelected: navigationCoordinator.selectedNavigationItem == .artists,
         )
     }
 }

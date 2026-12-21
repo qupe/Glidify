@@ -371,6 +371,10 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
 
         // Defer all @Observable state writes out of updateNSView / NSDisplayCycle to avoid
         // AppKit's `_postWindowNeedsUpdateConstraints` SIGTRAP when NSHostingView.layout() runs.
+        // Preserve pending animate flags across coalesced updateNSView calls in the same tick;
+        // otherwise a second update with old == new cancels the first block and leaves animate* = false.
+        if let nextAnimateThreeCol { coordinator.pendingAnimateThreeCol = nextAnimateThreeCol }
+        if let nextAnimateTwoCol { coordinator.pendingAnimateTwoCol = nextAnimateTwoCol }
         coordinator.syncGeneration &+= 1
         let syncGen = coordinator.syncGeneration
         let targetSidebarVisible = isSidebarVisible
@@ -384,11 +388,18 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         let targetNeedsThreeColMount = isThreeColumn && nextNativeDetail == nil
         DispatchQueue.main.async { [weak coordinator, weak state] in
             guard let coordinator, let state, coordinator.syncGeneration == syncGen else { return }
-            if let nextAnimateThreeCol { state.animateThreeColSwitch = nextAnimateThreeCol }
-            if let nextAnimateTwoCol { state.animateTwoColSwitch = nextAnimateTwoCol }
+            if let anim3 = coordinator.pendingAnimateThreeCol {
+                state.animateThreeColSwitch = anim3
+                coordinator.pendingAnimateThreeCol = nil
+            }
+            if let anim2 = coordinator.pendingAnimateTwoCol {
+                state.animateTwoColSwitch = anim2
+                coordinator.pendingAnimateTwoCol = nil
+            }
             if state.isSidebarVisible != targetSidebarVisible { state.isSidebarVisible = targetSidebarVisible }
             if state.isThreeColumn != targetThreeColumn { state.isThreeColumn = targetThreeColumn }
             if targetNeedsTwoColMount && !state.hasMountedTwoCol { state.hasMountedTwoCol = true }
+            if targetThreeColumn && !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
             if state.isInspectorPresented != targetInspectorPresented { state.isInspectorPresented = targetInspectorPresented }
             if state.mountedLibrarySections != targetMounted { state.mountedLibrarySections = targetMounted }
             if state.activeNavigationItem != targetActiveNav { state.activeNavigationItem = targetActiveNav }
@@ -458,6 +469,8 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         var nativeStartpageState: AppKitPanelShellState?
         var nativeDetailState: AppKitPanelShellState?
         var syncGeneration: UInt64 = 0
+        var pendingAnimateThreeCol: Bool?
+        var pendingAnimateTwoCol: Bool?
 
         init(parent: AppKitPanelShellRepresentable) {
             self.parent = parent
@@ -1218,7 +1231,7 @@ private struct AppKitUnifiedBackdropView: View {
             return FavoritesListView.pinkBackdropPalette
         case .localFiles:
             return LocalFilesView.localBackdropPalette
-        case .startpage:
+        case .startpage, .queue:
             return resolvedStartpagePalette
         case .albums:
             guard let id = navigationCoordinator.selectedAlbumId else { return nil }

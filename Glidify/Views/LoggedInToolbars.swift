@@ -134,8 +134,8 @@ struct DetailTopBar: View {
                         .allowsHitTesting(false)
                 }
 
-                CollapsingToolbarSlot(isVisible: showsQueueScrollButton, width: 34 * s, height: 34 * s) {
-                    TopBarGlassCircleButton(title: "queue.scroll_to_current", systemImage: "arrow.down.to.line", scale: s) {
+                CollapsingToolbarSlot(isVisible: showsQueueScrollButton, width: 34 * s, height: 34 * s, bleed: 6 * s) {
+                    TopBarGlassCircleButton(title: "queue.scroll_to_current", systemImage: "scope", scale: s) {
                         NotificationCenter.default.post(name: .scrollToCurrentTrack, object: nil)
                     }
                 }
@@ -454,14 +454,20 @@ struct DetailTopBarActionsPill: View {
     }
 
     var body: some View {
+        let dialogOpen = GlidifyDialogCenter.shared.current != nil || showNewPlaylist
         HStack(spacing: 0) {
-            CollapsingToolbarSlot(isVisible: layoutState.showCreatePlaylist, width: 30 * scale, height: 28 * scale) {
-                TopBarPillIconButton(title: "playlist.new.title", systemImage: "plus", scale: scale) {
+            CollapsingToolbarSlot(isVisible: layoutState.showCreatePlaylist, width: 30 * scale, height: 28 * scale, bleed: 6 * scale) {
+                TopBarPillIconButton(
+                    title: "playlist.new.title",
+                    systemImage: "plus",
+                    scale: scale,
+                    resetHoverToken: dialogOpen,
+                ) {
                     showNewPlaylist = true
                 }
             }
 
-            CollapsingToolbarSlot(isVisible: resolvedShareURL != nil, width: 30 * scale, height: 28 * scale) {
+            CollapsingToolbarSlot(isVisible: resolvedShareURL != nil, width: 30 * scale, height: 28 * scale, bleed: 6 * scale) {
                 ShareLink(item: cachedShareURL) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 13 * scale, weight: .semibold))
@@ -470,7 +476,7 @@ struct DetailTopBarActionsPill: View {
                             Circle()
                                 .fill(Color.primary.opacity(isHoveringShare ? 0.12 : 0)),
                         )
-                        .scaleEffect(isHoveringShare ? 1.08 : 1.0)
+                        .scaleEffect(isHoveringShare ? 1.06 : 1.0)
                         .animation(.easeOut(duration: 0.18), value: isHoveringShare)
                 }
                 .buttonStyle(.plain)
@@ -479,7 +485,7 @@ struct DetailTopBarActionsPill: View {
                 .onHover { isHoveringShare = $0 }
             }
 
-            CollapsingToolbarSlot(isVisible: layoutState.showEntityActions, width: 30 * scale, height: 28 * scale) {
+            CollapsingToolbarSlot(isVisible: layoutState.showEntityActions, width: 30 * scale, height: 28 * scale, bleed: 6 * scale) {
                 Menu {
                     if let context = resolvedContext ?? cachedContext {
                         moreMenuContent(for: context)
@@ -492,7 +498,7 @@ struct DetailTopBarActionsPill: View {
                             Circle()
                                 .fill(Color.primary.opacity(isHoveringMore ? 0.12 : 0)),
                         )
-                        .scaleEffect(isHoveringMore ? 1.08 : 1.0)
+                        .scaleEffect(isHoveringMore ? 1.06 : 1.0)
                         .animation(.easeOut(duration: 0.18), value: isHoveringMore)
                 }
                 .menuStyle(.button)
@@ -503,7 +509,7 @@ struct DetailTopBarActionsPill: View {
                 .onHover { isHoveringMore = $0 }
             }
 
-            CollapsingToolbarSlot(isVisible: showsLeadingDivider, width: 11 * scale, height: 28 * scale) {
+            CollapsingToolbarSlot(isVisible: showsLeadingDivider, width: 11 * scale, height: 28 * scale, bleed: 0) {
                 Rectangle()
                     .fill(Color.primary.opacity(0.22))
                     .frame(width: 1, height: 14 * scale)
@@ -565,6 +571,11 @@ struct DetailTopBarActionsPill: View {
             if paneScope != .twoColumn && (item == .albums || item == .artists || item == .playlists) {
                 cachedShowCreatePlaylist = item == .playlists
             }
+        }
+        .onChange(of: dialogOpen) { _, _ in
+            isHoveringShare = false
+            isHoveringMore = false
+            isHoveringHome = false
         }
         .newPlaylistPrompt(isPresented: $showNewPlaylist, trackId: nil, onAdded: {}) { created in
             navigationCoordinator.selectPlaylist(created.id)
@@ -674,15 +685,21 @@ private struct CollapsingToolbarSlot<Content: View>: View {
     let isVisible: Bool
     let width: CGFloat
     let height: CGFloat
+    var bleed: CGFloat = 6
     @ViewBuilder var content: () -> Content
 
     var body: some View {
+        // Reserve bleed around the clipped collapse box (cancelled by negative layout padding)
+        // so hover circles and Liquid Glass rims never clip flat on top/bottom/sides.
         content()
             .frame(width: width, height: height)
+            .padding(bleed)
             .scaleEffect(isVisible ? 1.0 : 0.68)
             .opacity(isVisible ? 1.0 : 0.0)
-            .frame(width: isVisible ? width : 0, height: height)
+            .frame(width: isVisible ? width + bleed * 2 : 0, height: height + bleed * 2)
             .clipped()
+            .padding(.horizontal, isVisible ? -bleed : 0)
+            .padding(.vertical, -bleed)
             .allowsHitTesting(isVisible)
             .accessibilityHidden(!isVisible)
     }
@@ -692,12 +709,16 @@ private struct TopBarPillIconButton: View {
     let title: LocalizedStringKey
     let systemImage: String
     let scale: CGFloat
+    var resetHoverToken = false
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            isHovered = false
+            action()
+        } label: {
             Image(systemName: systemImage)
                 .font(.system(size: 13 * scale, weight: .semibold))
                 .frame(width: 28 * scale, height: 28 * scale)
@@ -705,7 +726,7 @@ private struct TopBarPillIconButton: View {
                     Circle()
                         .fill(Color.primary.opacity(isHovered ? 0.12 : 0)),
                 )
-                .scaleEffect(isHovered ? 1.08 : 1.0)
+                .scaleEffect(isHovered ? 1.06 : 1.0)
                 .animation(.easeOut(duration: 0.18), value: isHovered)
         }
         .buttonStyle(.plain)
@@ -713,7 +734,10 @@ private struct TopBarPillIconButton: View {
         .focusEffectDisabled()
         .help(title)
         .accessibilityLabel(title)
-        .onHover { isHovered = $0 }
+        .onHover { isHovered = $0 && !resetHoverToken }
+        .onChange(of: resetHoverToken) { _, _ in
+            isHovered = false
+        }
     }
 }
 

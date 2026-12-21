@@ -174,10 +174,34 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
 
     func scrollToCurrentTrack() {
         guard let currentRowId,
-              let idx = rows.firstIndex(where: { $0.id == currentRowId })
+              let idx = rows.firstIndex(where: { $0.id == currentRowId }),
+              let scrollView = enclosingScrollView,
+              let documentView = scrollView.documentView
         else { return }
-        let rowRect = tableView.rect(ofRow: idx)
-        tableView.scrollToVisible(rowRect)
+
+        let clipView = scrollView.contentView
+        let rowRectInDoc = tableView.convert(tableView.rect(ofRow: idx), to: documentView)
+        let insets = scrollView.contentInsets
+        let visibleHeight = max(1, clipView.bounds.height - insets.top - insets.bottom)
+        let desiredY = rowRectInDoc.midY - visibleHeight * 0.42 - insets.top
+        let minY = -insets.top
+        let maxY = max(minY, documentView.bounds.height + insets.bottom - clipView.bounds.height)
+        let targetOrigin = NSPoint(x: clipView.bounds.origin.x, y: min(max(desiredY, minY), maxY))
+
+        if abs(clipView.bounds.origin.y - targetOrigin.y) < 1.0 {
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.42
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            ctx.allowsImplicitAnimation = true
+            clipView.animator().setBoundsOrigin(targetOrigin)
+        } completionHandler: { [weak scrollView, weak clipView] in
+            MainActor.assumeIsolated {
+                guard let scrollView, let clipView else { return }
+                scrollView.reflectScrolledClipView(clipView)
+            }
+        }
     }
 
     override func layout() {

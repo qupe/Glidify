@@ -62,7 +62,7 @@ struct TrackRow: View {
                 }
                 // Otherwise no number is shown.
             }
-            .font(.caption)
+            .font(.system(size: 13 * s, weight: .regular).monospacedDigit())
             .frame(width: 30 * s)
 
             // Album art. A track with none leaves the column out rather than show a placeholder.
@@ -80,17 +80,17 @@ struct TrackRow: View {
             // Track info
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.name)
-                    .font(isCurrentTrack ? .subheadline.weight(.semibold) : .subheadline)
+                    .font(.system(size: 13 * s, weight: isCurrentTrack ? .medium : .regular))
                     .foregroundStyle(isCurrentTrack ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .lineLimit(1)
 
                 if let artistId = track.artistId, currentSection != .artists || navigationCoordinator.selectedArtistId != artistId {
-                    ClickableMetadataText(text: track.artistName, font: .caption) {
+                    ClickableMetadataText(text: track.artistName, font: .system(size: 12 * s, weight: .regular)) {
                         navigationCoordinator.navigateToArtistSection(artistId: artistId)
                     }
                 } else {
                     Text(track.artistName)
-                        .font(.caption)
+                        .font(.system(size: 12 * s, weight: .regular))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -100,16 +100,15 @@ struct TrackRow: View {
 
             // Duration
             Text(track.durationFormatted)
-                .font(.caption)
+                .font(.system(size: 12 * s, weight: .regular).monospacedDigit())
                 .foregroundStyle(.secondary)
-                .monospacedDigit()
 
             // Heart button (favorite status from store)
             Button {
                 toggleFavorite()
             } label: {
                 Image(systemName: isFavorited ? "heart.fill" : "heart")
-                    .font(.caption)
+                    .font(.system(size: 12.5 * s, weight: .regular))
                     .foregroundStyle(isFavorited ? .red : .secondary)
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())

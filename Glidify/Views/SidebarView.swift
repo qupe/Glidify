@@ -59,6 +59,10 @@ enum NavigationItem: Hashable, Identifiable {
         }
     }
 
+    var sidebarTitle: String {
+        self == .localFiles ? String(localized: "nav.local_files_sidebar") : title
+    }
+
     var icon: String {
         switch self {
         case .startpage:
@@ -248,7 +252,7 @@ private struct SidebarNavRow: View {
                     .scaleEffect(isHovered && !isSelected ? 1.08 : 1.0)
                     .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isHovered)
 
-                Text(item.title)
+                Text(item.sidebarTitle)
                     .font(.system(size: 13 * s, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected || isHovered ? Color.primary : Color.primary.opacity(0.84))
                     .lineLimit(1)

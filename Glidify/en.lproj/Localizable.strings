@@ -592,6 +592,7 @@
 "lyrics.pos.particle" = "part.";
 "lyrics.pos.phrase" = "phrase";
 "nav.local_files" = "Local Files";
+"nav.local_files_sidebar" = "Files";
 "local.eyebrow" = "Offline Library";
 "local.summary %lld %lld %@" = "%1$lld tracks · %2$lld min · %3$@";
 "local.unknown_artist" = "Unknown Artist";
