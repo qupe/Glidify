@@ -612,26 +612,28 @@ private struct LyricsTimingSection: View {
         Section {
             LabeledContent("lyrics.settings.global_offset") {
                 HStack(spacing: 8) {
+                    Button("preferences.scale.reset") {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            prefs.globalOffsetMs = 0
+                        }
+                    }
+                    .controlSize(.small)
+                    .opacity(prefs.globalOffsetMs != 0 ? 1 : 0)
+                    .allowsHitTesting(prefs.globalOffsetMs != 0)
+                    .animation(.easeInOut(duration: 0.18), value: prefs.globalOffsetMs != 0)
+
                     Slider(
                         value: Binding(
                             get: { Double(prefs.globalOffsetMs) / 1000.0 },
                             set: { prefs.globalOffsetMs = Int(($0 * 10.0).rounded()) * 100 },
                         ),
                         in: -5.0 ... 5.0,
-                        step: 0.1,
                     )
                     .frame(width: 150)
 
                     Text(verbatim: formatSeconds(prefs.globalOffsetMs))
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                         .frame(width: 48, alignment: .trailing)
-
-                    if prefs.globalOffsetMs != 0 {
-                        Button("preferences.scale.reset") {
-                            prefs.globalOffsetMs = 0
-                        }
-                        .controlSize(.small)
-                    }
                 }
             }
 
