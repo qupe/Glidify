@@ -46,7 +46,10 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
     private let popularClipView = FlippedView()
     private let tableView = TrackNSTableView()
     private let popularSkeleton = AppKitTrackTableSkeletonView()
-    private let groupControl = AppKitNativeSegmentedControl(labels: DiscographyGroup.allCases.map(\.title))
+    private let groupControl = AppKitNativeSegmentedControl(
+        labels: DiscographyGroup.allCases.map(\.title),
+        style: .glassPill,
+    )
     private lazy var discographyHeaderView = AppKitSectionHeaderView(title: String(localized: "artist.discography"), trailing: groupControl)
     private let discographyGrid = AppKitDiscographyGridView()
     private let discographySkeleton = AppKitCardGridSkeletonView()
@@ -71,6 +74,9 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
     private var lastFavoriteHash = 0
     private var lastResolvedPaletteKey: String?
     private var lastReleasesKey = ""
+    private var discographyFadeGen: UInt64 = 0
+    private var isDiscographyFadingEmpty = false
+    private var isDiscographyFadingIn = false
     private var loadTask: Task<Void, Never>?
     private var favoriteTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
@@ -149,6 +155,7 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         emptyDiscographyLabel.drawsBackground = false
         emptyDiscographyLabel.textColor = .secondaryLabelColor
         emptyDiscographyLabel.font = .systemFont(ofSize: 13)
+        emptyDiscographyLabel.wantsLayer = true
         emptyDiscographyLabel.isHidden = true
 
         statusLabel.isEditable = false
@@ -248,7 +255,8 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         loadTask?.cancel()
         favoriteTask?.cancel()
         paletteTask?.cancel()
-        crossfader.cancelAll(restoring: [headerView, headerSkeleton, popularClipView, popularSkeleton, discographyGrid, discographySkeleton])
+        cancelDiscographyFade()
+        crossfader.cancelAll(restoring: [headerView, headerSkeleton, popularClipView, popularSkeleton, discographyGrid, discographySkeleton, emptyDiscographyLabel])
         if let enc = enclosingScrollView {
             enc.contentView.scroll(to: NSPoint(x: 0, y: -enc.contentInsets.top))
             enc.reflectScrolledClipView(enc.contentView)
@@ -384,9 +392,28 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         y += dh
 
         let filteredCount = discographyGrid.itemCount
-        if filteredCount > 0 {
+        if isDiscographyFadingEmpty {
             discographyGrid.isHidden = false
-            emptyDiscographyLabel.isHidden = true
+            emptyDiscographyLabel.isHidden = false
+            statusLabel.isHidden = true
+            retryButton.isHidden = true
+            if !crossfader.isFadingOut(discographySkeleton) {
+                discographySkeleton.isHidden = true
+            }
+            let gridH = discographyGrid.preferredHeight(width: W, scale: s)
+            let gf = NSRect(x: 0, y: y, width: W, height: gridH)
+            if discographyGrid.frame != gf {
+                discographyGrid.frame = gf
+            }
+            emptyDiscographyLabel.frame = NSRect(x: 28 * s, y: y + 8, width: max(40, W - 56 * s), height: 22)
+            y += max(40, gridH)
+        } else if filteredCount > 0 {
+            discographyGrid.isHidden = false
+            if !isDiscographyFadingIn {
+                emptyDiscographyLabel.isHidden = true
+            } else {
+                emptyDiscographyLabel.frame = NSRect(x: 28 * s, y: y + 8, width: max(40, W - 56 * s), height: 22)
+            }
             statusLabel.isHidden = true
             retryButton.isHidden = true
             let gridH = discographyGrid.preferredHeight(width: W, scale: s)
@@ -441,6 +468,148 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         }
 
         return y + 28
+    }
+
+    private func cancelDiscographyFade() {
+        discographyFadeGen &+= 1
+        isDiscographyFadingEmpty = false
+        isDiscographyFadingIn = false
+        discographyGrid.layer?.removeAnimation(forKey: "discographyFade")
+        emptyDiscographyLabel.layer?.removeAnimation(forKey: "discographyFade")
+        discographyGrid.alphaValue = 1
+        discographyGrid.layer?.opacity = 1
+        emptyDiscographyLabel.alphaValue = 1
+        emptyDiscographyLabel.layer?.opacity = 1
+    }
+
+    private func startDiscographyFadeToEmpty(scale s: CGFloat, isDark: Bool) {
+        discographyFadeGen &+= 1
+        let gen = discographyFadeGen
+        let duration: CFTimeInterval = 0.22
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        let gridStart: Float = discographyGrid.isHidden
+            ? 0
+            : (discographyGrid.layer?.presentation()?.opacity ?? discographyGrid.layer?.opacity ?? 1)
+        let emptyStart: Float = emptyDiscographyLabel.isHidden
+            ? 0
+            : (emptyDiscographyLabel.layer?.presentation()?.opacity ?? emptyDiscographyLabel.layer?.opacity ?? 0)
+
+        isDiscographyFadingEmpty = true
+        isDiscographyFadingIn = false
+        discographyGrid.layer?.removeAnimation(forKey: "discographyFade")
+        emptyDiscographyLabel.layer?.removeAnimation(forKey: "discographyFade")
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        discographyGrid.isHidden = false
+        emptyDiscographyLabel.isHidden = false
+        discographyGrid.alphaValue = 0
+        discographyGrid.layer?.opacity = 0
+        emptyDiscographyLabel.alphaValue = 1
+        emptyDiscographyLabel.layer?.opacity = 1
+        CATransaction.commit()
+
+        let now = CACurrentMediaTime()
+        let outAnim = CABasicAnimation(keyPath: "opacity")
+        outAnim.fromValue = gridStart
+        outAnim.toValue = Float(0)
+        outAnim.beginTime = now
+        outAnim.duration = duration
+        outAnim.timingFunction = timing
+        discographyGrid.layer?.add(outAnim, forKey: "discographyFade")
+
+        let inAnim = CABasicAnimation(keyPath: "opacity")
+        inAnim.fromValue = emptyStart
+        inAnim.toValue = Float(1)
+        inAnim.beginTime = now
+        inAnim.duration = duration
+        inAnim.timingFunction = timing
+        emptyDiscographyLabel.layer?.add(inAnim, forKey: "discographyFade")
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int((duration + 0.04) * 1000)))
+            guard let self, self.discographyFadeGen == gen else { return }
+            self.isDiscographyFadingEmpty = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.discographyGrid.configure(albums: [], scale: s, isDark: isDark, animated: false)
+            self.discographyGrid.isHidden = true
+            self.discographyGrid.alphaValue = 1
+            self.discographyGrid.layer?.opacity = 1
+            self.emptyDiscographyLabel.alphaValue = 1
+            self.emptyDiscographyLabel.layer?.opacity = 1
+            CATransaction.commit()
+            if self.bounds.width > 20 {
+                let h = self.layoutDocumentForWidth(self.bounds.width)
+                self.notifyHeightIfNeeded(h)
+            }
+        }
+    }
+
+    private func startDiscographyFadeFromEmpty(albums: [Album], scale s: CGFloat, isDark: Bool) {
+        discographyFadeGen &+= 1
+        let gen = discographyFadeGen
+        let duration: CFTimeInterval = 0.22
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        let gridStart: Float = discographyGrid.isHidden
+            ? 0
+            : (discographyGrid.layer?.presentation()?.opacity ?? discographyGrid.layer?.opacity ?? 0)
+        let emptyStart: Float = emptyDiscographyLabel.isHidden
+            ? 0
+            : (emptyDiscographyLabel.layer?.presentation()?.opacity ?? emptyDiscographyLabel.layer?.opacity ?? 1)
+
+        isDiscographyFadingEmpty = false
+        isDiscographyFadingIn = true
+        discographyGrid.layer?.removeAnimation(forKey: "discographyFade")
+        emptyDiscographyLabel.layer?.removeAnimation(forKey: "discographyFade")
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        discographyGrid.configure(albums: albums, scale: s, isDark: isDark, animated: false)
+        discographyGrid.isHidden = false
+        if bounds.width > 20 {
+            _ = layoutDocumentForWidth(bounds.width)
+            discographyGrid.layoutSubtreeIfNeeded()
+        }
+        emptyDiscographyLabel.isHidden = false
+        discographyGrid.alphaValue = 1
+        discographyGrid.layer?.opacity = 1
+        emptyDiscographyLabel.alphaValue = 0
+        emptyDiscographyLabel.layer?.opacity = 0
+        CATransaction.commit()
+
+        let now = CACurrentMediaTime()
+        let outAnim = CABasicAnimation(keyPath: "opacity")
+        outAnim.fromValue = emptyStart
+        outAnim.toValue = Float(0)
+        outAnim.beginTime = now
+        outAnim.duration = duration
+        outAnim.timingFunction = timing
+        emptyDiscographyLabel.layer?.add(outAnim, forKey: "discographyFade")
+
+        let inAnim = CABasicAnimation(keyPath: "opacity")
+        inAnim.fromValue = gridStart
+        inAnim.toValue = Float(1)
+        inAnim.beginTime = now
+        inAnim.duration = duration
+        inAnim.timingFunction = timing
+        discographyGrid.layer?.add(inAnim, forKey: "discographyFade")
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int((duration + 0.04) * 1000)))
+            guard let self, self.discographyFadeGen == gen else { return }
+            self.isDiscographyFadingIn = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.emptyDiscographyLabel.isHidden = true
+            self.emptyDiscographyLabel.alphaValue = 1
+            self.emptyDiscographyLabel.layer?.opacity = 1
+            self.discographyGrid.alphaValue = 1
+            self.discographyGrid.layer?.opacity = 1
+            CATransaction.commit()
+        }
     }
 
     private func notifyHeightIfNeeded(_ height: CGFloat) {
@@ -673,8 +842,17 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         let relKey = "\(id)#\(activeGroup.rawValue)#\(filtered.map(\.id).joined(separator: ","))#\(Int((scale * 100).rounded()))#\(isDark ? 1 : 0)"
         if relKey != lastReleasesKey || forceReload {
             let shouldFade = animateGrid && !lastReleasesKey.isEmpty
+            let wasShowingCards = discographyGrid.itemCount > 0 && !discographyGrid.isHidden
+            let wasShowingEmpty = !emptyDiscographyLabel.isHidden || isDiscographyFadingEmpty
             lastReleasesKey = relKey
-            discographyGrid.configure(albums: filtered, scale: scale, isDark: isDark, animated: shouldFade)
+            if shouldFade && filtered.isEmpty && wasShowingCards && !isLoadingAlbums && failureMessage == nil {
+                startDiscographyFadeToEmpty(scale: scale, isDark: isDark)
+            } else if shouldFade && !filtered.isEmpty && wasShowingEmpty {
+                startDiscographyFadeFromEmpty(albums: filtered, scale: scale, isDark: isDark)
+            } else {
+                cancelDiscographyFade()
+                discographyGrid.configure(albums: filtered, scale: scale, isDark: isDark, animated: shouldFade)
+            }
         }
 
         if bounds.width > 20 {

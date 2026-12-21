@@ -186,15 +186,13 @@ struct LoggedInContentRouterView: View {
                 }
                 DispatchQueue.main.async {
                     guard transitionToken == token else { return }
-                    withAnimation(.easeOut(duration: 0.13)) {
+                    withAnimation(.easeInOut(duration: 0.26)) {
                         outgoingOpacity = 0.0
-                    }
-                    withAnimation(.easeInOut(duration: 0.24).delay(0.03)) {
                         incomingOpacity = 1.0
                     }
                 }
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(300))
+                    try? await Task.sleep(for: .milliseconds(310))
                     guard transitionToken == token else { return }
                     var cleanup = Transaction()
                     cleanup.animation = nil

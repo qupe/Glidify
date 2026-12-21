@@ -23,11 +23,12 @@ enum AppKitPanelMetrics {
     static let libraryMinWidth: CGFloat = 84
     static let libraryMaxWidth: CGFloat = 420
     static let dividerWidth: CGFloat = 7
-    static let paneFadeOutDuration: CFTimeInterval = 0.09
-    static let paneFadeInDuration: CFTimeInterval = 0.18
-    static let paneFadeInDelay: CFTimeInterval = 0.09
+    static let paneFadeOutDuration: CFTimeInterval = 0.26
+    static let paneFadeInDuration: CFTimeInterval = 0.26
+    static let paneFadeInDelay: CFTimeInterval = 0.0
+    static let paneSwitchFadeDuration: CFTimeInterval = 0.30
     static let compactNavFadeDuration: CFTimeInterval = 0.20
-    static let crossfadeCurve = CAMediaTimingFunction(name: .easeOut)
+    static let crossfadeCurve = CAMediaTimingFunction(name: .easeInEaseOut)
     static let fadeInCurve = CAMediaTimingFunction(name: .easeInEaseOut)
     static let floatingBleed: CGFloat = 4
 
@@ -282,11 +283,6 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         let switchedPane = old.isThreeColumn != isThreeColumn
         let scaleChanged = abs(old.uiScale - uiScale) > 0.001
 
-        // Disable inner router crossfades when entering from the opposite pane so the previous
-        // section (e.g. Playlists) never ghosts inside threeColGroupView while fading in over Favorites.
-        let nextAnimateThreeCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? isThreeColumn : nil)
-        let nextAnimateTwoCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? !isThreeColumn : nil)
-
         let nextNativeTwoCol: AppKitPanelShellView.NativeTwoColKind? = if !isThreeColumn, navigationCoordinator.displayedSearchQuery == nil {
             switch activeNavigationItem {
             case .startpage: .startpage
@@ -299,6 +295,13 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         }
         let oldNativeTwoCol = shell.activeNativeTwoCol
         let nativeTwoColChanged = oldNativeTwoCol != nextNativeTwoCol
+        let enteringTwoColFromNative = !switchedPane && oldNativeTwoCol != nil && nextNativeTwoCol == nil
+
+        // Disable inner router crossfades when entering from the opposite pane or from a native
+        // two-col page so SwiftUI doesn't run a second fade inside twoColHost during the crossfade.
+        let nextAnimateThreeCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? isThreeColumn : nil)
+        let nextAnimateTwoCol: Bool? = (switchedPane || enteringTwoColFromNative) ? false : (old.activeNavigationItem != activeNavigationItem ? !isThreeColumn : nil)
+
         shell.activeNativeTwoCol = nextNativeTwoCol
         var effectiveMounted = mountedLibrarySections
         if isThreeColumn,
@@ -1097,6 +1100,8 @@ private struct AppKitUnifiedBackdropView: View {
 
     @State private var startpagePalette: [Color] = DetailHeaderPaletteMemory.activePalette
     @State private var loadedStartpageArtworkKey: String?
+    @State private var lastVisiblePalette: [Color] = ArtworkColorExtractor.defaultPalette
+    @State private var animatePaletteMorph = true
 
     private var resolvedStartpagePalette: [Color]? {
         guard let track = playbackViewModel.currentTrack else { return nil }
@@ -1137,11 +1142,25 @@ private struct AppKitUnifiedBackdropView: View {
 
     var body: some View {
         let palette = activePalette
-        DetailHeaderBackdrop(palette: palette ?? ArtworkColorExtractor.defaultPalette, animatePaletteChange: true)
+        let displayedPalette = palette ?? lastVisiblePalette
+        DetailHeaderBackdrop(palette: displayedPalette, animatePaletteChange: animatePaletteMorph)
             .opacity(palette == nil ? 0 : 1)
-            .animation(.easeInOut(duration: 0.35), value: palette != nil)
+            .animation(.easeInOut(duration: 0.30), value: palette != nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
+            .onChange(of: palette, initial: true) { oldValue, newValue in
+                guard let newValue else { return }
+                if oldValue == nil {
+                    animatePaletteMorph = false
+                    lastVisiblePalette = newValue
+                    DispatchQueue.main.async {
+                        animatePaletteMorph = true
+                    }
+                } else if newValue != lastVisiblePalette {
+                    animatePaletteMorph = true
+                    lastVisiblePalette = newValue
+                }
+            }
             .task(id: playbackViewModel.currentTrack?.images) {
                 let images = playbackViewModel.currentTrack?.images
                 let key = images?.variants.first?.url.absoluteString ?? ""
@@ -1300,6 +1319,7 @@ final class AppKitPanelShellView: NSView {
     let nativeQueueHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var activeNativeDetail: NativeDetailKind?
     var activeNativeTwoCol: NativeTwoColKind?
+    private weak var lastDisplayedContentView: NSView?
     private let liveResizeLockKey = NSObject()
     private var liveResizeObservers: [NSObjectProtocol] = []
     private var nativeFadeGeneration: UInt64 = 0
@@ -1621,6 +1641,79 @@ final class AppKitPanelShellView: NSView {
             let hide = v !== activeThree
             if v.isHidden != hide { v.isHidden = hide }
         }
+        if isThreeColumn {
+            lastDisplayedContentView = activeThree ?? threeColHost
+        } else {
+            lastDisplayedContentView = activeTwo ?? twoColHost
+        }
+    }
+
+    private func allContentHosts() -> [NSView] {
+        [twoColHost, nativeStartpageHost, nativeFavoritesHost, nativeQueueHost, threeColHost, nativeAlbumHost, nativePlaylistHost, nativeArtistHost]
+    }
+
+    private func performCrossfade(
+        outgoing: NSView,
+        incoming: NSView,
+        targetFrame: NSRect,
+        duration: CFTimeInterval,
+    ) {
+        nativeFadeGeneration &+= 1
+        let gen = nativeFadeGeneration
+        let outStartAlpha: Float = outgoing.isHidden ? 0 : (outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1)
+        let inStartAlpha: Float = incoming.isHidden ? 0 : (incoming.layer?.presentation()?.opacity ?? incoming.layer?.opacity ?? 0)
+
+        for v in allContentHosts() {
+            v.layer?.removeAnimation(forKey: "panelAlpha")
+            if v !== outgoing && v !== incoming {
+                v.isHidden = true
+                v.alphaValue = 1
+                v.layer?.opacity = 1
+            }
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flushPendingRefresh(for: incoming)
+        applyFrame(incoming, targetFrame)
+        outgoing.isHidden = false
+        incoming.isHidden = false
+        outgoing.alphaValue = 0
+        outgoing.layer?.opacity = 0
+        incoming.alphaValue = 1
+        incoming.layer?.opacity = 1
+        CATransaction.commit()
+
+        lastDisplayedContentView = incoming
+        let now = CACurrentMediaTime()
+
+        let outAnim = CABasicAnimation(keyPath: "opacity")
+        outAnim.fromValue = outStartAlpha
+        outAnim.toValue = Float(0)
+        outAnim.beginTime = now
+        outAnim.duration = duration
+        outAnim.timingFunction = AppKitPanelMetrics.crossfadeCurve
+        outgoing.layer?.add(outAnim, forKey: "panelAlpha")
+
+        let inAnim = CABasicAnimation(keyPath: "opacity")
+        inAnim.fromValue = inStartAlpha
+        inAnim.toValue = Float(1)
+        inAnim.beginTime = now
+        inAnim.duration = duration
+        inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
+        incoming.layer?.add(inAnim, forKey: "panelAlpha")
+
+        let settleMs = Int((duration + 0.06) * 1000)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(settleMs))
+            guard let self, self.nativeFadeGeneration == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoing.alphaValue = 1
+            outgoing.layer?.opacity = 1
+            self.syncContentVisibility()
+            CATransaction.commit()
+        }
     }
 
     /// Pure GPU crossfade between native AppKit two-column pages (Startpage, Favorites, Queue) and SwiftUI twoColHost.
@@ -1631,8 +1724,6 @@ final class AppKitPanelShellView: NSView {
             layoutPanels(animated: false)
             return
         }
-        nativeFadeGeneration &+= 1
-        let gen = nativeFadeGeneration
         let barH = DetailTopBar.height(scale: uiScale)
         let dock = NowPlayingBarView.barClearance(scale: uiScale)
         setNativeInsets(barHeight: barH, dockClearance: dock, uiScale: uiScale)
@@ -1641,57 +1732,12 @@ final class AppKitPanelShellView: NSView {
         let fallbackX = isSidebarVisible ? (scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth) : 0
         let fallbackW = max(120, bounds.width - fallbackX - (isInspectorPresented ? resolvedInspectorWidth() + 1 : 0))
         let targetFrame = refFrame.width > 20 ? refFrame : NSRect(x: fallbackX, y: 0, width: fallbackW, height: bounds.height)
-        let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
-        let now = CACurrentMediaTime()
-
-        for v in allNativeTwoColViews {
-            v.layer?.removeAnimation(forKey: "panelAlpha")
-            if v !== outgoing && v !== incoming {
-                v.isHidden = true
-                v.alphaValue = 1
-                v.layer?.opacity = 1
-            }
-        }
-        twoColHost.layer?.removeAnimation(forKey: "panelAlpha")
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        flushPendingRefresh(for: incoming)
-        applyFrame(incoming, targetFrame)
-        outgoing.isHidden = false
-        incoming.isHidden = false
-        outgoing.alphaValue = 0
-        outgoing.layer?.opacity = 0
-        incoming.alphaValue = 1
-        incoming.layer?.opacity = 1
-        CATransaction.commit()
-
-        let outAnim = CABasicAnimation(keyPath: "opacity")
-        outAnim.fromValue = outStartAlpha
-        outAnim.toValue = Float(0)
-        outAnim.duration = 0.11
-        outAnim.timingFunction = AppKitPanelMetrics.crossfadeCurve
-        outgoing.layer?.add(outAnim, forKey: "panelAlpha")
-
-        let inAnim = CABasicAnimation(keyPath: "opacity")
-        inAnim.fromValue = Float(0)
-        inAnim.toValue = Float(1)
-        inAnim.beginTime = now + 0.03
-        inAnim.duration = 0.22
-        inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
-        inAnim.fillMode = .backwards
-        incoming.layer?.add(inAnim, forKey: "panelAlpha")
-
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(270))
-            guard let self, self.nativeFadeGeneration == gen else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            outgoing.alphaValue = 1
-            outgoing.layer?.opacity = 1
-            self.syncContentVisibility()
-            CATransaction.commit()
-        }
+        performCrossfade(
+            outgoing: outgoing,
+            incoming: incoming,
+            targetFrame: targetFrame,
+            duration: AppKitPanelMetrics.paneFadeInDuration,
+        )
     }
 
     /// Pure GPU crossfade between native AppKit detail pages (Albums <-> Playlists <-> Artists).
@@ -1700,64 +1746,22 @@ final class AppKitPanelShellView: NSView {
             layoutPanels(animated: false)
             return
         }
-        nativeFadeGeneration &+= 1
-        let gen = nativeFadeGeneration
         let barH = DetailTopBar.height(scale: uiScale)
         let dock = NowPlayingBarView.barClearance(scale: uiScale)
         setNativeInsets(barHeight: barH, dockClearance: dock, uiScale: uiScale)
 
-        let targetFrame = outgoing.frame.width > 20 ? outgoing.frame : NSRect(x: scaledSidebarWidth() * (isSidebarVisible ? 1 : 0) + (isSidebarVisible ? AppKitPanelMetrics.dividerWidth : 0) + scaledLibraryWidth() + AppKitPanelMetrics.dividerWidth, y: 0, width: max(120, bounds.width - (isSidebarVisible ? scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth : 0) - scaledLibraryWidth() - AppKitPanelMetrics.dividerWidth - (isInspectorPresented ? resolvedInspectorWidth() + 1 : 0)), height: bounds.height)
-        let now = CACurrentMediaTime()
-
-        for v in allNativeDetailViews {
-            v.layer?.removeAnimation(forKey: "panelAlpha")
-            if v !== outgoing && v !== incoming {
-                v.isHidden = true
-                v.alphaValue = 1
-                v.layer?.opacity = 1
-            }
-        }
-        let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        flushPendingRefresh(for: incoming)
-        applyFrame(incoming, targetFrame)
-        threeColHost.isHidden = true
-        twoColHost.isHidden = true
-        outgoing.isHidden = false
-        incoming.isHidden = false
-        outgoing.alphaValue = 0
-        outgoing.layer?.opacity = 0
-        incoming.alphaValue = 1
-        incoming.layer?.opacity = 1
-        CATransaction.commit()
-
-        let outAnim = CABasicAnimation(keyPath: "opacity")
-        outAnim.fromValue = outStartAlpha
-        outAnim.toValue = Float(0)
-        outAnim.duration = 0.11
-        outAnim.timingFunction = AppKitPanelMetrics.crossfadeCurve
-        outgoing.layer?.add(outAnim, forKey: "panelAlpha")
-
-        let inAnim = CABasicAnimation(keyPath: "opacity")
-        inAnim.fromValue = Float(0)
-        inAnim.toValue = Float(1)
-        inAnim.beginTime = now + 0.03
-        inAnim.duration = 0.22
-        inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
-        inAnim.fillMode = .backwards
-        incoming.layer?.add(inAnim, forKey: "panelAlpha")
-
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(270))
-            guard let self, self.nativeFadeGeneration == gen else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            outgoing.alphaValue = 1
-            outgoing.layer?.opacity = 1
-            self.syncContentVisibility()
-            CATransaction.commit()
-        }
+        let sidebarEndX = isSidebarVisible ? (scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth) : 0
+        let libTotalW = scaledLibraryWidth() + AppKitPanelMetrics.dividerWidth
+        let inspTotalW = isInspectorPresented ? (resolvedInspectorWidth() + 1) : 0
+        let targetFrame = outgoing.frame.width > 20
+            ? outgoing.frame
+            : NSRect(x: sidebarEndX + libTotalW, y: 0, width: max(120, bounds.width - sidebarEndX - libTotalW - inspTotalW), height: bounds.height)
+        performCrossfade(
+            outgoing: outgoing,
+            incoming: incoming,
+            targetFrame: targetFrame,
+            duration: AppKitPanelMetrics.paneFadeInDuration,
+        )
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -2476,8 +2480,6 @@ final class AppKitPanelShellView: NSView {
         let gen = animationGeneration
         let switchedPane = lastLayoutThreeColumn != isThreeColumn
         lastLayoutThreeColumn = isThreeColumn
-        let fadeOutDuration = AppKitPanelMetrics.paneFadeOutDuration
-        let fadeInDuration = AppKitPanelMetrics.paneFadeInDuration
         let fadeTiming = AppKitPanelMetrics.crossfadeCurve
 
         if isSidebarVisible {
@@ -2565,7 +2567,6 @@ final class AppKitPanelShellView: NSView {
             let activeNative = activeNativeView
             let showNative = activeNative != nil
             let activeTwo = activeNativeTwoColView
-            let showNativeTwo = activeTwo != nil
             setNativeInsets(barHeight: barH, dockClearance: NowPlayingBarView.barClearance(scale: s), uiScale: s)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -2585,28 +2586,21 @@ final class AppKitPanelShellView: NSView {
             applyBackdropFrame(backdropFrame)
             CATransaction.commit()
 
-            // Sequential content fade over continuous backdropHost while libraryDrawerView glides
-            // smoothly in/out from the left edge (or from underneath sidebarHost) as one solid piece.
+            // Simultaneous pure-GPU crossfade over continuous backdropHost while libraryDrawerView
+            // glides smoothly in/out from the left edge as one solid piece (no blank dip, no slide).
             let prevVisibleNative = allNativeDetailViews.first(where: { !$0.isHidden })
             let prevVisibleTwo = allNativeTwoColViews.first(where: { !$0.isHidden })
-            let outgoing: NSView = isThreeColumn ? (prevVisibleTwo ?? twoColHost) : (prevVisibleNative ?? threeColHost)
+            let fallbackOutgoing: NSView = isThreeColumn ? (prevVisibleTwo ?? twoColHost) : (prevVisibleNative ?? threeColHost)
             let incoming: NSView = isThreeColumn ? (activeNative ?? threeColHost) : (activeTwo ?? twoColHost)
-            let outStartAlpha = outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1
-            let now = CACurrentMediaTime()
+            let outgoing: NSView = lastDisplayedContentView.flatMap({ $0 !== incoming ? $0 : nil }) ?? fallbackOutgoing
+            let outStartAlpha: Float = outgoing.isHidden ? 0 : (outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1)
+            let inStartAlpha: Float = incoming.isHidden ? 0 : (incoming.layer?.presentation()?.opacity ?? incoming.layer?.opacity ?? 0)
 
-            outgoing.layer?.removeAnimation(forKey: "panelAlpha")
-            incoming.layer?.removeAnimation(forKey: "panelAlpha")
-            for v in allNativeDetailViews { v.layer?.removeAnimation(forKey: "panelAlpha") }
-            for v in allNativeTwoColViews { v.layer?.removeAnimation(forKey: "panelAlpha") }
+            for v in allContentHosts() { v.layer?.removeAnimation(forKey: "panelAlpha") }
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v in allNativeDetailViews where v !== outgoing && v !== incoming {
-                v.isHidden = true
-                v.alphaValue = 1
-                v.layer?.opacity = 1
-            }
-            for v in allNativeTwoColViews where v !== outgoing && v !== incoming {
+            for v in allContentHosts() where v !== outgoing && v !== incoming {
                 v.isHidden = true
                 v.alphaValue = 1
                 v.layer?.opacity = 1
@@ -2614,40 +2608,33 @@ final class AppKitPanelShellView: NSView {
             outgoing.isHidden = false
             flushPendingRefresh(for: incoming)
             incoming.isHidden = false
-            if isThreeColumn {
-                threeColHost.isHidden = showNative
-                if prevVisibleTwo != nil {
-                    twoColHost.isHidden = true
-                }
-            } else {
-                twoColHost.isHidden = showNativeTwo
-                if prevVisibleNative != nil {
-                    threeColHost.isHidden = true
-                }
-            }
             outgoing.alphaValue = 0
             outgoing.layer?.opacity = 0
             incoming.alphaValue = 1
             incoming.layer?.opacity = 1
             CATransaction.commit()
 
+            lastDisplayedContentView = incoming
+            let duration = AppKitPanelMetrics.paneSwitchFadeDuration
+            let now = CACurrentMediaTime()
+
             let outAnim = CABasicAnimation(keyPath: "opacity")
             outAnim.fromValue = outStartAlpha
             outAnim.toValue = Float(0)
-            outAnim.duration = fadeOutDuration
+            outAnim.beginTime = now
+            outAnim.duration = duration
             outAnim.timingFunction = fadeTiming
             outgoing.layer?.add(outAnim, forKey: "panelAlpha")
 
             let inAnim = CABasicAnimation(keyPath: "opacity")
-            inAnim.fromValue = Float(0)
+            inAnim.fromValue = inStartAlpha
             inAnim.toValue = Float(1)
-            inAnim.beginTime = now + AppKitPanelMetrics.paneFadeInDelay
-            inAnim.duration = fadeInDuration
+            inAnim.beginTime = now
+            inAnim.duration = duration
             inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
-            inAnim.fillMode = .backwards
             incoming.layer?.add(inAnim, forKey: "panelAlpha")
 
-            let settleMs = Int((AppKitPanelMetrics.paneFadeInDelay + fadeInDuration + 0.05) * 1000)
+            let settleMs = Int((duration + 0.06) * 1000)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(settleMs))
                 guard let self, self.animationGeneration == gen else { return }
@@ -3048,15 +3035,13 @@ private struct AppKitLibraryColumnRouterView: View {
             }
             DispatchQueue.main.async {
                 guard transitionToken == token else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
+                withAnimation(.easeInOut(duration: 0.26)) {
                     outgoingOpacity = 0.0
-                }
-                withAnimation(.easeInOut(duration: 0.22).delay(0.03)) {
                     incomingOpacity = 1.0
                 }
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(270))
+                try? await Task.sleep(for: .milliseconds(310))
                 guard transitionToken == token else { return }
                 var cleanup = Transaction()
                 cleanup.animation = nil

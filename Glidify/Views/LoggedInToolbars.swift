@@ -519,16 +519,21 @@ struct DetailTopBarActionsPill: View {
             Button {
                 navigationCoordinator.selectNavigationItem(.startpage)
             } label: {
-                Image(systemName: isOnStartpage ? "house.fill" : "house")
-                    .font(.system(size: 13 * scale, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 28 * scale, height: 28 * scale)
-                    .background(
-                        Circle()
-                            .fill(Color.primary.opacity(isHoveringHome && !isOnStartpage ? 0.12 : 0)),
-                    )
-                    .scaleEffect(isHoveringHome && !isOnStartpage ? 1.08 : 1.0)
-                    .animation(.easeOut(duration: 0.18), value: isHoveringHome)
+                ZStack {
+                    Image(systemName: "house")
+                        .opacity(isOnStartpage ? 0 : 1)
+                    Image(systemName: "house.fill")
+                        .opacity(isOnStartpage ? 1 : 0)
+                }
+                .font(.system(size: 13 * scale, weight: .semibold))
+                .animation(.easeInOut(duration: 0.18), value: isOnStartpage)
+                .frame(width: 28 * scale, height: 28 * scale)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(isHoveringHome && !isOnStartpage ? 0.12 : 0)),
+                )
+                .scaleEffect(isHoveringHome && !isOnStartpage ? 1.08 : 1.0)
+                .animation(.easeOut(duration: 0.18), value: isHoveringHome)
             }
             .buttonStyle(.plain)
             .help("nav.startpage")
@@ -540,7 +545,13 @@ struct DetailTopBarActionsPill: View {
         }
         .padding(.horizontal, 6 * scale)
         .frame(height: 34 * scale)
-        .glassEffect(.regular, in: .capsule)
+        .background {
+            // Keep Liquid Glass in a sibling background layer so macOS 27 SDFLayer never offsets
+            // trailing icons (e.g. Home) to the capsule's left edge during width collapse animations.
+            Capsule()
+                .fill(.clear)
+                .glassEffect(.regular, in: .capsule)
+        }
         .animation(animateLayoutChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: layoutState)
         .onAppear {
             if let url = resolvedShareURL { cachedShareURL = url }
