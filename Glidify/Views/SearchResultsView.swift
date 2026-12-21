@@ -67,10 +67,21 @@ struct SearchResultsView: View {
         isLoading ? nil : scope
     }
 
-    private var contentStateKey: String {
+    private var containerStateKey: String {
         if isLoading { return "loading" }
         if failure != nil { return "failure:\(query)" }
-        return "results:\(query):\(scope?.rawValue ?? "all")"
+        // Share identity only between All and Songs so "Songs" + top 5 stay locked in place,
+        // while Artists/Albums/Playlists crossfade cleanly instead of sliding up from below.
+        switch scope {
+        case nil, .tracks:
+            return "results:\(query):overview-or-tracks"
+        case .artists:
+            return "results:\(query):artists"
+        case .albums:
+            return "results:\(query):albums"
+        case .playlists:
+            return "results:\(query):playlists"
+        }
     }
 
     private func shown(_ kind: SearchKind, in results: SearchResults) -> ArraySlice<String> {
@@ -117,13 +128,13 @@ struct SearchResultsView: View {
                     playlists: playlists,
                     scale: s,
                 )
-                .id(contentStateKey)
+                .id(containerStateKey)
                 .transition(
                     reduceMotion
                         ? .opacity
                         : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 10)),
-                            removal: .opacity.combined(with: .offset(y: -6)),
+                            insertion: .opacity.combined(with: .offset(y: 8)),
+                            removal: .opacity,
                         ),
                 )
             }
@@ -150,7 +161,11 @@ struct SearchResultsView: View {
         }
         .animation(
             reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88),
-            value: contentStateKey,
+            value: containerStateKey,
+        )
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88),
+            value: hasAnyResults,
         )
         .task(id: searchResults?.trackIds.count ?? 0) {
             guard let trackIds = searchResults?.trackIds, !trackIds.isEmpty else { return }
@@ -167,17 +182,22 @@ struct SearchResultsView: View {
         playlists: [Playlist],
         scale s: CGFloat,
     ) -> some View {
-        let animationToken = contentStateKey
+        // Key reveal by containerStateKey so All ↔ Songs keeps "Songs" and rows 0..<5 stationary
+        // while Artists/Albums/Playlists mount cleanly at the top with a normal fade-in.
+        let sectionToken = containerStateKey
         let hasTracks = !tracks.isEmpty
         let hasArtists = !artists.isEmpty
         let hasAlbums = !albums.isEmpty
+        let overviewTracks = Array(tracks.prefix(Self.overviewTrackLimit))
+        let extraTracks = scope == .tracks ? Array(tracks.dropFirst(Self.overviewTrackLimit)) : []
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if !tracks.isEmpty {
+                if !overviewTracks.isEmpty {
                     SectionHeader(Text(SearchKind.tracks.title))
-                        .searchStaggered(order: 0, token: animationToken, reduceMotion: reduceMotion)
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        .searchStaggered(order: 0, token: sectionToken, reduceMotion: reduceMotion)
+
+                    ForEach(Array(overviewTracks.enumerated()), id: \.element.id) { index, track in
                         TrackRow(
                             track: track,
                             index: index,
@@ -189,11 +209,42 @@ struct SearchResultsView: View {
                         )
                         .padding(.horizontal, 12)
                         .searchStaggered(
-                            order: min(index, 7),
-                            step: 0.025,
+                            order: min(index, 5),
+                            step: 0.024,
                             offsetY: 8,
-                            token: animationToken,
+                            token: sectionToken,
                             reduceMotion: reduceMotion,
+                        )
+                    }
+                }
+
+                if !extraTracks.isEmpty {
+                    ForEach(Array(extraTracks.enumerated()), id: \.element.id) { extraIndex, track in
+                        let index = Self.overviewTrackLimit + extraIndex
+                        TrackRow(
+                            track: track,
+                            index: index,
+                            currentlyPlayingURI: playbackViewModel.currentTrackUri,
+                            currentSection: .searchResults,
+                            onDoubleTap: {
+                                await playbackViewModel.play(uri: track.uri)
+                            },
+                        )
+                        .padding(.horizontal, 12)
+                        .searchStaggered(
+                            order: min(extraIndex, 9),
+                            step: 0.020,
+                            offsetY: 8,
+                            token: sectionToken,
+                            reduceMotion: reduceMotion,
+                        )
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .opacity.combined(with: .offset(y: 8)),
+                                    removal: .opacity,
+                                ),
                         )
                     }
                 }
@@ -204,7 +255,8 @@ struct SearchResultsView: View {
                         SectionHeader(Text(SearchKind.artists.title))
                         cards(artists) { ArtistCard(artist: $0, size: 120) }
                     }
-                    .searchStaggered(order: order, token: animationToken, reduceMotion: reduceMotion)
+                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
+                    .transition(.opacity)
                 }
 
                 if !albums.isEmpty {
@@ -213,7 +265,8 @@ struct SearchResultsView: View {
                         SectionHeader(Text(SearchKind.albums.title))
                         cards(albums) { AlbumCard(album: $0, size: 140) }
                     }
-                    .searchStaggered(order: order, token: animationToken, reduceMotion: reduceMotion)
+                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
+                    .transition(.opacity)
                 }
 
                 if !playlists.isEmpty {
@@ -224,7 +277,8 @@ struct SearchResultsView: View {
                             PlaylistCard(playlist: $0, subtitle: localizedTextString("metadata.by_owner", $0.ownerName), size: 140)
                         }
                     }
-                    .searchStaggered(order: order, token: animationToken, reduceMotion: reduceMotion)
+                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
+                    .transition(.opacity)
                 }
 
                 if let scope, !searchResults.exhausted.contains(scope) {
@@ -237,10 +291,12 @@ struct SearchResultsView: View {
                         Spacer()
                     }
                     .padding(.top, 20 * s)
+                    .transition(.opacity)
                 }
             }
             .padding(.bottom, 28 * s)
             .trackpadScrollOptimized()
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: scope)
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
     }

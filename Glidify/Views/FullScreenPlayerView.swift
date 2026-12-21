@@ -266,6 +266,7 @@ struct FullScreenPlayerView: View {
                 FullScreenBottomRow()
             }
             .frame(width: artSize)
+            .geometryGroup()
             .focusEffectDisabled()
         }
     }
@@ -278,6 +279,8 @@ struct FullScreenPlayerView: View {
                         .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let track {
                         HStack(spacing: 6) {
@@ -318,19 +321,19 @@ struct FullScreenPlayerView: View {
                         }
                         .font(.system(size: 15, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .clipped()
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .id(track?.id ?? "empty")
                 .transition(
                     .asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: 8)),
-                        removal: .opacity.combined(with: .offset(y: -8)),
+                        insertion: .opacity.combined(with: .offset(y: 6)),
+                        removal: .opacity.combined(with: .offset(y: -6)),
                     ),
                 )
             }
-            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .clipped()
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .geometryGroup()
             .animation(.easeInOut(duration: 0.32), value: track?.id)
 
             if track != nil {
