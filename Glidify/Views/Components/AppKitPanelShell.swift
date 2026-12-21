@@ -408,7 +408,7 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         } else if scaleChanged {
             shell.layoutPanels(animated: false)
         } else if nativeDetailChanged {
-            if isThreeColumn, let oldNativeDetail, let nextNativeDetail {
+            if isThreeColumn {
                 shell.transitionNativeDetail(from: oldNativeDetail, to: nextNativeDetail)
             } else {
                 shell.layoutPanels(animated: false)
@@ -586,13 +586,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             nativeAlbum.onAlbumSelectionChanged = { [weak shell, weak state, weak threeState, weak nav = parent.navigationCoordinator] albumId in
                 guard let shell, let nav, shell.isThreeColumn, nav.selectedNavigationItem == .albums else { return }
                 let nextKind: AppKitPanelShellView.NativeDetailKind? = albumId != nil ? .album : nil
-                if shell.activeNativeDetail != nextKind {
+                let oldKind = shell.activeNativeDetail
+                if oldKind != nextKind {
                     shell.activeNativeDetail = nextKind
                     if nextKind == nil, let state {
                         if !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
                         threeState?.sync(from: state)
                     }
-                    shell.layoutPanels(animated: false)
+                    shell.transitionNativeDetail(from: oldKind, to: nextKind)
                 }
             }
             nativeAlbum.updateAlbum(id: parent.navigationCoordinator.selectedAlbumId)
@@ -613,13 +614,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             nativePlaylist.onPlaylistSelectionChanged = { [weak shell, weak state, weak threeState, weak nav = parent.navigationCoordinator] playlistId in
                 guard let shell, let nav, shell.isThreeColumn, nav.selectedNavigationItem == .playlists else { return }
                 let nextKind: AppKitPanelShellView.NativeDetailKind? = playlistId != nil ? .playlist : nil
-                if shell.activeNativeDetail != nextKind {
+                let oldKind = shell.activeNativeDetail
+                if oldKind != nextKind {
                     shell.activeNativeDetail = nextKind
                     if nextKind == nil, let state {
                         if !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
                         threeState?.sync(from: state)
                     }
-                    shell.layoutPanels(animated: false)
+                    shell.transitionNativeDetail(from: oldKind, to: nextKind)
                 }
             }
             nativePlaylist.updatePlaylist(id: parent.navigationCoordinator.selectedPlaylistId)
@@ -640,13 +642,14 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             nativeArtist.onArtistSelectionChanged = { [weak shell, weak state, weak threeState, weak nav = parent.navigationCoordinator] artistId in
                 guard let shell, let nav, shell.isThreeColumn, nav.selectedNavigationItem == .artists else { return }
                 let nextKind: AppKitPanelShellView.NativeDetailKind? = artistId != nil ? .artist : nil
-                if shell.activeNativeDetail != nextKind {
+                let oldKind = shell.activeNativeDetail
+                if oldKind != nextKind {
                     shell.activeNativeDetail = nextKind
                     if nextKind == nil, let state {
                         if !state.hasMountedThreeCol { state.hasMountedThreeCol = true }
                         threeState?.sync(from: state)
                     }
-                    shell.layoutPanels(animated: false)
+                    shell.transitionNativeDetail(from: oldKind, to: nextKind)
                 }
             }
             nativeArtist.updateArtist(id: parent.navigationCoordinator.selectedArtistId)
@@ -1722,15 +1725,14 @@ final class AppKitPanelShellView: NSView {
         outgoing.layer?.opacity = 0
         incoming.alphaValue = 1
         incoming.layer?.opacity = 1
-        CATransaction.commit()
 
         lastDisplayedContentView = incoming
-        let now = CACurrentMediaTime()
 
+        // Leave beginTime unset (0) and add inside the same CATransaction so CoreAnimation
+        // latches both curves to the actual render-commit timestamp (never eaten by cold stalls).
         let outAnim = CABasicAnimation(keyPath: "opacity")
         outAnim.fromValue = outStartAlpha
         outAnim.toValue = Float(0)
-        outAnim.beginTime = now
         outAnim.duration = duration
         outAnim.timingFunction = AppKitPanelMetrics.crossfadeCurve
         outgoing.layer?.add(outAnim, forKey: "panelAlpha")
@@ -1738,10 +1740,10 @@ final class AppKitPanelShellView: NSView {
         let inAnim = CABasicAnimation(keyPath: "opacity")
         inAnim.fromValue = inStartAlpha
         inAnim.toValue = Float(1)
-        inAnim.beginTime = now
         inAnim.duration = duration
         inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
         incoming.layer?.add(inAnim, forKey: "panelAlpha")
+        CATransaction.commit()
 
         let settleMs = Int((duration + 0.06) * 1000)
         Task { @MainActor [weak self] in
@@ -1770,7 +1772,9 @@ final class AppKitPanelShellView: NSView {
         let refFrame = outgoing.frame
         let fallbackX = isSidebarVisible ? (scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth) : 0
         let fallbackW = max(120, bounds.width - fallbackX - (isInspectorPresented ? resolvedInspectorWidth() + 1 : 0))
-        let targetFrame = refFrame.width > 20 ? refFrame : NSRect(x: fallbackX, y: 0, width: fallbackW, height: bounds.height)
+        let targetFrame = (refFrame.width > 20 && refFrame.minX < bounds.width && refFrame.minX >= 0)
+            ? refFrame
+            : NSRect(x: fallbackX, y: 0, width: fallbackW, height: bounds.height)
         performCrossfade(
             outgoing: outgoing,
             incoming: incoming,
@@ -1779,9 +1783,11 @@ final class AppKitPanelShellView: NSView {
         )
     }
 
-    /// Pure GPU crossfade between native AppKit detail pages (Albums <-> Playlists <-> Artists).
-    func transitionNativeDetail(from oldKind: NativeDetailKind, to newKind: NativeDetailKind) {
-        guard let outgoing = nativeView(for: oldKind), let incoming = nativeView(for: newKind), outgoing !== incoming else {
+    /// Pure GPU crossfade between native AppKit detail pages (Albums <-> Playlists <-> Artists <-> threeColHost).
+    func transitionNativeDetail(from oldKind: NativeDetailKind?, to newKind: NativeDetailKind?) {
+        let outgoing: NSView = oldKind.flatMap { nativeView(for: $0) } ?? threeColHost
+        let incoming: NSView = newKind.flatMap { nativeView(for: $0) } ?? threeColHost
+        guard outgoing !== incoming else {
             layoutPanels(animated: false)
             return
         }
@@ -1792,7 +1798,7 @@ final class AppKitPanelShellView: NSView {
         let sidebarEndX = isSidebarVisible ? (scaledSidebarWidth() + AppKitPanelMetrics.dividerWidth) : 0
         let libTotalW = scaledLibraryWidth() + AppKitPanelMetrics.dividerWidth
         let inspTotalW = isInspectorPresented ? (resolvedInspectorWidth() + 1) : 0
-        let targetFrame = outgoing.frame.width > 20
+        let targetFrame = (outgoing.frame.width > 20 && outgoing.frame.minX < bounds.width && outgoing.frame.minX >= 0)
             ? outgoing.frame
             : NSRect(x: sidebarEndX + libTotalW, y: 0, width: max(120, bounds.width - sidebarEndX - libTotalW - inspTotalW), height: bounds.height)
         performCrossfade(
@@ -2651,6 +2657,7 @@ final class AppKitPanelShellView: NSView {
         CATransaction.commit()
 
         nativeFadeGeneration &+= 1
+        let fadeGen = nativeFadeGeneration
         if switchedPane {
             let activeNative = activeNativeView
             let showNative = activeNative != nil
@@ -2700,16 +2707,15 @@ final class AppKitPanelShellView: NSView {
             outgoing.layer?.opacity = 0
             incoming.alphaValue = 1
             incoming.layer?.opacity = 1
-            CATransaction.commit()
 
             lastDisplayedContentView = incoming
             let duration = AppKitPanelMetrics.paneSwitchFadeDuration
-            let now = CACurrentMediaTime()
 
+            // Leave beginTime unset (0) and add inside the same CATransaction so cold first-launch
+            // layout/display stalls never consume the crossfade duration before frame 1 renders.
             let outAnim = CABasicAnimation(keyPath: "opacity")
             outAnim.fromValue = outStartAlpha
             outAnim.toValue = Float(0)
-            outAnim.beginTime = now
             outAnim.duration = duration
             outAnim.timingFunction = fadeTiming
             outgoing.layer?.add(outAnim, forKey: "panelAlpha")
@@ -2717,21 +2723,24 @@ final class AppKitPanelShellView: NSView {
             let inAnim = CABasicAnimation(keyPath: "opacity")
             inAnim.fromValue = inStartAlpha
             inAnim.toValue = Float(1)
-            inAnim.beginTime = now
             inAnim.duration = duration
             inAnim.timingFunction = AppKitPanelMetrics.fadeInCurve
             incoming.layer?.add(inAnim, forKey: "panelAlpha")
+            CATransaction.commit()
 
             let settleMs = Int((duration + 0.06) * 1000)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(settleMs))
-                guard let self, self.animationGeneration == gen else { return }
+                guard let self else { return }
+                if self.animationGeneration == gen {
+                    ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
+                }
+                guard self.animationGeneration == gen, self.nativeFadeGeneration == fadeGen else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.setContentHostParked(outgoing, parked: true)
                 self.syncContentVisibility()
                 CATransaction.commit()
-                ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
             }
         } else {
             setNativeInsets(barHeight: barH, dockClearance: NowPlayingBarView.barClearance(scale: s), uiScale: s)
