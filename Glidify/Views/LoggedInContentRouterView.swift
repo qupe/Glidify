@@ -19,6 +19,10 @@ struct LoggedInContentRouterView: View {
     var favoritesFilter = ""
     var animateTransitions = true
     var rendersBackdrop = true
+    /// When true, Startpage/Favorites/Queue are rendered by native AppKit hosts in AppKitPanelShell.
+    /// Freeze the outgoing SwiftUI page (e.g. Speakers/Profile/Search) instead of swapping to EmptyView
+    /// or mounting a duplicate SwiftUI Startpage during the shell's GPU crossfade.
+    var usesNativeTwoColHosts = false
 
     private enum ContentSlot: Equatable {
         case startpage
@@ -32,6 +36,8 @@ struct LoggedInContentRouterView: View {
     @State private var hasMountedFavorites = false
     @State private var displayedSlot: ContentSlot?
     @State private var outgoingSlot: ContentSlot?
+    @State private var frozenOtherNavItem: NavigationItem?
+    @State private var frozenOtherRoute: String?
     @State private var incomingOpacity: Double = 1.0
     @State private var outgoingOpacity: Double = 0.0
     @State private var transitionToken: UInt64 = 0
@@ -146,10 +152,10 @@ struct LoggedInContentRouterView: View {
                             InlineLoadError(failure: failure) { await searchService.search(query: query) }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            otherContentView
+                            otherContentView(for: frozenOtherNavItem ?? navItem)
                         }
                     }
-                    .id(activeRoute)
+                    .id(isSearching ? activeRoute : (frozenOtherRoute ?? activeRoute))
                     .opacity(isOtherShown ? incomingOpacity : outgoingOpacity)
                     .zIndex(isOtherShown ? 2 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -157,12 +163,17 @@ struct LoggedInContentRouterView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: targetSlot, initial: true) { _, next in
-                guard navigationCoordinator.selectedNavigationItem != .albums,
-                      navigationCoordinator.selectedNavigationItem != .artists,
-                      navigationCoordinator.selectedNavigationItem != .playlists
-                else { return }
-                if next == .startpage, !hasMountedStartpage { hasMountedStartpage = true }
-                if next == .favorites, !hasMountedFavorites { hasMountedFavorites = true }
+                let isNativeHostTarget = isThreeColTarget
+                    || (usesNativeTwoColHosts && !isSearching && (navItem == .startpage || navItem == .favorites || navItem == .queue))
+                guard !isNativeHostTarget else { return }
+                if !usesNativeTwoColHosts {
+                    if next == .startpage, !hasMountedStartpage { hasMountedStartpage = true }
+                    if next == .favorites, !hasMountedFavorites { hasMountedFavorites = true }
+                }
+                if case .other = next, !isSearching {
+                    frozenOtherNavItem = navItem
+                    frozenOtherRoute = activeRoute
+                }
                 transitionToken &+= 1
                 let token = transitionToken
                 guard animateTransitions, let current = displayedSlot, current != next else {
@@ -221,8 +232,8 @@ struct LoggedInContentRouterView: View {
     }
 
     @ViewBuilder
-    private var otherContentView: some View {
-        switch navigationCoordinator.selectedNavigationItem {
+    private func otherContentView(for item: NavigationItem?) -> some View {
+        switch item {
         case .queue:
             QueueListView()
 

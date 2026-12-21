@@ -818,11 +818,17 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             )
 
             tableView.hideDropIndicator()
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            tableView.reloadData()
+            tableView.beginUpdates()
+            tableView.moveRow(at: from, to: destination)
+            tableView.endUpdates()
             tableView.layoutSubtreeIfNeeded()
             CATransaction.commit()
+            NSAnimationContext.endGrouping()
+            coord.reconfigureVisibleRows(reloadArtwork: false)
 
             // 3. Juicy spring FLIP animations on every displaced row + landing pop on the dropped track.
             let newVisible = tableView.rows(in: tableView.visibleRect)

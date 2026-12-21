@@ -300,11 +300,12 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         let oldNativeTwoCol = shell.activeNativeTwoCol
         let nativeTwoColChanged = oldNativeTwoCol != nextNativeTwoCol
         let enteringTwoColFromNative = !switchedPane && oldNativeTwoCol != nil && nextNativeTwoCol == nil
+        let leavingTwoColToNative = !switchedPane && oldNativeTwoCol == nil && nextNativeTwoCol != nil
 
-        // Disable inner router crossfades when entering from the opposite pane or from a native
-        // two-col page so SwiftUI doesn't run a second fade inside twoColHost during the crossfade.
+        // Disable inner router crossfades when entering or leaving a native two-col page or
+        // switching panes so SwiftUI never fights the shell's GPU crossfade.
         let nextAnimateThreeCol: Bool? = switchedPane ? false : (old.activeNavigationItem != activeNavigationItem ? isThreeColumn : nil)
-        let nextAnimateTwoCol: Bool? = (switchedPane || enteringTwoColFromNative) ? false : (old.activeNavigationItem != activeNavigationItem ? !isThreeColumn : nil)
+        let nextAnimateTwoCol: Bool? = (switchedPane || enteringTwoColFromNative || leavingTwoColToNative) ? false : (old.activeNavigationItem != activeNavigationItem ? !isThreeColumn : nil)
 
         shell.activeNativeTwoCol = nextNativeTwoCol
         var effectiveMounted = mountedLibrarySections
@@ -951,6 +952,7 @@ private struct AppKitTwoColPaneView: View {
                     favoritesFilter: state.favoritesFilter,
                     animateTransitions: state.animateTwoColSwitch,
                     rendersBackdrop: false,
+                    usesNativeTwoColHosts: true,
                 )
                     .layoutFirewall()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

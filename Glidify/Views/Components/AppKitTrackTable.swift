@@ -466,9 +466,16 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             }
             let artSize: CGFloat = 32
             let pillSize = NSSize(width: 268, height: 48)
-            let artURL = row.track.images.url(for: artSize, scale: tableView.window?.backingScaleFactor ?? 2.0)
-            let artImage = artURL.flatMap { AppKitArtworkCache.cachedImage(for: $0, maxPixelSize: 64) }
-                ?? AppKitArtworkCache.placeholder(size: artSize, cornerRadius: 6, isDark: isDark)
+            let artSide = (artSize * parent.uiScale).rounded()
+            let backingScale = tableView.window?.backingScaleFactor ?? 2.0
+            let targetPx = max(64, min(256, Int((artSide * backingScale).rounded(.up))))
+            let liveArt = (tableView.view(atColumn: 0, row: firstIndex, makeIfNecessary: false) as? TrackTableRowCellView)?.loadedArtworkImage
+            let artURL = row.track.images.url(for: artSide, scale: backingScale)
+            let cachedArt = artURL.flatMap {
+                AppKitArtworkCache.cachedImage(for: $0, maxPixelSize: targetPx)
+                    ?? AppKitArtworkCache.cachedImage(for: $0, maxPixelSize: 64)
+            }
+            let artImage = liveArt ?? cachedArt ?? AppKitArtworkCache.placeholder(size: artSize, cornerRadius: 6, isDark: isDark)
             let preview = Self.renderDragPreviewImage(
                 title: row.track.name,
                 subtitle: dragCount > 1 ? String(localized: "track.menu.selected_count \(dragCount)") : row.track.artistName,
@@ -1372,6 +1379,10 @@ final class TrackNSTableView: NSTableView {
     weak var coordinator: AppKitTrackTableRepresentable.Coordinator?
     var onScrollViewAttached: ((NSScrollView) -> Void)?
     private var trackingArea: NSTrackingArea?
+    private var activeDropInsertionRow: Int?
+    private var lastDropTargetY: CGFloat?
+    private var lastDropWidth: CGFloat?
+    private var dropIndicatorHideToken = 0
     private lazy var dropIndicatorView: DropIndicatorView = {
         let v = DropIndicatorView()
         v.isHidden = true
@@ -1383,7 +1394,6 @@ final class TrackNSTableView: NSTableView {
     override var fittingSize: NSSize { bounds.size }
 
     func showDropIndicator(atInsertionRow rowIndex: Int, accentColor: NSColor) {
-        addSubview(dropIndicatorView, positioned: .above, relativeTo: nil)
         let y: CGFloat
         if numberOfRows == 0 {
             y = 4
@@ -1392,21 +1402,56 @@ final class TrackNSTableView: NSTableView {
         } else {
             y = max(4, rect(ofRow: rowIndex).minY)
         }
-        let targetFrame = NSRect(x: 10, y: y - 4, width: max(40, bounds.width - 20), height: 8)
-        dropIndicatorView.setAccentColor(accentColor)
+        let targetWidth = max(40, bounds.width - 20)
+        let targetFrame = NSRect(x: 10, y: y - 4, width: targetWidth, height: 8)
+        dropIndicatorHideToken &+= 1
 
         guard let indLayer = dropIndicatorView.layer else {
+            if dropIndicatorView.superview !== self {
+                addSubview(dropIndicatorView, positioned: .above, relativeTo: nil)
+            }
+            dropIndicatorView.setAccentColor(accentColor)
             dropIndicatorView.frame = targetFrame
             dropIndicatorView.isHidden = false
+            activeDropInsertionRow = rowIndex
+            lastDropTargetY = targetFrame.origin.y
+            lastDropWidth = targetWidth
             return
         }
 
-        if dropIndicatorView.isHidden || indLayer.opacity < 0.05 {
+        // Ignore redundant hover ticks over the same insertion slot so micro-jitter never restarts animations.
+        if activeDropInsertionRow == rowIndex,
+           !dropIndicatorView.isHidden,
+           indLayer.opacity >= 0.99,
+           let lastW = lastDropWidth, abs(lastW - targetWidth) <= 0.5,
+           let lastY = lastDropTargetY, abs(lastY - targetFrame.origin.y) <= 0.5
+        {
+            return
+        }
+
+        if dropIndicatorView.superview !== self {
+            addSubview(dropIndicatorView, positioned: .above, relativeTo: nil)
+        }
+        dropIndicatorView.setAccentColor(accentColor)
+
+        let visualOpacity = indLayer.presentation()?.opacity ?? indLayer.opacity
+        let wasHidden = dropIndicatorView.isHidden || visualOpacity < 0.05
+        let isResumingFade = !wasHidden && indLayer.opacity < 0.99
+        let previousTargetY = lastDropTargetY
+        let previousTargetW = lastDropWidth
+        activeDropInsertionRow = rowIndex
+        lastDropTargetY = targetFrame.origin.y
+        lastDropWidth = targetWidth
+
+        if wasHidden {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             dropIndicatorView.frame = targetFrame
             dropIndicatorView.layoutSubtreeIfNeeded()
             dropIndicatorView.isHidden = false
+            indLayer.removeAnimation(forKey: "indFade")
+            indLayer.removeAnimation(forKey: "indPop")
+            indLayer.removeAnimation(forKey: "indSlide")
             indLayer.opacity = 1
             CATransaction.commit()
 
@@ -1418,16 +1463,33 @@ final class TrackNSTableView: NSTableView {
             indLayer.add(fade, forKey: "indFade")
 
             let pop = CASpringAnimation(keyPath: "transform.scale.x")
-            pop.fromValue = 0.92
+            pop.fromValue = 0.94
             pop.toValue = 1.0
             pop.mass = 0.65
             pop.stiffness = 560
             pop.damping = 30
             pop.duration = pop.settlingDuration
             indLayer.add(pop, forKey: "indPop")
-        } else if abs(dropIndicatorView.frame.origin.y - targetFrame.origin.y) > 0.5
-            || abs(dropIndicatorView.frame.width - targetFrame.width) > 0.5
-        {
+            return
+        }
+
+        if isResumingFade {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            indLayer.opacity = 1
+            CATransaction.commit()
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = visualOpacity
+            fade.toValue = 1
+            fade.duration = 0.10
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            indLayer.removeAnimation(forKey: "indFade")
+            indLayer.add(fade, forKey: "indFade")
+        }
+
+        let movedY = previousTargetY.map { abs($0 - targetFrame.origin.y) > 0.5 } ?? true
+        let resizedW = previousTargetW.map { abs($0 - targetWidth) > 0.5 } ?? true
+        if movedY || resizedW {
             let fromY = indLayer.presentation()?.position.y ?? indLayer.position.y
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1435,23 +1497,31 @@ final class TrackNSTableView: NSTableView {
             indLayer.opacity = 1
             CATransaction.commit()
 
-            let spring = CASpringAnimation(keyPath: "position.y")
-            spring.fromValue = fromY
-            spring.toValue = indLayer.position.y
-            spring.mass = 0.72
-            spring.stiffness = 540
-            spring.damping = 31
-            spring.duration = spring.settlingDuration
-            indLayer.removeAnimation(forKey: "indSlide")
-            indLayer.add(spring, forKey: "indSlide")
+            if movedY {
+                let spring = CASpringAnimation(keyPath: "position.y")
+                spring.fromValue = fromY
+                spring.toValue = indLayer.position.y
+                spring.mass = 0.72
+                spring.stiffness = 540
+                spring.damping = 31
+                spring.duration = spring.settlingDuration
+                indLayer.removeAnimation(forKey: "indSlide")
+                indLayer.add(spring, forKey: "indSlide")
+            }
         }
     }
 
     func hideDropIndicator() {
+        activeDropInsertionRow = nil
+        lastDropTargetY = nil
+        lastDropWidth = nil
         guard !dropIndicatorView.isHidden, let indLayer = dropIndicatorView.layer else {
             dropIndicatorView.isHidden = true
             return
         }
+        guard indLayer.opacity > 0.01 else { return }
+        dropIndicatorHideToken &+= 1
+        let token = dropIndicatorHideToken
         let fromOp = indLayer.presentation()?.opacity ?? indLayer.opacity
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = fromOp
@@ -1465,7 +1535,7 @@ final class TrackNSTableView: NSTableView {
         indLayer.removeAnimation(forKey: "indFade")
         indLayer.add(fade, forKey: "indFade")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self, (self.dropIndicatorView.layer?.opacity ?? 0) < 0.02 else { return }
+            guard let self, self.dropIndicatorHideToken == token else { return }
             self.dropIndicatorView.isHidden = true
         }
     }
@@ -1490,6 +1560,10 @@ final class TrackNSTableView: NSTableView {
     }
 
     override func reloadData() {
+        activeDropInsertionRow = nil
+        lastDropTargetY = nil
+        lastDropWidth = nil
+        dropIndicatorHideToken &+= 1
         dropIndicatorView.alphaValue = 0
         dropIndicatorView.isHidden = true
         super.reloadData()
@@ -1698,6 +1772,8 @@ final class TrackTableRowCellView: NSTableCellView {
     private var cachedHasSubtitle = false
     private var currentArtworkKey: String?
     private var artworkTask: Task<Void, Never>?
+    private var hasLoadedArtwork = false
+    var loadedArtworkImage: NSImage? { hasLoadedArtwork ? artView.image : nil }
     private var waveformAnimating = false
 
     private var onPlay: (() -> Void)?
@@ -1844,6 +1920,7 @@ final class TrackTableRowCellView: NSTableCellView {
         artworkTask?.cancel()
         artworkTask = nil
         currentArtworkKey = nil
+        hasLoadedArtwork = false
         artView.image = nil
         onPlay = nil
         onToggleFavorite = nil
@@ -2206,9 +2283,11 @@ final class TrackTableRowCellView: NSTableCellView {
             artworkTask?.cancel()
             artworkTask = nil
             currentArtworkKey = key
+            hasLoadedArtwork = false
             if let url {
                 if let cached = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: targetPx) {
                     artView.image = cached
+                    hasLoadedArtwork = true
                 } else {
                     artView.image = AppKitArtworkCache.placeholder(size: artSide, cornerRadius: 4, isDark: isDark)
                     artworkTask = Task { [weak self] in
@@ -2222,6 +2301,7 @@ final class TrackTableRowCellView: NSTableCellView {
                             layer.add(fade, forKey: "artFade")
                         }
                         self.artView.image = loaded
+                        self.hasLoadedArtwork = true
                     }
                 }
             } else {
