@@ -1130,9 +1130,11 @@ final class AppKitDetailHeaderView: NSView {
         var showShuffle = true
         var shuffleEnabled = true
         var showLibraryButton = true
+        var libraryEnabled = true
         var libraryTitle = ""
         var librarySymbol = "plus"
         var showAddTracksButton = false
+        var addTracksEnabled = true
         var addTracksTitle = ""
         let scale: CGFloat
         let accentColor: NSColor
@@ -1385,31 +1387,36 @@ final class AppKitDetailHeaderView: NSView {
             }
         }
 
+        let hoverWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.08 : 0.05)
+        let playWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.16 : 0.10)
+        let playHoverWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.24 : 0.15)
+
         playButton.isHidden = !config.showPlay
         if config.showPlay {
             playButton.configure(
                 title: String(localized: "detail.play"),
                 symbol: "play.fill",
-                fill: config.accentColor,
-                foreground: config.accentForeground,
+                fill: playWash,
+                hoverFill: playHoverWash,
+                foreground: .labelColor,
                 border: .clear,
+                isDark: config.isDark,
                 scale: s,
             )
             playButton.isEnabled = config.playEnabled
             playButton.alphaValue = config.playEnabled ? 1.0 : 0.45
         }
 
-        let secFill = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.14 : 0.08)
-        let secBorder = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.14 : 0.10)
-
         shuffleButton.isHidden = !config.showShuffle
         if config.showShuffle {
             shuffleButton.configure(
                 title: String(localized: "detail.shuffle"),
                 symbol: "shuffle",
-                fill: secFill,
+                fill: .clear,
+                hoverFill: hoverWash,
                 foreground: .labelColor,
-                border: secBorder,
+                border: .clear,
+                isDark: config.isDark,
                 scale: s,
             )
             shuffleButton.isEnabled = config.shuffleEnabled
@@ -1421,11 +1428,15 @@ final class AppKitDetailHeaderView: NSView {
             libraryButton.configure(
                 title: config.libraryTitle,
                 symbol: config.librarySymbol,
-                fill: secFill,
+                fill: .clear,
+                hoverFill: hoverWash,
                 foreground: .labelColor,
-                border: secBorder,
+                border: .clear,
+                isDark: config.isDark,
                 scale: s,
             )
+            libraryButton.isEnabled = config.libraryEnabled
+            libraryButton.alphaValue = config.libraryEnabled ? 1.0 : 0.45
         }
 
         addTracksButton.isHidden = !config.showAddTracksButton
@@ -1433,11 +1444,15 @@ final class AppKitDetailHeaderView: NSView {
             addTracksButton.configure(
                 title: config.addTracksTitle,
                 symbol: "plus",
-                fill: secFill,
+                fill: .clear,
+                hoverFill: hoverWash,
                 foreground: .labelColor,
-                border: secBorder,
+                border: .clear,
+                isDark: config.isDark,
                 scale: s,
             )
+            addTracksButton.isEnabled = config.addTracksEnabled
+            addTracksButton.alphaValue = config.addTracksEnabled ? 1.0 : 0.45
         }
 
         if let customShadow = config.customShadowColor {
@@ -1611,6 +1626,8 @@ final class AppKitDetailHeaderView: NSView {
 
 @MainActor
 final class AppKitCapsuleButton: NSButton {
+    private let glassView: NSView
+    private let washView = NSView()
     private let iconView = NSImageView()
     private let labelView = NSTextField(labelWithString: "")
     private var trackingArea: NSTrackingArea?
@@ -1618,18 +1635,49 @@ final class AppKitCapsuleButton: NSButton {
     private var cachedIconSize: NSSize = NSSize(width: 12, height: 12)
     private var cachedTextSize: NSSize = .zero
     private var uiScale: CGFloat = 1.0
+    private var baseFillColor: CGColor = NSColor.clear.cgColor
+    private var hoverFillColor: CGColor = NSColor.clear.cgColor
+    private var isHovered = false
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.cornerRadius = 15
+            glass.wantsLayer = true
+            glassView = glass
+        } else {
+            let vev = NSVisualEffectView()
+            vev.material = .hudWindow
+            vev.blendingMode = .withinWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.cornerRadius = 15
+            vev.layer?.cornerCurve = .continuous
+            vev.layer?.masksToBounds = true
+            glassView = vev
+        }
+
         super.init(frame: frameRect)
         isBordered = false
         title = ""
         image = nil
         refusesFirstResponder = true
         wantsLayer = true
-        layer?.cornerRadius = 15
-        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        addSubview(glassView)
+
+        washView.wantsLayer = true
+        washView.layer?.backgroundColor = NSColor.clear.cgColor
+        washView.layer?.cornerRadius = 15
+        washView.layer?.cornerCurve = .continuous
+        washView.layer?.masksToBounds = true
+        addSubview(washView)
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.refusesFirstResponder = true
@@ -1653,14 +1701,36 @@ final class AppKitCapsuleButton: NSButton {
         return bounds.contains(local) ? self : nil
     }
 
-    func configure(title: String, symbol: String, fill: NSColor, foreground: NSColor, border: NSColor, scale s: CGFloat) {
+    func configure(
+        title: String,
+        symbol: String,
+        fill: NSColor,
+        hoverFill: NSColor? = nil,
+        foreground: NSColor,
+        border: NSColor,
+        isDark: Bool = true,
+        scale s: CGFloat,
+    ) {
         uiScale = s
         let baseFill = fill.usingColorSpace(.sRGB) ?? fill
+        let activeHover = (hoverFill ?? fill).usingColorSpace(.sRGB) ?? (hoverFill ?? fill)
         let baseBorder = border.usingColorSpace(.sRGB) ?? border
-        layer?.backgroundColor = baseFill.cgColor
-        layer?.borderColor = baseBorder.cgColor
-        layer?.borderWidth = baseBorder.alphaComponent > 0 ? 0.75 : 0
-        layer?.cornerRadius = (15 * s).rounded()
+        baseFillColor = baseFill.cgColor
+        hoverFillColor = activeHover.cgColor
+
+        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+            g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
+        washView.layer?.backgroundColor = isHovered ? hoverFillColor : baseFillColor
+        washView.layer?.borderColor = baseBorder.cgColor
+        washView.layer?.borderWidth = baseBorder.alphaComponent > 0 ? 0.75 : 0
+        let radius = (15 * s).rounded()
+        washView.layer?.cornerRadius = radius
+        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+            g.cornerRadius = radius
+        } else {
+            glassView.layer?.cornerRadius = radius
+        }
 
         setAccessibilityLabel(title)
 
@@ -1690,6 +1760,19 @@ final class AppKitCapsuleButton: NSButton {
     override func layout() {
         super.layout()
         let s = uiScale
+        let radius = bounds.height * 0.5
+        glassView.frame = bounds
+        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+            g.cornerRadius = radius
+        } else {
+            glassView.layer?.cornerRadius = radius
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        washView.frame = bounds
+        washView.layer?.cornerRadius = radius
+        CATransaction.commit()
+
         let gap = (6 * s).rounded()
         let totalW = cachedIconSize.width + gap + cachedTextSize.width
         let startX = ((bounds.width - totalW) * 0.5).rounded()
@@ -1717,15 +1800,29 @@ final class AppKitCapsuleButton: NSButton {
 
     override func mouseEntered(with _: NSEvent) {
         guard isEnabled else { return }
+        isHovered = true
+        updateWash(animated: true)
         animateScale(to: 1.04)
     }
 
     override func mouseExited(with _: NSEvent) {
+        isHovered = false
+        updateWash(animated: true)
         animateScale(to: 1.0)
     }
 
     func resetHover() {
+        isHovered = false
+        updateWash(animated: true)
         animateScale(to: 1.0)
+    }
+
+    private func updateWash(animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
+        washView.layer?.backgroundColor = isHovered ? hoverFillColor : baseFillColor
+        CATransaction.commit()
     }
 
     private func animateScale(to scale: CGFloat) {

@@ -454,6 +454,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             placeholderSymbol: "music.note",
             playEnabled: !tracks.isEmpty,
             shuffleEnabled: !tracks.isEmpty,
+            libraryEnabled: !tracksPending,
             libraryTitle: String(localized: isSaved ? "detail.in_library" : "detail.add_to_library"),
             librarySymbol: isSaved ? "checkmark" : "plus",
             scale: scale,

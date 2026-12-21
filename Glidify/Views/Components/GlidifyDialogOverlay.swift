@@ -255,6 +255,7 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
 
     private var keyMonitor: Any?
     private var clickMonitor: Any?
+    private var pointerMonitor: Any?
     private weak var previousFirstResponder: NSResponder?
     private var previousAcceptsMouseMoved = false
     private var didAnimateIn = false
@@ -326,6 +327,7 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
         coverLoadTask?.cancel()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
     }
 
     func replaceRequest(_ next: GlidifyDialogRequest) {
@@ -590,6 +592,8 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
             window.acceptsMouseMovedEvents = true
             updateAppearance()
             installMonitors()
+            NSCursor.arrow.set()
+            window.invalidateCursorRects(for: self)
             layoutCard()
             animateIn()
         }
@@ -629,6 +633,43 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
                 return event
             }
         }
+        if pointerMonitor == nil {
+            // Swallow background hover, cursor changes, and scroll so nothing behind the dialog reacts until closed.
+            let mask: NSEvent.EventTypeMask = [.mouseEntered, .mouseExited, .mouseMoved, .cursorUpdate, .scrollWheel]
+            pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                guard let self, let window = self.window else { return event }
+                if let evWin = event.window, evWin !== window { return event }
+                if let attached = window.attachedSheet, attached.isVisible { return event }
+                switch event.type {
+                case .mouseEntered, .mouseExited, .cursorUpdate:
+                    if let ownerView = event.trackingArea?.owner as? NSView, ownerView.isDescendant(of: self) {
+                        return event
+                    }
+                    if event.type == .cursorUpdate {
+                        NSCursor.arrow.set()
+                    }
+                    return nil
+                case .mouseMoved:
+                    let ptInContent = self.contentView.convert(event.locationInWindow, from: nil)
+                    let overInput = self.fieldContainers.contains { $0.container.frame.contains(ptInContent) }
+                    if !overInput {
+                        NSCursor.arrow.set()
+                        return nil
+                    }
+                    return event
+                case .scrollWheel:
+                    let local = self.convert(event.locationInWindow, from: nil)
+                    return self.cardShadowView.frame.contains(local) ? event : nil
+                default:
+                    return event
+                }
+            }
+        }
+    }
+
+    override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: .arrow)
     }
 
     private func removeMonitors() {
@@ -639,6 +680,10 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
         if let clickMonitor {
             NSEvent.removeMonitor(clickMonitor)
             self.clickMonitor = nil
+        }
+        if let pointerMonitor {
+            NSEvent.removeMonitor(pointerMonitor)
+            self.pointerMonitor = nil
         }
     }
 
