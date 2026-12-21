@@ -137,6 +137,9 @@ final class AppKitNowPlayingBarView: NSView {
     private var sleepTimerPanel: NSPanel?
     private var sleepTimerOutsideMonitor: Any?
     private var sleepTimerLocalMonitor: Any?
+    private var devicesPanel: NSPanel?
+    private var devicesOutsideMonitor: Any?
+    private var devicesLocalMonitor: Any?
     private var currentErrorText: String?
 
     override var isFlipped: Bool { true }
@@ -311,7 +314,7 @@ final class AppKitNowPlayingBarView: NSView {
         moreBtn.onClick = { [weak self] in self?.presentTrackMenu() }
         speakersBtn.setAccessibilityIdentifier("now_playing.playing_on")
         speakersBtn.toolTip = String(localized: "playing_on.title")
-        speakersBtn.onClick = { [weak self] in self?.navigationCoordinator.selectNavigationItem(.speakers) }
+        speakersBtn.onClick = { [weak self] in self?.presentDevicesMenu() }
         sleepTimerBtn.setAccessibilityIdentifier("sleep_timer.title")
         sleepTimerBtn.toolTip = String(localized: "sleep_timer.title")
         sleepTimerBtn.onClick = { [weak self] in self?.presentSleepTimerMenu() }
@@ -806,12 +809,13 @@ final class AppKitNowPlayingBarView: NSView {
             isEnabled: !showPlaylistAddedSuccess,
         )
 
+        let devicesOpen = devicesPanel != nil
         speakersBtn.configure(
             symbol: Self.symSpeakers,
             pointSize: 14.5,
             weight: .medium,
-            tint: .labelColor,
-            isActive: false,
+            tint: devicesOpen ? accent : .labelColor,
+            isActive: devicesOpen,
             accentColor: accent,
             isEnabled: true,
         )
@@ -1149,12 +1153,209 @@ final class AppKitNowPlayingBarView: NSView {
         clearAllButtonHovers()
     }
 
+    private func presentDevicesMenu() {
+        clearAllButtonHovers()
+        if devicesPanel != nil {
+            dismissDevicesPanel(animated: true)
+            return
+        }
+        dismissSleepTimerPanel(animated: true)
+        guard let parentWindow = window else { return }
+
+        let host = NSHostingView(
+            rootView: DevicesBarPopoverView(
+                player: player,
+                deviceService: session.deviceService,
+                onOpenFullPage: { [weak self] in
+                    self?.dismissDevicesPanel(animated: true)
+                    self?.navigationCoordinator.selectNavigationItem(.speakers)
+                },
+                onOpenSettings: { [weak self] in
+                    self?.dismissDevicesPanel(animated: true)
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                },
+                onDismiss: { [weak self] in
+                    self?.dismissDevicesPanel(animated: true)
+                },
+                onPreferredHeightChanged: { [weak self] nextHeight in
+                    self?.updateDevicesPanelHeight(nextHeight)
+                },
+            ),
+        )
+        host.sizingOptions = []
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        let panelWidth = DevicesBarPopoverView.panelWidth
+        let panelHeight = DevicesBarPopoverView.preferredHeight(
+            deviceCount: player.devices.count,
+            soloistIsSetUp: SoloistEngine.isSetUp,
+        )
+        let panelSize = NSSize(width: panelWidth, height: panelHeight)
+
+        let btnInWindow = speakersBtn.convert(speakersBtn.bounds, to: nil)
+        let btnScreen = parentWindow.convertToScreen(btnInWindow)
+        let barInWindow = pillShadowView.convert(pillShadowView.bounds, to: nil)
+        let barScreen = parentWindow.convertToScreen(barInWindow)
+
+        var originX = (btnScreen.midX - panelSize.width * 0.5).rounded()
+        var originY = (max(btnScreen.maxY, barScreen.maxY) + 12).rounded()
+
+        let clampFrame = (parentWindow.screen?.visibleFrame ?? parentWindow.frame).insetBy(dx: 12, dy: 12)
+        originX = max(clampFrame.minX, min(originX, clampFrame.maxX - panelSize.width))
+        originY = max(clampFrame.minY, min(originY, clampFrame.maxY - panelSize.height))
+
+        let targetFrame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
+        let startFrame = targetFrame.offsetBy(dx: 0, dy: -8)
+
+        let isDark = (parentWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
+        let panel = NSPanel(
+            contentRect: startFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false,
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        panel.level = .floating
+        panel.hidesOnDeactivate = true
+        panel.collectionBehavior = [.transient, .moveToActiveSpace]
+
+        let root = NSView(frame: NSRect(origin: .zero, size: panelSize))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let corner: CGFloat = 22
+        let bgView: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: root.bounds)
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.cornerRadius = corner
+            glass.appearance = panel.appearance
+            glass.autoresizingMask = [.width, .height]
+            bgView = glass
+        } else {
+            let vev = NSVisualEffectView(frame: root.bounds)
+            vev.material = .hudWindow
+            vev.blendingMode = .behindWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.cornerRadius = corner
+            vev.layer?.cornerCurve = .continuous
+            vev.layer?.masksToBounds = true
+            vev.autoresizingMask = [.width, .height]
+            bgView = vev
+        }
+        root.addSubview(bgView)
+
+        let clipView = NSView(frame: root.bounds)
+        clipView.wantsLayer = true
+        clipView.layer?.backgroundColor = NSColor.clear.cgColor
+        clipView.layer?.cornerRadius = corner
+        clipView.layer?.cornerCurve = .continuous
+        clipView.layer?.masksToBounds = true
+        clipView.autoresizingMask = [.width, .height]
+        root.addSubview(clipView)
+
+        host.frame = clipView.bounds
+        host.autoresizingMask = [.width, .height]
+        clipView.addSubview(host)
+
+        panel.contentView = root
+        panel.alphaValue = 0
+        parentWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+        devicesPanel = panel
+        refreshAll()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+
+        devicesLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let panel = self.devicesPanel else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { // Escape
+                    self.dismissDevicesPanel(animated: true)
+                    return nil
+                }
+                return event
+            }
+            if event.window === panel {
+                return event
+            }
+            let locInBtn = self.speakersBtn.convert(event.locationInWindow, from: nil)
+            if event.window === self.window, self.speakersBtn.bounds.contains(locInBtn) {
+                return event
+            }
+            self.dismissDevicesPanel(animated: true)
+            return event
+        }
+        devicesOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                self?.dismissDevicesPanel(animated: true)
+            }
+        }
+    }
+
+    private func dismissDevicesPanel(animated: Bool) {
+        if let devicesLocalMonitor {
+            NSEvent.removeMonitor(devicesLocalMonitor)
+            self.devicesLocalMonitor = nil
+        }
+        if let devicesOutsideMonitor {
+            NSEvent.removeMonitor(devicesOutsideMonitor)
+            self.devicesOutsideMonitor = nil
+        }
+        guard let panel = devicesPanel else { return }
+        devicesPanel = nil
+        refreshAll()
+        let parent = panel.parent
+        if animated {
+            let exitFrame = panel.frame.offsetBy(dx: 0, dy: -6)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.animator().alphaValue = 0
+                panel.animator().setFrame(exitFrame, display: true)
+            }, completionHandler: {
+                MainActor.assumeIsolated {
+                    parent?.removeChildWindow(panel)
+                    panel.orderOut(nil)
+                }
+            })
+        } else {
+            parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+    }
+
+    private func updateDevicesPanelHeight(_ nextHeight: CGFloat) {
+        guard let panel = devicesPanel, let parentWindow = window else { return }
+        let clampedH = ceil(nextHeight)
+        guard abs(panel.frame.height - clampedH) > 0.5 else { return }
+        let clampFrame = (parentWindow.screen?.visibleFrame ?? parentWindow.frame).insetBy(dx: 12, dy: 12)
+        let originY = max(clampFrame.minY, min(panel.frame.minY, clampFrame.maxY - clampedH))
+        let targetFrame = NSRect(x: panel.frame.minX, y: originY, width: panel.frame.width, height: clampedH)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.30
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+    }
+
     private func presentSleepTimerMenu() {
         clearAllButtonHovers()
         if sleepTimerPanel != nil {
             dismissSleepTimerPanel(animated: true)
             return
         }
+        dismissDevicesPanel(animated: true)
         guard let parentWindow = window else { return }
 
         let panelSize = NSSize(width: 268, height: 186)

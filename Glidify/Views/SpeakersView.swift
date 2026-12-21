@@ -14,6 +14,7 @@ struct SpeakersView: View {
     @AppStorage(SoloistEngine.setUpKey) private var soloistIsSetUp = false
 
     var body: some View {
+        let deviceAnimationKey = player.devices.map { "\($0.id)-\($0.isActive)" }
         Form {
             Section {
                 if player.devices.isEmpty {
@@ -22,12 +23,21 @@ struct SpeakersView: View {
                     } description: {
                         Text("speakers.empty_hint")
                     }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else {
                     let thisMacId = player.thisMacDeviceId
                     ForEach(player.devices) { device in
                         SpeakerRow(device: device, isThisMac: device.id == thisMacId)
+                            .transition(
+                                .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .move(edge: .top))
+                                        .combined(with: .scale(scale: 0.96, anchor: .top)),
+                                    removal: .opacity
+                                        .combined(with: .scale(scale: 0.96)),
+                                ),
+                            )
                     }
-                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: player.devices.map { "\($0.id)-\($0.isActive)" })
                 }
 
                 // Soloist is what this Mac plays with, so without it this Mac is absent from
@@ -64,6 +74,7 @@ struct SpeakersView: View {
             }
         }
         .formStyle(.grouped)
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: deviceAnimationKey)
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.hard, for: .top)
         .playerBarClearance()

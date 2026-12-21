@@ -33,6 +33,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
 
     private var tableCoordinator: AppKitTrackTableRepresentable.Coordinator?
     private var albumId: String?
+    var currentAlbumId: String? { albumId }
     private var isLoading = false
     private var failureMessage: String?
     private var rows: [TrackTableRow] = []

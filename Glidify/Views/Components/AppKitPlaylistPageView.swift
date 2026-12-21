@@ -35,6 +35,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
 
     private var tableCoordinator: AppKitTrackTableRepresentable.Coordinator?
     private var playlistId: String?
+    var currentPlaylistId: String? { playlistId }
     private var isLoading = false
     private var failureMessage: String?
     private var rawRows: [TrackTableRow] = []

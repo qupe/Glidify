@@ -64,6 +64,7 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
 
     private var tableCoordinator: AppKitTrackTableRepresentable.Coordinator?
     private var artistId: String?
+    var currentArtistId: String? { artistId }
     private var isLoadingAlbums = false
     private var failureMessage: String?
     private var showAllPopular = false

@@ -1,0 +1,304 @@
+//
+//  DevicesBarPopoverView.swift
+//  Glidify
+//
+//  Compact Liquid Glass Spotify Connect device picker presented above the Now Playing bar.
+//
+
+import SwiftUI
+
+struct DevicesBarPopoverView: View {
+    let player: PlayerModel
+    let deviceService: DeviceService
+    let onOpenFullPage: () -> Void
+    let onOpenSettings: () -> Void
+    let onDismiss: () -> Void
+    let onPreferredHeightChanged: (CGFloat) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(SoloistEngine.setUpKey) private var soloistIsSetUp = false
+    @State private var transferringDeviceId: String?
+
+    static let panelWidth: CGFloat = 292
+    static let maxListHeight: CGFloat = 300
+    private static let rowHeight: CGFloat = 46
+    private static let rowGap: CGFloat = 4
+    private static let headerHeight: CGFloat = 48
+    private static let emptyBodyHeight: CGFloat = 104
+    private static let soloistRowHeight: CGFloat = 44
+    private static let bottomPadding: CGFloat = 14
+
+    static func preferredHeight(deviceCount: Int, soloistIsSetUp: Bool) -> CGFloat {
+        let bodyH: CGFloat
+        if deviceCount == 0 {
+            bodyH = emptyBodyHeight
+        } else {
+            let rawRowsH = CGFloat(deviceCount) * rowHeight + CGFloat(max(0, deviceCount - 1)) * rowGap
+            bodyH = min(maxListHeight, rawRowsH)
+        }
+        let soloistH: CGFloat = soloistIsSetUp ? 0 : soloistRowHeight
+        return headerHeight + bodyH + soloistH + bottomPadding
+    }
+
+    var body: some View {
+        let accent = AccentColorState.shared.option.resolvedColor(for: colorScheme)
+        let activeFG = AccentColorState.shared.option.contrastingForeground(for: colorScheme)
+        let thisMacId = player.thisMacDeviceId
+        let rawRowsH = CGFloat(player.devices.count) * Self.rowHeight
+            + CGFloat(max(0, player.devices.count - 1)) * Self.rowGap
+        let needsScroll = rawRowsH > Self.maxListHeight
+        let deviceIds = player.devices.map(\.id)
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "hifispeaker.2")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.86))
+                Text("speakers.spotify_connect")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                PopoverHeaderIconButton(systemImage: "slider.horizontal.3", tooltip: String(localized: "playing_on.title")) {
+                    onOpenFullPage()
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            .frame(height: Self.headerHeight)
+
+            Group {
+                if player.devices.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "hifispeaker.slash")
+                            .font(.system(size: 20, weight: .regular))
+                            .foregroundStyle(.secondary)
+                        Text("speakers.empty")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.9))
+                        Text("speakers.empty_hint")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.emptyBodyHeight)
+                    .padding(.horizontal, 16)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else if needsScroll {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        deviceRowsStack(thisMacId: thisMacId, accent: accent, activeFG: activeFG)
+                    }
+                    .frame(height: Self.maxListHeight)
+                    .transition(.opacity)
+                } else {
+                    deviceRowsStack(thisMacId: thisMacId, accent: accent, activeFG: activeFG)
+                        .frame(height: rawRowsH, alignment: .top)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: deviceIds)
+
+            if !soloistIsSetUp {
+                Button {
+                    onOpenSettings()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "laptopcomputer.slash")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("speakers.set_up_soloist")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.84))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.05)),
+                    )
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .frame(height: Self.soloistRowHeight)
+            }
+        }
+        .padding(.bottom, Self.bottomPadding)
+        .frame(width: Self.panelWidth, alignment: .topLeading)
+        .onChange(of: player.devices.count) { _, count in
+            onPreferredHeightChanged(Self.preferredHeight(deviceCount: count, soloistIsSetUp: soloistIsSetUp))
+        }
+        .onChange(of: soloistIsSetUp) { _, isSetUp in
+            onPreferredHeightChanged(Self.preferredHeight(deviceCount: player.devices.count, soloistIsSetUp: isSetUp))
+        }
+    }
+
+    private func deviceRowsStack(thisMacId: String?, accent: Color, activeFG: Color) -> some View {
+        VStack(spacing: Self.rowGap) {
+            ForEach(player.devices) { device in
+                DevicePopoverRow(
+                    device: device,
+                    isThisMac: device.id == thisMacId,
+                    isTransferring: transferringDeviceId == device.id,
+                    iconName: deviceService.deviceIcon(for: device.type),
+                    typeName: device.id == thisMacId
+                        ? String(localized: "device_type.this_mac")
+                        : deviceService.deviceTypeName(for: device.type),
+                    accent: accent,
+                    activeForeground: activeFG,
+                    height: Self.rowHeight,
+                ) {
+                    switchTo(device)
+                }
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity
+                            .combined(with: .move(edge: .top))
+                            .combined(with: .scale(scale: 0.94, anchor: .top)),
+                        removal: .opacity
+                            .combined(with: .scale(scale: 0.94, anchor: .center)),
+                    ),
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private func switchTo(_ device: Device) {
+        guard !device.isActive, !device.isRestricted, transferringDeviceId == nil else {
+            if device.isActive { onDismiss() }
+            return
+        }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+            transferringDeviceId = device.id
+        }
+        Task { @MainActor in
+            let ok = await deviceService.transferPlayback(to: device)
+            withAnimation(.easeOut(duration: 0.18)) {
+                if transferringDeviceId == device.id {
+                    transferringDeviceId = nil
+                }
+            }
+            if ok {
+                try? await Task.sleep(for: .milliseconds(160))
+                onDismiss()
+            }
+        }
+    }
+}
+
+private struct DevicePopoverRow: View {
+    let device: Device
+    let isThisMac: Bool
+    let isTransferring: Bool
+    let iconName: String
+    let typeName: String
+    let accent: Color
+    let activeForeground: Color
+    let height: CGFloat
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(device.isActive ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08)))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: iconName)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(device.isActive ? activeForeground : .primary.opacity(0.86))
+                }
+                .scaleEffect(isHovering && !device.isRestricted ? 1.04 : 1.0)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(device.name)
+                        .font(.system(size: 12.5, weight: device.isActive ? .semibold : .medium))
+                        .foregroundStyle(.primary.opacity(device.isRestricted ? 0.50 : (device.isActive ? 1.0 : 0.92)))
+                        .lineLimit(1)
+                    if device.isActive {
+                        Text("speakers.type_active \(typeName)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                    } else {
+                        Text(verbatim: typeName)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if isTransferring && !device.isActive {
+                    ProgressView()
+                        .controlSize(.small)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                } else if device.isActive {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(accent)
+                        .transition(.opacity.combined(with: .scale(scale: 0.72)))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(
+                // Concentric with outer 22pt glass card minus 10pt horizontal padding.
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        device.isActive
+                            ? accent.opacity(colorScheme == .dark ? (isHovering ? 0.19 : 0.14) : (isHovering ? 0.14 : 0.10))
+                            : Color.primary.opacity(isHovering && !device.isRestricted ? (colorScheme == .dark ? 0.085 : 0.06) : 0),
+                    ),
+            )
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(device.isRestricted)
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: device.isActive)
+    }
+}
+
+private struct PopoverHeaderIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary.opacity(isHovering ? 0.96 : 0.62))
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(isHovering ? (colorScheme == .dark ? 0.12 : 0.08) : 0)),
+                )
+                .scaleEffect(isHovering ? 1.06 : 1.0)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
+    }
+}

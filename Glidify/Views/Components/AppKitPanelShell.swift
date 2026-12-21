@@ -338,11 +338,33 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         let nativeDetailChanged = oldNativeDetail != nextNativeDetail
         shell.activeNativeDetail = nextNativeDetail
         if isThreeColumn {
+            let canCrossfadeInPlace = !switchedPane && !nativeDetailChanged
             if activeNavigationItem == .albums {
+                if canCrossfadeInPlace,
+                   let oldId = shell.nativeAlbumPageView?.currentAlbumId,
+                   selectedAlbumId != nil,
+                   oldId != selectedAlbumId
+                {
+                    shell.crossfadeActiveDetailIfNeeded(kind: .album)
+                }
                 shell.nativeAlbumPageView?.updateAlbum(id: selectedAlbumId)
             } else if activeNavigationItem == .playlists {
+                if canCrossfadeInPlace,
+                   let oldId = shell.nativePlaylistPageView?.currentPlaylistId,
+                   selectedPlaylistId != nil,
+                   oldId != selectedPlaylistId
+                {
+                    shell.crossfadeActiveDetailIfNeeded(kind: .playlist)
+                }
                 shell.nativePlaylistPageView?.updatePlaylist(id: selectedPlaylistId)
             } else if activeNavigationItem == .artists {
+                if canCrossfadeInPlace,
+                   let oldId = shell.nativeArtistPageView?.currentArtistId,
+                   selectedArtistId != nil,
+                   oldId != selectedArtistId
+                {
+                    shell.crossfadeActiveDetailIfNeeded(kind: .artist)
+                }
                 shell.nativeArtistPageView?.updateArtist(id: selectedArtistId)
             }
         }
@@ -1846,6 +1868,21 @@ final class AppKitPanelShellView: NSView {
             targetFrame: targetFrame,
             duration: AppKitPanelMetrics.paneFadeInDuration,
         )
+    }
+
+    /// Crossfade inside the fixed-height native detail host so resizing document views never jump vertically.
+    func crossfadeActiveDetailIfNeeded(kind: NativeDetailKind) {
+        guard let host = nativeView(for: kind),
+              !host.isHidden,
+              host.window != nil,
+              let layer = host.layer
+        else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.22
+        fade.timingFunction = AppKitPanelMetrics.crossfadeCurve
+        layer.removeAnimation(forKey: "detailEntitySwitchFade")
+        layer.add(fade, forKey: "detailEntitySwitchFade")
     }
 
     /// Pure GPU crossfade between native AppKit detail pages (Albums <-> Playlists <-> Artists <-> threeColHost).
