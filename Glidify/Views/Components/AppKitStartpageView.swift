@@ -780,14 +780,14 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         isInTopHeightStep = true
         defer { isInTopHeightStep = false }
         let raw = (CACurrentMediaTime() - topAnimStartTime) / topAnimDuration
+        let prevDisableActions = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prevDisableActions) }
         if raw >= 1.0 {
             currentTopSectionHeight = topAnimTargetHeight
             currentRecentHeight = recentAnimTargetHeight
             stopTopHeightAnimation()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
             let h = layoutDocumentForWidth(lastDocumentWidth > 20 ? lastDocumentWidth : bounds.width)
-            CATransaction.commit()
             notifyHeightIfNeeded(h)
             return
         }
@@ -795,10 +795,7 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         let eased = 1.0 - pow(1.0 - t, 3.0)
         currentTopSectionHeight = topAnimStartHeight + (topAnimTargetHeight - topAnimStartHeight) * eased
         currentRecentHeight = recentAnimStartHeight + (recentAnimTargetHeight - recentAnimStartHeight) * eased
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         _ = layoutDocumentForWidth(lastDocumentWidth > 20 ? lastDocumentWidth : bounds.width)
-        CATransaction.commit()
     }
 
     private func stopTopHeightAnimation() {
@@ -824,6 +821,22 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         guard needsRefreshWhenVisible else { return }
         needsRefreshWhenVisible = false
         refresh(animateTransition: false)
+    }
+
+    func beginPanelReflow(targetWidth: CGFloat) {
+        guard targetWidth > 20 else { return }
+        topTracksGrid.beginReflow(targetWidth: targetWidth)
+        let s = uiScale
+        if showCombinedTop && showTopTracksInCombined {
+            let targetTopH = combinedTopContentHeight(width: lastDocumentWidth > 20 ? lastDocumentWidth : bounds.width, scale: s)
+            if targetTopH > 0, abs(targetTopH - lastSteadyTopTargetHeight) > 0.5, window != nil {
+                startHeightAnimationIfNeeded(topTarget: targetTopH, recentTarget: nil)
+            }
+        }
+    }
+
+    func endPanelReflow() {
+        topTracksGrid.endReflow()
     }
 
     private func observeNext(generation: UInt64) {
@@ -2049,7 +2062,7 @@ private final class AppKitTopTracksGridView: NSView {
         }
     }
 
-    private struct FrameAnim {
+    private struct RowAnim {
         var start: NSRect
         var target: NSRect
         var velX: CGFloat = 0
@@ -2057,18 +2070,22 @@ private final class AppKitTopTracksGridView: NSView {
         var velW: CGFloat = 0
         var velH: CGFloat = 0
         var startTime: CFTimeInterval
+        var delay: CFTimeInterval
+        var changesRow: Bool
     }
 
     private var rows: [AppKitStartpageTrackRow] = []
     private var tracks: [Track] = []
     private var uiScale: CGFloat = 1.0
     private var lastCols: Int = 0
+    private var targetReflowWidth: CGFloat?
     private var hoveredIndex: Int?
     private var trackingArea: NSTrackingArea?
     private var resignObserver: NSObjectProtocol?
     private var reflowLink: CADisplayLink?
-    private var reflowAnims: [Int: FrameAnim] = [:]
-    private let spring = AppKitPanelMetrics.SpringSpec.inspector
+    private var reflowAnims: [Int: RowAnim] = [:]
+    // Calm, near-critically-damped spring (zeta ~ 0.90) synchronized with the panel glide.
+    private let spring = AppKitPanelMetrics.SpringSpec(stiffness: 290, damping: 30.5)
     private lazy var animProxy: AnimProxy = {
         let p = AnimProxy()
         p.owner = self
@@ -2118,6 +2135,33 @@ private final class AppKitTopTracksGridView: NSView {
         hoveredIndex = nil
     }
 
+    func beginReflow(targetWidth: CGFloat) {
+        guard !tracks.isEmpty, targetWidth > 20 else { return }
+        let prevOverride = targetReflowWidth
+        targetReflowWidth = targetWidth
+        let targetCols = computeCols(width: targetWidth, scale: uiScale)
+        if prevOverride == nil && lastCols > 0 && targetCols != lastCols {
+            startReflow(toWidth: targetWidth, cols: targetCols)
+        } else if let prevOverride, abs(prevOverride - targetWidth) > 1.0, lastCols > 0 {
+            let prevCols = computeCols(width: prevOverride, scale: uiScale)
+            if targetCols != prevCols || reflowLink != nil {
+                startReflow(toWidth: targetWidth, cols: targetCols)
+            }
+        }
+    }
+
+    func endReflow() {
+        guard targetReflowWidth != nil else { return }
+        targetReflowWidth = nil
+        guard bounds.width > 20, !tracks.isEmpty else { return }
+        let settledCols = computeCols(width: bounds.width, scale: uiScale)
+        if settledCols != lastCols {
+            startReflow(toWidth: bounds.width, cols: settledCols)
+        } else if reflowLink == nil {
+            applyRowsLayout(cols: settledCols, width: bounds.width)
+        }
+    }
+
     func configure(tracks: [Track], scale s: CGFloat, isDark: Bool, saturation: Double) {
         stopReflow()
         clearHover()
@@ -2141,12 +2185,19 @@ private final class AppKitTopTracksGridView: NSView {
         needsLayout = true
     }
 
-    private func metrics(width W: CGFloat, scale s: CGFloat) -> (cols: Int, colW: CGFloat, rowH: CGFloat, padX: CGFloat, gapX: CGFloat, gapY: CGFloat) {
+    private func computeCols(width W: CGFloat, scale s: CGFloat) -> Int {
+        let padX = 28 * s
+        let gapX = 16 * s
+        let avail = max(1, W - padX * 2)
+        return max(1, Int((avail + gapX) / (260 * s + gapX)))
+    }
+
+    private func metrics(width W: CGFloat, scale s: CGFloat, colsOverride: Int? = nil) -> (cols: Int, colW: CGFloat, rowH: CGFloat, padX: CGFloat, gapX: CGFloat, gapY: CGFloat) {
         let padX = 28 * s
         let gapX = 16 * s
         let gapY = 2 * s
         let avail = max(1, W - padX * 2)
-        let cols = max(1, Int((avail + gapX) / (260 * s + gapX)))
+        let cols = max(1, colsOverride ?? computeCols(width: W, scale: s))
         let colW = max(160, floor((avail - gapX * CGFloat(cols - 1)) / CGFloat(cols)))
         let rowH = (36 * s).rounded() + 12
         return (cols, colW, rowH, padX, gapX, gapY)
@@ -2160,7 +2211,8 @@ private final class AppKitTopTracksGridView: NSView {
 
     func preferredHeight(width W: CGFloat, scale s: CGFloat) -> CGFloat {
         guard !tracks.isEmpty else { return 0 }
-        let m = metrics(width: W, scale: s)
+        let effW = targetReflowWidth ?? W
+        let m = metrics(width: effW, scale: s)
         let rowCount = Int(ceil(Double(tracks.count) / Double(m.cols)))
         return CGFloat(rowCount) * m.rowH + CGFloat(max(0, rowCount - 1)) * m.gapY
     }
@@ -2168,72 +2220,95 @@ private final class AppKitTopTracksGridView: NSView {
     override func layout() {
         super.layout()
         guard bounds.width > 20, !tracks.isEmpty else { return }
-        let m = metrics(width: bounds.width, scale: uiScale)
-        let colsChanged = lastCols > 0 && lastCols != m.cols
-        lastCols = m.cols
-
-        if colsChanged {
-            let now = CACurrentMediaTime()
-            var anims: [Int: FrameAnim] = [:]
-            for i in 0 ..< tracks.count {
-                let target = targetRect(for: i, metrics: m)
-                let existing = reflowAnims[i]
-                let vx = existing.map { spring.sample(from: $0.start.origin.x, to: $0.target.origin.x, velocity: $0.velX, elapsed: now - $0.startTime).velocity } ?? 0
-                let vy = existing.map { spring.sample(from: $0.start.origin.y, to: $0.target.origin.y, velocity: $0.velY, elapsed: now - $0.startTime).velocity } ?? 0
-                let vw = existing.map { spring.sample(from: $0.start.size.width, to: $0.target.size.width, velocity: $0.velW, elapsed: now - $0.startTime).velocity } ?? 0
-                let vh = existing.map { spring.sample(from: $0.start.size.height, to: $0.target.size.height, velocity: $0.velH, elapsed: now - $0.startTime).velocity } ?? 0
-                let startRect: NSRect = if let ex = existing {
-                    NSRect(
-                        x: spring.sample(from: ex.start.origin.x, to: ex.target.origin.x, velocity: ex.velX, elapsed: now - ex.startTime).value,
-                        y: spring.sample(from: ex.start.origin.y, to: ex.target.origin.y, velocity: ex.velY, elapsed: now - ex.startTime).value,
-                        width: spring.sample(from: ex.start.size.width, to: ex.target.size.width, velocity: ex.velW, elapsed: now - ex.startTime).value,
-                        height: spring.sample(from: ex.start.size.height, to: ex.target.size.height, velocity: ex.velH, elapsed: now - ex.startTime).value,
-                    )
-                } else {
-                    rows[i].frame
-                }
-                anims[i] = FrameAnim(start: startRect, target: target, velX: vx, velY: vy, velW: vw, velH: vh, startTime: now)
-            }
-            reflowAnims = anims
-            if reflowLink == nil, window != nil {
-                let link = displayLink(target: animProxy, selector: #selector(AnimProxy.tick(_:)))
-                link.add(to: .main, forMode: .common)
-                reflowLink = link
-            }
-            return
-        }
-
         if reflowLink != nil {
-            let now = CACurrentMediaTime()
-            var updated = reflowAnims
-            for i in 0 ..< tracks.count {
-                let target = targetRect(for: i, metrics: m)
-                if let ex = updated[i] {
-                    let sx = spring.sample(from: ex.start.origin.x, to: ex.target.origin.x, velocity: ex.velX, elapsed: now - ex.startTime)
-                    let sy = spring.sample(from: ex.start.origin.y, to: ex.target.origin.y, velocity: ex.velY, elapsed: now - ex.startTime)
-                    let sw = spring.sample(from: ex.start.size.width, to: ex.target.size.width, velocity: ex.velW, elapsed: now - ex.startTime)
-                    let sh = spring.sample(from: ex.start.size.height, to: ex.target.size.height, velocity: ex.velH, elapsed: now - ex.startTime)
-                    updated[i] = FrameAnim(
-                        start: NSRect(x: sx.value, y: sy.value, width: sw.value, height: sh.value),
-                        target: target,
-                        velX: sx.velocity, velY: sy.velocity, velW: sw.velocity, velH: sh.velocity,
-                        startTime: now,
-                    )
-                } else {
-                    updated[i] = FrameAnim(start: rows[i].frame, target: target, startTime: now)
-                }
-            }
-            reflowAnims = updated
+            // Keep active spring flying straight to final destination without restarting every frame.
             return
         }
+        let effW = targetReflowWidth ?? bounds.width
+        let desiredCols = computeCols(width: effW, scale: uiScale)
+        if lastCols > 0 && desiredCols != lastCols && window != nil {
+            startReflow(toWidth: effW, cols: desiredCols)
+            return
+        }
+        applyRowsLayout(cols: desiredCols, width: bounds.width)
+    }
 
+    /// Rearranges tiles directly to the destination column count (never visiting intermediate
+    /// counts during panel slides) with a gentle ripple stagger, calm near-critical spring, and
+    /// subtle opacity dip on rows changing lanes so crossings read softly and cleanly.
+    private func startReflow(toWidth width: CGFloat, cols: Int) {
+        let now = CACurrentMediaTime()
+        let prevCols = lastCols > 0 ? lastCols : cols
+        lastCols = cols
+        clearHover()
+
+        let m = metrics(width: width, scale: uiScale, colsOverride: cols)
+        var anims: [Int: RowAnim] = [:]
+        var staggerOrder = 0
+
+        for i in 0 ..< tracks.count {
+            let target = targetRect(for: i, metrics: m)
+            let prevRow = i / prevCols
+            let nextRow = i / cols
+            let changesRow = prevRow != nextRow
+
+            let ex = reflowAnims[i]
+            let startRect: NSRect
+            let vx: CGFloat, vy: CGFloat, vw: CGFloat, vh: CGFloat
+            if let ex {
+                let elapsed = max(0, now - ex.startTime - ex.delay)
+                let sx = spring.sample(from: ex.start.origin.x, to: ex.target.origin.x, velocity: ex.velX, elapsed: elapsed)
+                let sy = spring.sample(from: ex.start.origin.y, to: ex.target.origin.y, velocity: ex.velY, elapsed: elapsed)
+                let sw = spring.sample(from: ex.start.size.width, to: ex.target.size.width, velocity: ex.velW, elapsed: elapsed)
+                let sh = spring.sample(from: ex.start.size.height, to: ex.target.size.height, velocity: ex.velH, elapsed: elapsed)
+                startRect = NSRect(x: sx.value, y: sy.value, width: sw.value, height: sh.value)
+                vx = sx.velocity; vy = sy.velocity; vw = sw.velocity; vh = sh.velocity
+            } else {
+                startRect = rows[i].frame
+                vx = 0; vy = 0; vw = 0; vh = 0
+            }
+
+            let delay: CFTimeInterval = changesRow ? Double(min(staggerOrder, 7)) * 0.016 : 0
+            if changesRow { staggerOrder += 1 }
+            // Keep stationary anchor rows slightly above lane-jumping rows during flight.
+            rows[i].layer?.zPosition = changesRow ? 0 : 1
+            anims[i] = RowAnim(
+                start: startRect,
+                target: target,
+                velX: vx,
+                velY: vy,
+                velW: vw,
+                velH: vh,
+                startTime: now,
+                delay: delay,
+                changesRow: changesRow,
+            )
+        }
+
+        reflowAnims = anims
+        if reflowLink == nil, window != nil {
+            let link = displayLink(target: animProxy, selector: #selector(AnimProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            reflowLink = link
+        }
+    }
+
+    private func applyRowsLayout(cols: Int, width: CGFloat) {
+        let m = metrics(width: width, scale: uiScale, colsOverride: cols)
+        lastCols = cols
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for i in 0 ..< tracks.count {
             let f = targetRect(for: i, metrics: m)
             if rows[i].frame != f {
-                rows[i].frame = f
+                if rows[i].frame.size == f.size {
+                    rows[i].setFrameOrigin(f.origin)
+                } else {
+                    rows[i].frame = f
+                }
             }
+            rows[i].alphaValue = 1
+            rows[i].layer?.zPosition = 0
         }
         CATransaction.commit()
     }
@@ -2242,34 +2317,57 @@ private final class AppKitTopTracksGridView: NSView {
         let now = CACurrentMediaTime()
         var allSettled = true
         var finished: [Int] = []
+
+        // Avoid nested CATransaction.begin()/commit() inside CADisplayLink on macOS 27 Tahoe.
+        let prevDisableActions = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prevDisableActions) }
         for (i, a) in reflowAnims where rows.indices.contains(i) {
-            let elapsed = now - a.startTime
+            let elapsed = now - a.startTime - a.delay
+            if elapsed < 0 {
+                allSettled = false
+                continue
+            }
             let sx = spring.sample(from: a.start.origin.x, to: a.target.origin.x, velocity: a.velX, elapsed: elapsed)
             let sy = spring.sample(from: a.start.origin.y, to: a.target.origin.y, velocity: a.velY, elapsed: elapsed)
             let sw = spring.sample(from: a.start.size.width, to: a.target.size.width, velocity: a.velW, elapsed: elapsed)
             let sh = spring.sample(from: a.start.size.height, to: a.target.size.height, velocity: a.velH, elapsed: elapsed)
-            let f = NSRect(x: sx.value.rounded(), y: sy.value.rounded(), width: max(80, sw.value.rounded()), height: max(20, sh.value.rounded()))
+            let f = NSRect(x: sx.value, y: sy.value, width: max(80, sw.value), height: max(20, sh.value))
             let cur = rows[i].frame
             if cur != f {
-                if cur.size == f.size {
+                if abs(cur.width - f.width) < 0.05 && abs(cur.height - f.height) < 0.05 {
                     rows[i].setFrameOrigin(f.origin)
                 } else {
                     rows[i].frame = f
                 }
             }
+            if a.changesRow {
+                // Smooth sine bell dip (1.0 -> 0.70 -> 1.0) during mid-flight crossing.
+                let progress = min(1.0, max(0.0, elapsed / 0.36))
+                let dip = 1.0 - 0.30 * sin(progress * .pi)
+                if abs(rows[i].alphaValue - dip) > 0.005 {
+                    rows[i].alphaValue = dip
+                }
+            }
             let settled = sx.settled && sy.settled && sw.settled && sh.settled
-            if settled || elapsed > 0.72 {
+            if settled || elapsed > 0.65 {
                 if rows[i].frame != a.target {
                     rows[i].frame = a.target
                 }
+                rows[i].alphaValue = 1
+                rows[i].layer?.zPosition = 0
                 finished.append(i)
             } else {
                 allSettled = false
             }
         }
+
         for i in finished { reflowAnims.removeValue(forKey: i) }
         if allSettled || reflowAnims.isEmpty {
             stopReflow()
+            if let width = targetReflowWidth ?? (bounds.width > 20 ? bounds.width : nil) {
+                applyRowsLayout(cols: computeCols(width: width, scale: uiScale), width: width)
+            }
         }
     }
 
@@ -2277,6 +2375,13 @@ private final class AppKitTopTracksGridView: NSView {
         reflowLink?.invalidate()
         reflowLink = nil
         reflowAnims.removeAll()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for row in rows {
+            if row.alphaValue != 1 { row.alphaValue = 1 }
+            row.layer?.zPosition = 0
+        }
+        CATransaction.commit()
     }
 
     override func updateTrackingAreas() {

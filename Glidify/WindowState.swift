@@ -69,7 +69,7 @@ final class WindowState {
     var isAutoCollapseSuspendedForInspector = false
     var manualSidebarOverrideWidth: CGFloat = 0
     var manualInspectorOverrideWidth: CGFloat = 0
-    var lastLayoutWidth: CGFloat = 0
+    @ObservationIgnored var lastLayoutWidth: CGFloat = 0
 
     var effectiveSidebarVisible: Bool {
         isSidebarVisible && !isSidebarAutoCollapsed

@@ -255,6 +255,10 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
                 width: width,
             )
         }
+        shell.onWindowWidthChanged = { [weak ws = windowState] width in
+            guard let ws, abs(ws.lastLayoutWidth - width) > 0.5 else { return }
+            ws.lastLayoutWidth = width
+        }
         shell.onCommitSidebarWidth = { [weak coordinator = context.coordinator] w in
             coordinator?.parent.onCommitSidebarWidth(w)
         }
@@ -1359,6 +1363,7 @@ final class AppKitPanelShellView: NSView {
     var onTierChanged: ((InspectorTier) -> Void)?
     var onUpdateReflowTopBar: ((CGFloat?, CGFloat?, Bool) -> Void)?
     var onAutoCollapseChanged: ((Bool, Bool, Bool, Bool, CGFloat) -> Void)?
+    var onWindowWidthChanged: ((CGFloat) -> Void)?
     private var lastReflowReservedW: CGFloat?
     private var lastReflowSearchW: CGFloat?
     private var lastTopBarCompact = false
@@ -1624,22 +1629,57 @@ final class AppKitPanelShellView: NSView {
         }
     }
 
+    private func parkedOriginX() -> CGFloat {
+        max(1600, bounds.width) + 200
+    }
+
+    private func parkedLibraryOriginX(width: CGFloat) -> CGFloat {
+        -max(width, 500) - 200
+    }
+
+    private func setContentHostParked(_ view: NSView, parked: Bool) {
+        if view.isHidden { view.isHidden = false }
+        if let ph = view as? ProfiledHostingView, ph.isParkedInactive != parked {
+            ph.isParkedInactive = parked
+        }
+        if parked {
+            let px = parkedOriginX()
+            if abs(view.frame.minX - px) > 0.5 {
+                view.setFrameOrigin(NSPoint(x: px, y: 0))
+            }
+        }
+        if view.alphaValue != 1 { view.alphaValue = 1 }
+        if view.layer?.opacity != 1 { view.layer?.opacity = 1 }
+    }
+
+    private func isContentHostActive(_ view: NSView) -> Bool {
+        guard !view.isHidden else { return false }
+        if let ph = view as? ProfiledHostingView, ph.isParkedInactive { return false }
+        return true
+    }
+
+    private func currentHostOpacity(_ view: NSView) -> Float {
+        if view.isHidden { return 0 }
+        if let ph = view as? ProfiledHostingView, ph.isParkedInactive {
+            return view.layer?.animation(forKey: "panelAlpha") != nil ? (view.layer?.presentation()?.opacity ?? 0) : 0
+        }
+        return view.layer?.presentation()?.opacity ?? view.layer?.opacity ?? 1
+    }
+
     private func syncContentVisibility() {
         let activeThree = activeNativeView
         let activeTwo = activeNativeTwoColView
         if let activeThree { flushPendingRefresh(for: activeThree) }
         if let activeTwo { flushPendingRefresh(for: activeTwo) }
         let hideTwoCol = isThreeColumn || activeTwo != nil
-        if twoColHost.isHidden != hideTwoCol { twoColHost.isHidden = hideTwoCol }
+        setContentHostParked(twoColHost, parked: hideTwoCol)
         for v in allNativeTwoColViews {
-            let hide = v !== activeTwo
-            if v.isHidden != hide { v.isHidden = hide }
+            setContentHostParked(v, parked: v !== activeTwo)
         }
         let hideThreeCol = !isThreeColumn || activeThree != nil
-        if threeColHost.isHidden != hideThreeCol { threeColHost.isHidden = hideThreeCol }
+        setContentHostParked(threeColHost, parked: hideThreeCol)
         for v in allNativeDetailViews {
-            let hide = v !== activeThree
-            if v.isHidden != hide { v.isHidden = hide }
+            setContentHostParked(v, parked: v !== activeThree)
         }
         if isThreeColumn {
             lastDisplayedContentView = activeThree ?? threeColHost
@@ -1660,15 +1700,13 @@ final class AppKitPanelShellView: NSView {
     ) {
         nativeFadeGeneration &+= 1
         let gen = nativeFadeGeneration
-        let outStartAlpha: Float = outgoing.isHidden ? 0 : (outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1)
-        let inStartAlpha: Float = incoming.isHidden ? 0 : (incoming.layer?.presentation()?.opacity ?? incoming.layer?.opacity ?? 0)
+        let outStartAlpha = currentHostOpacity(outgoing)
+        let inStartAlpha = currentHostOpacity(incoming)
 
         for v in allContentHosts() {
             v.layer?.removeAnimation(forKey: "panelAlpha")
             if v !== outgoing && v !== incoming {
-                v.isHidden = true
-                v.alphaValue = 1
-                v.layer?.opacity = 1
+                setContentHostParked(v, parked: true)
             }
         }
 
@@ -1678,6 +1716,8 @@ final class AppKitPanelShellView: NSView {
         applyFrame(incoming, targetFrame)
         outgoing.isHidden = false
         incoming.isHidden = false
+        (outgoing as? ProfiledHostingView)?.isParkedInactive = true
+        (incoming as? ProfiledHostingView)?.isParkedInactive = false
         outgoing.alphaValue = 0
         outgoing.layer?.opacity = 0
         incoming.alphaValue = 1
@@ -1709,8 +1749,7 @@ final class AppKitPanelShellView: NSView {
             guard let self, self.nativeFadeGeneration == gen else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            outgoing.alphaValue = 1
-            outgoing.layer?.opacity = 1
+            self.setContentHostParked(outgoing, parked: true)
             self.syncContentVisibility()
             CATransaction.commit()
         }
@@ -1816,8 +1855,15 @@ final class AppKitPanelShellView: NSView {
             || inspAuto != isInspectorAutoCollapsed
             || clearSide
             || clearInsp
-        guard flagsChanged || abs(width - lastNotifiedAutoWidth) > 12 else { return }
+        guard flagsChanged else {
+            if abs(width - lastNotifiedAutoWidth) > 0.5 {
+                lastNotifiedAutoWidth = width
+                onWindowWidthChanged?(width)
+            }
+            return
+        }
         lastNotifiedAutoWidth = width
+        onWindowWidthChanged?(width)
         pendingAutoCollapse = (sideAuto, inspAuto, clearSide, clearInsp, width)
         guard !autoCollapseScheduled else { return }
         autoCollapseScheduled = true
@@ -1933,6 +1979,7 @@ final class AppKitPanelShellView: NSView {
         if AppRenderLifecycle.shared.isPanelReflowing || pendingReflowFlag == true {
             scheduleReflowFlag(false)
         }
+        nativeStartpageView?.endPanelReflow()
     }
 
     private func pushReflowTopBarWidths(rightX: CGFloat) {
@@ -1968,8 +2015,11 @@ final class AppKitPanelShellView: NSView {
         let bothSettled = (leftSample.settled && rightSample.settled)
             || (now - min(left.startTime, right.startTime) > 0.72)
 
-        CATransaction.begin()
+        // Avoid nested CATransaction.begin()/commit() inside CADisplayLink: on macOS 27 Tahoe
+        // committing inside the tick triggers an eager NSDisplayCycleFlush + full layout pass.
+        let prevDisableActions = CATransaction.disableActions()
         CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prevDisableActions) }
         if bothSettled {
             applyFrame(sidebarHost, reflowTargetSidebarFrame)
             applyFrame(sidebarDivider, reflowTargetSidebarDivFrame)
@@ -1990,10 +2040,16 @@ final class AppKitPanelShellView: NSView {
             }
             sidebarHost.isHidden = !isSidebarVisible
             sidebarDivider.isHidden = !isSidebarVisible
-            // Keep inspectorHost unhidden offscreen at x=W (clipped by shell masksToBounds) so
-            // reopening avoids a ~41ms backing-store rebuild and upload; TimelineView pauses via state.
+            // Keep inspectorHost and libraryDrawerView unhidden offscreen (clipped by shell masksToBounds)
+            // so reopening avoids RenderBox IOSurface reallocation stalls (wait_for_allocations).
             inspectorHost.isHidden = false
-            libraryDrawerView.isHidden = !isThreeColumn
+            libraryDrawerView.isHidden = false
+            libraryHost.isParkedInactive = !isThreeColumn
+            if libraryDrawerView.alphaValue != 1 { libraryDrawerView.alphaValue = 1 }
+            if libraryDrawerView.layer?.opacity != 1 { libraryDrawerView.layer?.opacity = 1 }
+            if !isThreeColumn {
+                libraryDrawerView.setFrameOrigin(NSPoint(x: parkedLibraryOriginX(width: libraryDrawerView.frame.width), y: 0))
+            }
             syncContentVisibility()
         } else {
             let groupX = left.current.rounded()
@@ -2008,7 +2064,7 @@ final class AppKitPanelShellView: NSView {
             let sbLeadX = groupX - reflowSidebarW - reflowDivW
             applyFrame(sidebarHost, NSRect(x: sbLeadX, y: 0, width: reflowSidebarW, height: H))
             applyFrame(sidebarDivider, NSRect(x: sbLeadX + reflowSidebarW, y: 0, width: reflowDivW, height: H))
-            if !libraryDrawerView.isHidden {
+            if !libraryHost.isParkedInactive || reflowContentIsThreeColumn {
                 applyFrame(libraryDrawerView, NSRect(x: groupX, y: 0, width: reflowLibraryTotalW, height: H))
             }
             applyFrame(inspectorHost, NSRect(x: rightX, y: 0, width: reflowInspTotalW, height: H))
@@ -2046,7 +2102,6 @@ final class AppKitPanelShellView: NSView {
                 }
             }
         }
-        CATransaction.commit()
 
         // Defer cursor-rect rebuild slightly so the settle frame doesn't hitch by ~25ms.
         if bothSettled {
@@ -2131,6 +2186,11 @@ final class AppKitPanelShellView: NSView {
 
         if rightMoved {
             pushReflowTopBarWidths(rightX: curRight)
+        }
+        if !isThreeColumn && activeNativeTwoColView === nativeStartpageHost {
+            nativeStartpageView?.beginPanelReflow(targetWidth: targetTwoColFrame.width)
+        } else {
+            nativeStartpageView?.endPanelReflow()
         }
         scheduleReflowFlag(true)
         if contentDisplayLink == nil {
@@ -2436,7 +2496,9 @@ final class AppKitPanelShellView: NSView {
                     applyFrame(threeColHost, threeColFrame)
                 }
                 if libraryDrawerView.isHidden { libraryDrawerView.isHidden = false }
+                if libraryHost.isParkedInactive { libraryHost.isParkedInactive = false }
                 if libraryDrawerView.alphaValue != 1 { libraryDrawerView.alphaValue = 1 }
+                if libraryDrawerView.layer?.opacity != 1 { libraryDrawerView.layer?.opacity = 1 }
                 if libraryHost.isHidden { libraryHost.isHidden = false }
                 if libraryDivider.isHidden { libraryDivider.isHidden = false }
                 if libraryHost.alphaValue != 1 { libraryHost.alphaValue = 1 }
@@ -2453,7 +2515,14 @@ final class AppKitPanelShellView: NSView {
                     if twoColHost.alphaValue != 1 { twoColHost.alphaValue = 1 }
                     applyFrame(twoColHost, twoColFrame)
                 }
-                if !libraryDrawerView.isHidden { libraryDrawerView.isHidden = true }
+                if libraryDrawerView.isHidden { libraryDrawerView.isHidden = false }
+                if !libraryHost.isParkedInactive { libraryHost.isParkedInactive = true }
+                if libraryDrawerView.alphaValue != 1 { libraryDrawerView.alphaValue = 1 }
+                if libraryDrawerView.layer?.opacity != 1 { libraryDrawerView.layer?.opacity = 1 }
+                let px = parkedLibraryOriginX(width: libraryTotalW)
+                if abs(libraryDrawerView.frame.minX - px) > 0.5 {
+                    libraryDrawerView.setFrameOrigin(NSPoint(x: px, y: 0))
+                }
             }
 
             applyFrame(nowPlayingBarView, barFrame)
@@ -2494,6 +2563,9 @@ final class AppKitPanelShellView: NSView {
         }
         if switchedPane || isThreeColumn {
             libraryDrawerView.isHidden = false
+            libraryHost.isParkedInactive = false
+            if libraryDrawerView.alphaValue != 1 { libraryDrawerView.alphaValue = 1 }
+            if libraryDrawerView.layer?.opacity != 1 { libraryDrawerView.layer?.opacity = 1 }
         }
 
         let lockKey = ObjectIdentifier(cursorLockKey)
@@ -2508,7 +2580,16 @@ final class AppKitPanelShellView: NSView {
                     self.sidebarHost.isHidden = !self.isSidebarVisible
                     self.sidebarDivider.isHidden = !self.isSidebarVisible
                     self.inspectorHost.isHidden = false
-                    self.libraryDrawerView.isHidden = !self.isThreeColumn
+                    self.libraryDrawerView.isHidden = false
+                    self.libraryHost.isParkedInactive = !self.isThreeColumn
+                    self.libraryDrawerView.alphaValue = 1
+                    self.libraryDrawerView.layer?.opacity = 1
+                    if !self.isThreeColumn {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.libraryDrawerView.setFrameOrigin(NSPoint(x: self.parkedLibraryOriginX(width: self.libraryDrawerView.frame.width), y: 0))
+                        CATransaction.commit()
+                    }
                 }
                 if !switchedPane {
                     self.syncContentVisibility()
@@ -2525,10 +2606,17 @@ final class AppKitPanelShellView: NSView {
 
         if switchedPane {
             stopContentReflow()
+            let wasLibraryParked = isThreeColumn && (
+                libraryDrawerView.frame.minX < sidebarEndX - libraryTotalW - 1
+                    || libraryDrawerView.frame.minX > bounds.width
+            )
+            let libraryStartFrame: NSRect? = wasLibraryParked
+                ? NSRect(x: sidebarEndX - libraryTotalW, y: 0, width: libraryTotalW, height: H)
+                : nil
             let barMovedBySidebar = abs(sidebarHost.frame.minX - sidebarFrame.minX) > 1
             animateSpringPosition(sidebarHost, toFrame: sidebarFrame, spec: .sidebar)
             animateSpringPosition(sidebarDivider, toFrame: sidebarDivFrame, spec: .sidebar)
-            animateSpringPosition(libraryDrawerView, toFrame: libraryDrawerFrame, spec: .library)
+            animateSpringPosition(libraryDrawerView, toFrame: libraryDrawerFrame, fromFrame: libraryStartFrame, spec: .library)
             animateSpringPosition(inspectorHost, toFrame: inspectorFrame, spec: .inspector)
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .library)
             animateSpringPosition(actionsHost, toFrame: actionsFrame, spec: .inspector)
@@ -2588,26 +2676,26 @@ final class AppKitPanelShellView: NSView {
 
             // Simultaneous pure-GPU crossfade over continuous backdropHost while libraryDrawerView
             // glides smoothly in/out from the left edge as one solid piece (no blank dip, no slide).
-            let prevVisibleNative = allNativeDetailViews.first(where: { !$0.isHidden })
-            let prevVisibleTwo = allNativeTwoColViews.first(where: { !$0.isHidden })
+            let prevVisibleNative = allNativeDetailViews.first(where: { isContentHostActive($0) })
+            let prevVisibleTwo = allNativeTwoColViews.first(where: { isContentHostActive($0) })
             let fallbackOutgoing: NSView = isThreeColumn ? (prevVisibleTwo ?? twoColHost) : (prevVisibleNative ?? threeColHost)
             let incoming: NSView = isThreeColumn ? (activeNative ?? threeColHost) : (activeTwo ?? twoColHost)
             let outgoing: NSView = lastDisplayedContentView.flatMap({ $0 !== incoming ? $0 : nil }) ?? fallbackOutgoing
-            let outStartAlpha: Float = outgoing.isHidden ? 0 : (outgoing.layer?.presentation()?.opacity ?? outgoing.layer?.opacity ?? 1)
-            let inStartAlpha: Float = incoming.isHidden ? 0 : (incoming.layer?.presentation()?.opacity ?? incoming.layer?.opacity ?? 0)
+            let outStartAlpha = currentHostOpacity(outgoing)
+            let inStartAlpha = currentHostOpacity(incoming)
 
             for v in allContentHosts() { v.layer?.removeAnimation(forKey: "panelAlpha") }
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             for v in allContentHosts() where v !== outgoing && v !== incoming {
-                v.isHidden = true
-                v.alphaValue = 1
-                v.layer?.opacity = 1
+                setContentHostParked(v, parked: true)
             }
             outgoing.isHidden = false
             flushPendingRefresh(for: incoming)
             incoming.isHidden = false
+            (outgoing as? ProfiledHostingView)?.isParkedInactive = true
+            (incoming as? ProfiledHostingView)?.isParkedInactive = false
             outgoing.alphaValue = 0
             outgoing.layer?.opacity = 0
             incoming.alphaValue = 1
@@ -2640,9 +2728,7 @@ final class AppKitPanelShellView: NSView {
                 guard let self, self.animationGeneration == gen else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                outgoing.isHidden = true
-                outgoing.alphaValue = 1
-                outgoing.layer?.opacity = 1
+                self.setContentHostParked(outgoing, parked: true)
                 self.syncContentVisibility()
                 CATransaction.commit()
                 ScrollCursorLock.shared.setScrolling(false, key: lockKey, window: self.window)
@@ -2771,15 +2857,27 @@ final class AppKitPanelShellView: NSView {
     private func animateSpringPosition(
         _ view: NSView,
         toFrame targetFrame: NSRect,
+        fromFrame: NSRect? = nil,
         spec: AppKitPanelMetrics.SpringSpec,
     ) {
         guard let layer = view.layer else {
             view.frame = targetFrame
             return
         }
-        let startPos = layer.presentation()?.position ?? layer.position
-        layer.removeAnimation(forKey: "panelPos")
-        layer.removeAnimation(forKey: "panelAlpha")
+        let startPos: NSPoint
+        if let fromFrame {
+            layer.removeAnimation(forKey: "panelPos")
+            layer.removeAnimation(forKey: "panelAlpha")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            view.frame = fromFrame
+            startPos = layer.position
+            CATransaction.commit()
+        } else {
+            startPos = layer.presentation()?.position ?? layer.position
+            layer.removeAnimation(forKey: "panelPos")
+            layer.removeAnimation(forKey: "panelAlpha")
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2828,6 +2926,16 @@ enum HostLayoutProfiler {
 
 class ProfiledHostingView: NSHostingView<AnyView> {
     var profileName = "host"
+    var isParkedInactive = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isParkedInactive else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        isParkedInactive ? [] : super.accessibilityChildren()
+    }
 
     override func layout() {
         guard HostLayoutProfiler.enabled else {
@@ -2838,7 +2946,7 @@ class ProfiledHostingView: NSHostingView<AnyView> {
         super.layout()
         let ms = (CACurrentMediaTime() - t0) * 1000
         if ms >= 0.5 {
-            HostLayoutProfiler.record(isHidden ? profileName + "(hidden)" : profileName, ms)
+            HostLayoutProfiler.record(isHidden || isParkedInactive ? profileName + "(hidden)" : profileName, ms)
         }
     }
 }

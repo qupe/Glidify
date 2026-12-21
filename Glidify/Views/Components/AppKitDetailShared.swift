@@ -30,11 +30,11 @@ struct SeekRewindEvent: Equatable {
 }
 
 extension NSView {
-    /// True if this view or any ancestor in the view hierarchy is hidden.
+    /// True if this view or any ancestor in the view hierarchy is hidden or parked offscreen/transparent.
     var isEffectivelyHidden: Bool {
         var cur: NSView? = self
         while let v = cur {
-            if v.isHidden { return true }
+            if v.isHidden || (v as? ProfiledHostingView)?.isParkedInactive == true { return true }
             cur = v.superview
         }
         return false
