@@ -197,7 +197,9 @@ struct NowPlayingInspector: View {
     }
 
     private var upNext: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let rows = upNextRows.enumerated().map { (id: $0.element.entry.uid ?? String($0.offset), next: $0.element) }
+        let queueSignature = rows.map(\.id).joined(separator: "|")
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("inspector.up_next")
                     .font(.headline)
@@ -205,26 +207,33 @@ struct NowPlayingInspector: View {
                 Text(localizedNumberString("metadata.tracks", player.queueEntries.nextTracks.count))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+                    .animation(.easeInOut(duration: 0.22), value: player.queueEntries.nextTracks.count)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
 
-            VStack(spacing: 2) {
-                ForEach(upNextRows.enumerated().map { (id: $0.element.entry.uid ?? String($0.offset), next: $0.element) }, id: \.id) { item in
-                    let next = item.next
-                    Button {
-                        if let message = next.track.unplayableMessage {
-                            playbackViewModel.errorMessage = message
-                        } else {
-                            playbackViewModel.play(queueRow: next.row)
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 2) {
+                    ForEach(rows, id: \.id) { item in
+                        let next = item.next
+                        Button {
+                            if let message = next.track.unplayableMessage {
+                                playbackViewModel.errorMessage = message
+                            } else {
+                                playbackViewModel.play(queueRow: next.row)
+                            }
+                        } label: {
+                            UpNextRow(track: next.track)
                         }
-                    } label: {
-                        UpNextRow(track: next.track)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .id(queueSignature)
+                .transition(.opacity)
             }
             .padding(.horizontal, 14)
+            .animation(.easeInOut(duration: 0.26), value: queueSignature)
         }
     }
 }

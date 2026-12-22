@@ -33,6 +33,8 @@ struct NowPlayingBarView: View {
     @State private var isHoveringMenu = false
     @State private var optimisticIsPlaying: Bool?
     @State private var optimisticGeneration = 0
+    @State private var shuffleBounceCount = 0
+    @State private var repeatBounceCount = 0
     @State private var containerWidth: CGFloat = 1040
 
     private var responsiveMaxBarWidth: CGFloat {
@@ -371,7 +373,9 @@ struct NowPlayingBarView: View {
             } label: {
                 Image(systemName: effectiveIsPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 23 * s, weight: .semibold))
+                    .offset(x: effectiveIsPlaying ? 0 : 1.2)
                     .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                    .animation(.spring(response: 0.28, dampingFraction: 0.78), value: effectiveIsPlaying)
             }
             .buttonStyle(BarControlButtonStyle(size: (42 * s).rounded()))
             .dockMagnify()
@@ -400,11 +404,18 @@ struct NowPlayingBarView: View {
 
     private var shuffleToggle: some View {
         Button {
+            if !playbackViewModel.isShuffleEnabled { shuffleBounceCount += 1 }
             playbackViewModel.toggleShuffle()
         } label: {
-            Image(systemName: "shuffle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(playbackViewModel.isShuffleEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            MorphingSymbolView(
+                symbolName: "shuffle",
+                pointSize: 14,
+                weight: playbackViewModel.isShuffleEnabled ? .bold : .regular,
+                tint: playbackViewModel.isShuffleEnabled ? .white : NSColor.labelColor.withAlphaComponent(0.54),
+                effect: .none,
+                triggerToken: shuffleBounceCount,
+            )
+            .frame(width: 26, height: 26)
         }
         .buttonStyle(BarControlButtonStyle(size: 34, isActive: playbackViewModel.isShuffleEnabled))
         .disabled(!hasPlayback || !playbackViewModel.canShuffle)
@@ -421,10 +432,15 @@ struct NowPlayingBarView: View {
         return Button {
             playbackViewModel.cycleRepeat()
         } label: {
-            Image(systemName: mode == .track ? "repeat.1" : "repeat")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(mode == .off ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
-                .contentTransition(.symbolEffect(.replace))
+            MorphingSymbolView(
+                symbolName: mode == .track ? "repeat.1" : "repeat",
+                pointSize: 14,
+                weight: mode == .off ? .regular : .bold,
+                tint: mode == .off ? NSColor.labelColor.withAlphaComponent(0.54) : .white,
+                effect: .none,
+                triggerToken: repeatBounceCount,
+            )
+            .frame(width: 26, height: 26)
         }
         .buttonStyle(BarControlButtonStyle(size: 34, isActive: mode != .off))
         // Greyed out only where it would switch repeat on and cannot: a radio. Once on, as

@@ -283,12 +283,12 @@
 "preferences.accent.blue" = "Blau";
 "preferences.accent.purple" = "Violett";
 "preferences.accent.amber" = "Bernstein";
-"preferences.bar_tint" = "Leistentönung";
-"preferences.bar_tint.standard" = "Standard";
-"preferences.bar_tint.horizon" = "Verlauf";
-"preferences.bar_tint.aura" = "Aura";
-"preferences.bar_tint.liquid_glass" = "Glas";
+"preferences.bar_tint.enabled" = "Wiedergabeleiste nach Cover färben";
+"preferences.bar_tint" = "Tönungsstil";
 "preferences.bar_tint.prism" = "Prisma";
+"preferences.bar_tint.aura" = "Aura";
+"preferences.bar_tint.horizon" = "Verlauf";
+"preferences.bar_tint.liquid_glass" = "Glas";
 "preferences.scale" = "Oberflächengröße";
 "preferences.scale.reset" = "Zurücksetzen";
 "preferences.startpage.section" = "Startseite";

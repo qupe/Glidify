@@ -77,23 +77,22 @@ final class AccentColorState {
 }
 
 enum NowPlayingBarTintStyle: String, CaseIterable, Identifiable {
-    case standard
-    case horizon
-    case aura
-    case liquidGlass
     case prism
+    case aura
+    case horizon
+    case liquidGlass
 
     static let storageKey = "nowPlayingBarTintStyle"
+    static let enabledStorageKey = "nowPlayingBarTintEnabled"
 
     var id: Self { self }
 
     var titleKey: LocalizedStringKey {
         switch self {
-        case .standard: "preferences.bar_tint.standard"
-        case .horizon: "preferences.bar_tint.horizon"
-        case .aura: "preferences.bar_tint.aura"
-        case .liquidGlass: "preferences.bar_tint.liquid_glass"
         case .prism: "preferences.bar_tint.prism"
+        case .aura: "preferences.bar_tint.aura"
+        case .horizon: "preferences.bar_tint.horizon"
+        case .liquidGlass: "preferences.bar_tint.liquid_glass"
         }
     }
 }
@@ -103,14 +102,32 @@ enum NowPlayingBarTintStyle: String, CaseIterable, Identifiable {
 final class NowPlayingBarAppearanceState {
     static let shared = NowPlayingBarAppearanceState()
 
+    var isTintEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isTintEnabled, forKey: NowPlayingBarTintStyle.enabledStorageKey)
+        }
+    }
+
     var tintStyle: NowPlayingBarTintStyle {
         didSet {
             UserDefaults.standard.set(tintStyle.rawValue, forKey: NowPlayingBarTintStyle.storageKey)
         }
     }
 
+    var effectiveTintStyle: NowPlayingBarTintStyle? {
+        isTintEnabled ? tintStyle : nil
+    }
+
     private init() {
-        let raw = UserDefaults.standard.string(forKey: NowPlayingBarTintStyle.storageKey)
-        tintStyle = raw.flatMap(NowPlayingBarTintStyle.init(rawValue:)) ?? .liquidGlass
+        let defaults = UserDefaults.standard
+        let raw = defaults.string(forKey: NowPlayingBarTintStyle.storageKey)
+        if let savedEnabled = defaults.object(forKey: NowPlayingBarTintStyle.enabledStorageKey) as? Bool {
+            isTintEnabled = savedEnabled
+        } else if raw == "standard" {
+            isTintEnabled = false
+        } else {
+            isTintEnabled = true
+        }
+        tintStyle = raw.flatMap(NowPlayingBarTintStyle.init(rawValue:)) ?? .prism
     }
 }

@@ -50,6 +50,10 @@ final class PlaybackViewModel {
     /// position is an equal write, which the lists that mark the playing row do not hear; a
     /// pause, a change of shuffle or a length arriving still reach them, once each.
     private var shown: ShownPlayback?
+    private var optimisticShuffle: Bool?
+    private var optimisticShuffleGen: UInt64 = 0
+    private var optimisticRepeatMode: RepeatMode?
+    private var optimisticRepeatGen: UInt64 = 0
 
     private struct ShownPlayback: Equatable {
         var trackUri: String
@@ -531,11 +535,11 @@ final class PlaybackViewModel {
     private var draggedVolumeLockUntil: Date = .distantPast
 
     var isShuffleEnabled: Bool {
-        activeSource == .local ? localShuffle : (shown?.shuffle ?? false)
+        activeSource == .local ? localShuffle : (optimisticShuffle ?? shown?.shuffle ?? false)
     }
 
     var repeatMode: RepeatMode {
-        activeSource == .local ? localRepeatMode : (shown?.repeatMode ?? .off)
+        activeSource == .local ? localRepeatMode : (optimisticRepeatMode ?? shown?.repeatMode ?? .off)
     }
 
     /// Whether the client has completed at least one usable initialization: the session that
@@ -1617,7 +1621,22 @@ final class PlaybackViewModel {
             }
             return
         }
-        sendTransportCommand(.shuffle(enabled))
+        optimisticShuffleGen &+= 1
+        let gen = optimisticShuffleGen
+        optimisticShuffle = enabled
+        let accepted = sendTransportCommand(.shuffle(enabled), declined: { [weak self] _ in
+            guard let self, self.optimisticShuffleGen == gen else { return }
+            self.optimisticShuffle = nil
+        })
+        if !accepted {
+            optimisticShuffle = nil
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, self.optimisticShuffleGen == gen else { return }
+            self.optimisticShuffle = nil
+        }
     }
 
     /// Steps repeat on to its next mode; see `RepeatMode.next`.
@@ -1626,7 +1645,23 @@ final class PlaybackViewModel {
             localRepeatMode = localRepeatMode.next
             return
         }
-        sendTransportCommand(.repeatMode(repeatMode.next))
+        let next = repeatMode.next
+        optimisticRepeatGen &+= 1
+        let gen = optimisticRepeatGen
+        optimisticRepeatMode = next
+        let accepted = sendTransportCommand(.repeatMode(next), declined: { [weak self] _ in
+            guard let self, self.optimisticRepeatGen == gen else { return }
+            self.optimisticRepeatMode = nil
+        })
+        if !accepted {
+            optimisticRepeatMode = nil
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, self.optimisticRepeatGen == gen else { return }
+            self.optimisticRepeatMode = nil
+        }
     }
 
     /// Whether Next goes anywhere; see `PlaybackState.canSkipNext`.
@@ -2162,13 +2197,20 @@ final class PlaybackViewModel {
         // Connect snapshots carry these as signed 64-bit integers, so do not let a malformed
         // one turn a narrowing conversion into a process trap.
         let reportedDurationMs = Self.playbackMilliseconds(state.durationMs).flatMap { $0 > 0 ? $0 : nil }
+        let resolvedRepeat: RepeatMode = .init(context: state.repeatContext, track: state.repeatTrack)
+        if let opt = optimisticShuffle, opt == state.shuffle {
+            optimisticShuffle = nil
+        }
+        if let opt = optimisticRepeatMode, opt == resolvedRepeat {
+            optimisticRepeatMode = nil
+        }
         shown = ShownPlayback(
             trackUri: state.trackUri,
             trackId: SpotifyURI.trackId(from: state.trackUri),
             isPlaying: state.isPlaying,
             durationMs: reportedDurationMs ?? (trackChanged ? 0 : trackDurationMs),
             shuffle: state.shuffle,
-            repeatMode: .init(context: state.repeatContext, track: state.repeatTrack),
+            repeatMode: resolvedRepeat,
             canSkipNext: state.canSkipNext,
             canShuffle: state.canShuffle,
             canRepeat: state.canRepeat,

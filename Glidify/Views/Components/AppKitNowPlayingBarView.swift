@@ -60,6 +60,7 @@ final class AppKitNowPlayingBarView: NSView {
     private let artworkRimLayer = CAShapeLayer()
     private let artworkRimMask = CAGradientLayer()
     private var currentTintPalette: [NSColor] = [.clear, .clear, .clear]
+    private var hasObservedTintState = false
     private var lastTintStyle: NowPlayingBarTintStyle?
     private var lastTintIsDark: Bool?
     private var glassTintAnimActive = false
@@ -74,11 +75,11 @@ final class AppKitNowPlayingBarView: NSView {
 
     // Left transport group
     private let transportGroup = FlippedView()
-    private let shuffleBtn = DockIconButton(size: 34)
+    private let shuffleBtn = DockIconButton(size: 34, useSymbolMorph: true)
     private let prevBtn = DockIconButton(size: 34)
-    private let playPauseBtn = DockIconButton(size: 42)
+    private let playPauseBtn = DockIconButton(size: 42, useSymbolMorph: true)
     private let nextBtn = DockIconButton(size: 34)
-    private let repeatBtn = DockIconButton(size: 34)
+    private let repeatBtn = DockIconButton(size: 34, useSymbolMorph: true)
 
     // Center group
     private let centerGroup = FlippedView()
@@ -148,6 +149,10 @@ final class AppKitNowPlayingBarView: NSView {
     private var dragVolume: Double = 0
     private var optimisticIsPlaying: Bool?
     private var optimisticGeneration: UInt64 = 0
+    private var lastShuffleEnabled: Bool?
+    private var shuffleBounceToken = 0
+    private var lastRepeatMode: RepeatMode?
+    private var repeatBounceToken = 0
     private var showPlaylistAddedSuccess = false
     private var currentArtworkKey: String?
     private var currentArtworkURLString: String?
@@ -853,6 +858,7 @@ final class AppKitNowPlayingBarView: NSView {
             _ = AppRenderLifecycle.shared.isPanelReflowing
             _ = UIScaleState.shared.scale
             _ = AccentColorState.shared.option
+            _ = NowPlayingBarAppearanceState.shared.isTintEnabled
             _ = NowPlayingBarAppearanceState.shared.tintStyle
             _ = NetworkMonitor.shared.isOnline
             _ = SleepTimerController.shared.mode
@@ -878,12 +884,13 @@ final class AppKitNowPlayingBarView: NSView {
         let accent = NSColor(accentSwiftUI)
         seekSlider.setAccent(accentSwiftUI)
         volumeSlider.setAccent(accentSwiftUI)
-        let tintStyle = NowPlayingBarAppearanceState.shared.tintStyle
-        if let prevStyle = lastTintStyle, (prevStyle != tintStyle || lastTintIsDark != isDark) {
+        let tintStyle = NowPlayingBarAppearanceState.shared.effectiveTintStyle
+        if hasObservedTintState, (lastTintStyle != tintStyle || lastTintIsDark != isDark) {
             lastTintStyle = tintStyle
             lastTintIsDark = isDark
             applyArtworkTintColors(currentTintPalette, isDark: isDark, animated: true)
         } else {
+            hasObservedTintState = true
             lastTintStyle = tintStyle
             lastTintIsDark = isDark
         }
@@ -894,14 +901,21 @@ final class AppKitNowPlayingBarView: NSView {
         }
 
         // Transport
+        if let prevShuffle = lastShuffleEnabled, !prevShuffle, vm.isShuffleEnabled {
+            shuffleBounceToken &+= 1
+        }
+        lastShuffleEnabled = vm.isShuffleEnabled
         shuffleBtn.configure(
             symbol: Self.symShuffle,
+            symbolName: "shuffle",
             pointSize: 14,
-            weight: .medium,
-            tint: vm.isShuffleEnabled ? accent : .labelColor,
-            isActive: vm.isShuffleEnabled,
+            weight: vm.isShuffleEnabled ? .bold : .regular,
+            tint: vm.isShuffleEnabled ? accent : .labelColor.withAlphaComponent(0.54),
+            isActive: false,
             accentColor: accent,
             isEnabled: hasPlayback && vm.canShuffle,
+            animateSymbolTransition: true,
+            bounceToken: shuffleBounceToken,
         )
         shuffleBtn.toolTip = String(localized: vm.canShuffle ? (vm.isShuffleEnabled ? "shuffle.disable" : "shuffle.enable") : "shuffle.unavailable")
 
@@ -917,6 +931,7 @@ final class AppKitNowPlayingBarView: NSView {
 
         playPauseBtn.configure(
             symbol: isPlaying ? Self.symPause : Self.symPlay,
+            symbolName: isPlaying ? "pause.fill" : "play.fill",
             pointSize: 23 * s,
             weight: .semibold,
             tint: .labelColor,
@@ -924,6 +939,7 @@ final class AppKitNowPlayingBarView: NSView {
             accentColor: accent,
             isEnabled: true,
             animateSymbolTransition: true,
+            opticalOffsetX: isPlaying ? 0 : 1.2,
         )
         playPauseBtn.setAccessibilityIdentifier(isPlaying ? "action.pause" : "action.play")
         playPauseBtn.toolTip = String(localized: isPlaying ? "action.pause" : "action.play")
@@ -941,12 +957,15 @@ final class AppKitNowPlayingBarView: NSView {
         let rMode = vm.repeatMode
         repeatBtn.configure(
             symbol: rMode == .track ? Self.symRepeatOne : Self.symRepeat,
+            symbolName: rMode == .track ? "repeat.1" : "repeat",
             pointSize: 14,
-            weight: .medium,
-            tint: rMode == .off ? .labelColor : accent,
-            isActive: rMode != .off,
+            weight: rMode == .off ? .regular : .bold,
+            tint: rMode == .off ? .labelColor.withAlphaComponent(0.54) : accent,
+            isActive: false,
             accentColor: accent,
             isEnabled: hasPlayback && (rMode != .off || vm.canRepeat),
+            animateSymbolTransition: true,
+            bounceToken: repeatBounceToken,
         )
 
         // Track metadata & error
@@ -1261,7 +1280,7 @@ final class AppKitNowPlayingBarView: NSView {
 
     private func applyArtworkTintColors(_ palette: [NSColor], isDark: Bool, animated: Bool) {
         currentTintPalette = palette
-        let style = NowPlayingBarAppearanceState.shared.tintStyle
+        let style = NowPlayingBarAppearanceState.shared.effectiveTintStyle
         let hasColor = palette.contains(where: { $0.alphaComponent > 0.01 })
         let c0 = palette.first ?? .clear
         let c1 = palette.count > 1 ? palette[1] : c0
@@ -1450,7 +1469,7 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func updatePrismMotion(isPlaying: Bool, pillW: CGFloat, pillH: CGFloat) {
-        let shouldAnimate = NowPlayingBarAppearanceState.shared.tintStyle == .prism
+        let shouldAnimate = NowPlayingBarAppearanceState.shared.effectiveTintStyle == .prism
             && window != nil
             && pillW > 60
             && pillH > 20
@@ -1459,70 +1478,125 @@ final class AppKitNowPlayingBarView: NSView {
             stopPrismAnimations()
             return
         }
+        let restLocations: [NSNumber] = [0.0, 0.24, 0.52, 0.78, 1.0]
         if isPlaying {
             guard !isPrismAnimating else { return }
             isPrismAnimating = true
+
+            // Build C-infinity sinusoidal cycles starting at exact current presentation offset (zero 1-frame jump on Play).
+            let makeSineValues: (CGFloat, CGFloat) -> [CGFloat] = { cur, amp in
+                guard abs(amp) > 0.001 else { return [0, 0] }
+                let clamped = max(-1.0, min(1.0, Double(cur / amp)))
+                let phase = abs(cur) < 0.25 ? 0.0 : asin(clamped)
+                let steps = 24
+                return (0 ... steps).map { i in
+                    let angle = phase + (Double(i) / Double(steps)) * 2.0 * .pi
+                    return CGFloat(sin(angle)) * amp
+                }
+            }
+
             let addDrift: (CAGradientLayer, CGFloat, CGFloat, CFTimeInterval) -> Void = { pool, dx, dy, duration in
-                let curX = pool.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0
-                let curY = pool.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
+                let pt = pool.presentation()?.transform ?? pool.transform
+                let curX = pt.m41
+                let curY = pt.m42
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 pool.removeAnimation(forKey: "prismDriftX")
                 pool.removeAnimation(forKey: "prismDriftY")
                 pool.removeAnimation(forKey: "prismSettleX")
                 pool.removeAnimation(forKey: "prismSettleY")
-                let ax = CABasicAnimation(keyPath: "transform.translation.x")
-                ax.fromValue = curX == 0 ? -dx : curX
-                ax.toValue = dx
-                ax.duration = duration
-                ax.autoreverses = true
+                pool.transform = CATransform3DIdentity
+                CATransaction.commit()
+
+                let ax = CAKeyframeAnimation(keyPath: "transform.translation.x")
+                ax.values = makeSineValues(curX, dx)
+                ax.duration = duration * 2.0
                 ax.repeatCount = .infinity
-                ax.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ax.calculationMode = .linear
                 pool.add(ax, forKey: "prismDriftX")
 
-                let ay = CABasicAnimation(keyPath: "transform.translation.y")
-                ay.fromValue = curY == 0 ? -dy : curY
-                ay.toValue = dy
-                ay.duration = duration * 0.73
-                ay.autoreverses = true
+                let ay = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                ay.values = makeSineValues(curY, dy)
+                ay.duration = duration * 1.46
                 ay.repeatCount = .infinity
-                ay.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ay.calculationMode = .linear
                 pool.add(ay, forKey: "prismDriftY")
             }
             addDrift(prismPoolA, max(28, pillW * 0.08), pillH * 0.16, 11.5)
             addDrift(prismPoolB, max(36, pillW * 0.10), -pillH * 0.18, 13.8)
             addDrift(prismPoolC, -max(26, pillW * 0.07), pillH * 0.15, 10.2)
 
+            let curLocs = (prismRibbonLayer.presentation()?.locations as? [NSNumber]) ?? restLocations
+            let curMid = curLocs.count >= 4 ? curLocs[2].doubleValue : 0.52
+            let ribAmp = 0.08
+            let ribPhase = abs(curMid - 0.52) < 0.002 ? 0.0 : asin(max(-1.0, min(1.0, (curMid - 0.52) / ribAmp)))
+            let ribSteps = 20
+            let ribValues: [[NSNumber]] = (0 ... ribSteps).map { i in
+                let wave = sin(ribPhase + (Double(i) / Double(ribSteps)) * 2.0 * .pi)
+                return [
+                    0.0,
+                    NSNumber(value: 0.24 + 0.06 * wave),
+                    NSNumber(value: 0.52 + ribAmp * wave),
+                    NSNumber(value: 0.78 + 0.06 * wave),
+                    1.0,
+                ]
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
-            let ribbon = CABasicAnimation(keyPath: "locations")
-            ribbon.fromValue = [0.0, 0.18, 0.44, 0.72, 1.0]
-            ribbon.toValue = [0.0, 0.30, 0.60, 0.84, 1.0]
-            ribbon.duration = 9.0
-            ribbon.autoreverses = true
+            prismRibbonLayer.removeAnimation(forKey: "prismRibbonSettle")
+            prismRibbonLayer.locations = restLocations
+            CATransaction.commit()
+            let ribbon = CAKeyframeAnimation(keyPath: "locations")
+            ribbon.values = ribValues
+            ribbon.duration = 18.0
             ribbon.repeatCount = .infinity
-            ribbon.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ribbon.calculationMode = .linear
             prismRibbonLayer.add(ribbon, forKey: "prismRibbonBreath")
         } else if isPrismAnimating {
-            // Gently settle back to rest on pause without freezing color transitions on paused skips.
+            // Read exact m41/m42 matrix translation and ease both pools and ribbon back cleanly (zero snap on Pause).
             isPrismAnimating = false
             for pool in [prismPoolA, prismPoolB, prismPoolC] {
-                let curX = pool.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0
-                let curY = pool.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
+                let pt = pool.presentation()?.transform ?? pool.transform
+                let curX = pt.m41
+                let curY = pt.m42
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 pool.removeAnimation(forKey: "prismDriftX")
                 pool.removeAnimation(forKey: "prismDriftY")
+                pool.removeAnimation(forKey: "prismSettleX")
+                pool.removeAnimation(forKey: "prismSettleY")
+                pool.transform = CATransform3DIdentity
+                CATransaction.commit()
+
                 let sx = CABasicAnimation(keyPath: "transform.translation.x")
                 sx.fromValue = curX
                 sx.toValue = 0
-                sx.duration = 0.8
+                sx.duration = 0.9
                 sx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 pool.add(sx, forKey: "prismSettleX")
 
                 let sy = CABasicAnimation(keyPath: "transform.translation.y")
                 sy.fromValue = curY
                 sy.toValue = 0
-                sy.duration = 0.8
+                sy.duration = 0.9
                 sy.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 pool.add(sy, forKey: "prismSettleY")
             }
+
+            let curLocs = (prismRibbonLayer.presentation()?.locations as? [NSNumber]) ?? restLocations
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
+            prismRibbonLayer.removeAnimation(forKey: "prismRibbonSettle")
+            prismRibbonLayer.locations = restLocations
+            CATransaction.commit()
+            let settle = CABasicAnimation(keyPath: "locations")
+            settle.fromValue = curLocs
+            settle.toValue = restLocations
+            settle.duration = 0.9
+            settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            prismRibbonLayer.add(settle, forKey: "prismRibbonSettle")
         }
     }
 
@@ -1535,6 +1609,7 @@ final class AppKitNowPlayingBarView: NSView {
             pool.removeAnimation(forKey: "prismSettleY")
         }
         prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
+        prismRibbonLayer.removeAnimation(forKey: "prismRibbonSettle")
     }
 
     private static func animateTrackTextSwap(on view: NSView) {
@@ -2361,9 +2436,12 @@ final class AppKitNowPlayingBarView: NSView {
 private final class DockIconButton: NSView {
     private static var cgImageCache: [String: CGImage] = [:]
 
+    private let useSymbolMorph: Bool
+    private let morphEffect: PlaybackSymbolEffect
     private let scaleLayer = CALayer()
     private let bgLayer = CALayer()
     private let iconLayer = CALayer()
+    private var morphImageView: PassThroughSymbolImageView?
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
@@ -2373,6 +2451,11 @@ private final class DockIconButton: NSView {
     private var lastSymKey = ""
     private var lastSymbolID: ObjectIdentifier?
     private var lastSymbol: NSImage?
+    private var lastMorphSymbolName: String?
+    private var lastMorphTintHex = ""
+    private var lastMorphConfigKey = ""
+    private var lastBounceToken: Int?
+    private var currentOpticalOffsetX: CGFloat = 0
     private var lastPointSize: CGFloat = 0
     private var lastWeight: NSFont.Weight = .regular
     private var lastTint: NSColor = .labelColor
@@ -2380,7 +2463,9 @@ private final class DockIconButton: NSView {
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
 
-    init(size: CGFloat) {
+    init(size: CGFloat, useSymbolMorph: Bool = false, morphEffect: PlaybackSymbolEffect = .none) {
+        self.useSymbolMorph = useSymbolMorph
+        self.morphEffect = morphEffect
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
         layer?.masksToBounds = false
@@ -2391,11 +2476,24 @@ private final class DockIconButton: NSView {
 
         bgLayer.cornerRadius = size * 0.5
         bgLayer.backgroundColor = NSColor.clear.cgColor
+        bgLayer.borderWidth = 0.75
+        bgLayer.borderColor = NSColor.clear.cgColor
         scaleLayer.addSublayer(bgLayer)
 
-        iconLayer.contentsGravity = .center
-        iconLayer.contentsScale = 2.0
-        scaleLayer.addSublayer(iconLayer)
+        if useSymbolMorph {
+            iconLayer.isHidden = true
+            let iv = PassThroughSymbolImageView(frame: bounds)
+            iv.imageScaling = .scaleNone
+            iv.isEditable = false
+            iv.wantsLayer = true
+            iv.layer?.masksToBounds = false
+            addSubview(iv)
+            morphImageView = iv
+        } else {
+            iconLayer.contentsGravity = .center
+            iconLayer.contentsScale = 2.0
+            scaleLayer.addSublayer(iconLayer)
+        }
     }
 
     required init?(coder _: NSCoder) {
@@ -2441,7 +2539,12 @@ private final class DockIconButton: NSView {
         bgLayer.frame = scaleLayer.bounds
         bgLayer.cornerRadius = min(bounds.width, bounds.height) * 0.5
         iconLayer.frame = scaleLayer.bounds
-        if lastPointSize > 0, abs(scale - lastRenderedScale) > 0.01 {
+        if let morphImageView {
+            if morphImageView.frame != bounds {
+                morphImageView.frame = bounds
+            }
+            morphImageView.layer?.transform = centeredMorphTransform()
+        } else if lastPointSize > 0, abs(scale - lastRenderedScale) > 0.01 {
             refreshSymbolForCurrentScale()
         }
         scaleLayer.transform = targetTransform()
@@ -2449,18 +2552,44 @@ private final class DockIconButton: NSView {
     }
 
     private func targetTransform() -> CATransform3D {
-        // Exact match with SwiftUI DockMagnifyModifier: scale(1.15) + offset(y: -2) (unflipped +2)
-        // and BarControlButtonStyle press scale(0.88).
-        let scale: CGFloat = isPressed ? 0.88 : (isHovered ? 1.15 : 1.0)
-        let dy: CGFloat = isHovered && !isPressed ? 2.0 : 0.0
+        // Softer press settle on morphing transport symbols so press + symbol transition never fight.
+        let pressedScale: CGFloat = useSymbolMorph ? 0.94 : 0.88
+        let hoverScale: CGFloat = useSymbolMorph ? 1.09 : 1.15
+        let scale: CGFloat = isPressed ? pressedScale : (isHovered ? hoverScale : 1.0)
+        let dy: CGFloat = isHovered && !isPressed ? 1.5 : 0.0
         guard scale != 1.0 || dy != 0.0 else { return CATransform3DIdentity }
         var t = CATransform3DMakeTranslation(0, dy, 0)
         t = CATransform3DScale(t, scale, scale, 1)
         return t
     }
 
+    private func centeredMorphTransform() -> CATransform3D {
+        guard let iv = morphImageView else { return CATransform3DIdentity }
+        let scale: CGFloat = isPressed ? 0.94 : (isHovered ? 1.09 : 1.0)
+        let dy: CGFloat = isHovered && !isPressed ? 1.5 : 0.0
+        let cx = iv.bounds.midX
+        let cy = iv.bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx + currentOpticalOffsetX, cy + dy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    private static func tintHexString(_ color: NSColor) -> String {
+        let rgb = color.usingColorSpace(.sRGB) ?? color
+        return String(
+            format: "%02x%02x%02x%02x",
+            Int((rgb.redComponent * 255).rounded()),
+            Int((rgb.greenComponent * 255).rounded()),
+            Int((rgb.blueComponent * 255).rounded()),
+            Int((rgb.alphaComponent * 255).rounded()),
+        )
+    }
+
     func configure(
         symbol: NSImage?,
+        symbolName: String? = nil,
         pointSize: CGFloat,
         weight: NSFont.Weight,
         tint: NSColor,
@@ -2468,27 +2597,108 @@ private final class DockIconButton: NSView {
         accentColor: NSColor,
         isEnabled: Bool,
         animateSymbolTransition: Bool = false,
+        opticalOffsetX: CGFloat = 0,
+        bounceToken: Int = 0,
     ) {
         let wasActive = self.isActive
+        let oldOffsetX = currentOpticalOffsetX
         self.isActive = isActive
         self.accentColor = accentColor
+        self.currentOpticalOffsetX = opticalOffsetX
         isControlEnabled = isEnabled
         lastSymbol = symbol
         lastPointSize = pointSize
         lastWeight = weight
         lastTint = tint
-        renderSymbol(
-            symbol: symbol,
-            pointSize: pointSize,
-            weight: weight,
-            tint: tint,
-            scale: window?.backingScaleFactor ?? 2.0,
-            animateSymbolTransition: animateSymbolTransition,
-        )
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        iconLayer.opacity = isEnabled ? 1.0 : 0.35
-        CATransaction.commit()
+
+        if useSymbolMorph, let iv = morphImageView {
+            let tintHex = Self.tintHexString(tint)
+            let cfgKey = "\(Int((pointSize * 2).rounded()))-\(weight.rawValue)"
+            let nameChanged = (lastMorphSymbolName != nil && lastMorphSymbolName != symbolName)
+            let tintChanged = (lastMorphSymbolName != nil && lastMorphTintHex != tintHex)
+            let cfgChanged = (lastMorphConfigKey != cfgKey)
+
+            if cfgChanged {
+                let hadPriorCfg = !lastMorphConfigKey.isEmpty
+                lastMorphConfigKey = cfgKey
+                if hadPriorCfg && !nameChanged && window != nil && animateSymbolTransition {
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.20
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    iv.layer?.add(fade, forKey: "morphWeightFade")
+                }
+                iv.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+            }
+            if tintChanged || lastMorphSymbolName == nil {
+                lastMorphTintHex = tintHex
+                if tintChanged && !nameChanged && window != nil && animateSymbolTransition {
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.24
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    iv.layer?.add(fade, forKey: "morphTintFade")
+                }
+                iv.contentTintColor = tint
+            }
+            if lastMorphSymbolName != symbolName, let symbolName, let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+                if nameChanged && animateSymbolTransition && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    if #available(macOS 26.0, *) {
+                        iv.setSymbolImage(img, contentTransition: .replace.magic(fallback: .downUp.byLayer), options: .nonRepeating)
+                    } else {
+                        iv.image = img
+                    }
+                } else {
+                    iv.image = img
+                }
+                lastMorphSymbolName = symbolName
+            }
+            if let prevBounce = lastBounceToken, prevBounce != bounceToken, window != nil,
+               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            {
+                if #available(macOS 26.0, *) {
+                    switch morphEffect {
+                    case .drawOnCurl:
+                        iv.addSymbolEffect(.drawOn.individually, options: .nonRepeating.speed(1.25))
+                    case .rotateClockwise:
+                        iv.addSymbolEffect(.rotate.clockwise.byLayer, options: .nonRepeating.speed(1.3))
+                    case .none:
+                        break
+                    }
+                }
+            }
+            lastBounceToken = bounceToken
+            iv.alphaValue = isEnabled ? 1.0 : 0.35
+
+            if abs(oldOffsetX - opticalOffsetX) > 0.01 && window != nil {
+                let target = centeredMorphTransform()
+                let from = iv.layer?.presentation()?.transform ?? iv.layer?.transform ?? target
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                iv.layer?.transform = target
+                CATransaction.commit()
+                let anim = CABasicAnimation(keyPath: "transform")
+                anim.fromValue = from
+                anim.toValue = target
+                anim.duration = 0.24
+                anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                iv.layer?.add(anim, forKey: "morphOffset")
+            }
+        } else {
+            renderSymbol(
+                symbol: symbol,
+                pointSize: pointSize,
+                weight: weight,
+                tint: tint,
+                scale: window?.backingScaleFactor ?? 2.0,
+                animateSymbolTransition: animateSymbolTransition,
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            iconLayer.opacity = isEnabled ? 1.0 : 0.35
+            CATransaction.commit()
+        }
+
         if !isHovered && !isPressed && (wasActive != isActive || window == nil) {
             updateVisualState(animated: window != nil)
         }
@@ -2633,51 +2843,81 @@ private final class DockIconButton: NSView {
     }
 
     private func updateVisualState(animated: Bool) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let bg: NSColor = if isPressed {
-            NSColor.labelColor.withAlphaComponent(0.16)
+            NSColor.labelColor.withAlphaComponent(0.18)
         } else if isHovered {
-            NSColor.labelColor.withAlphaComponent(0.10)
+            isActive ? accentColor.withAlphaComponent(isDark ? 0.30 : 0.22) : NSColor.labelColor.withAlphaComponent(0.10)
         } else if isActive {
-            accentColor.withAlphaComponent(0.14)
+            accentColor.withAlphaComponent(isDark ? 0.24 : 0.16)
         } else {
             .clear
         }
         let targetBg = bg.cgColor
+        let targetBorder = NSColor.clear.cgColor
         let t = targetTransform()
 
         if animated {
             let fromBg = bgLayer.presentation()?.backgroundColor ?? bgLayer.backgroundColor ?? NSColor.clear.cgColor
+            let fromBorder = bgLayer.presentation()?.borderColor ?? bgLayer.borderColor ?? NSColor.clear.cgColor
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             bgLayer.removeAnimation(forKey: "bgColor")
+            bgLayer.removeAnimation(forKey: "bgBorder")
             bgLayer.backgroundColor = targetBg
+            bgLayer.borderColor = targetBorder
             CATransaction.commit()
             let bgAnim = CABasicAnimation(keyPath: "backgroundColor")
             bgAnim.fromValue = fromBg
             bgAnim.toValue = targetBg
-            bgAnim.duration = isPressed ? 0.09 : 0.14
-            bgAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            bgAnim.duration = isPressed ? 0.09 : 0.20
+            bgAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             bgLayer.add(bgAnim, forKey: "bgColor")
 
-            // Exact match with SwiftUI .spring(response: 0.22, dampingFraction: 0.78)
+            let borderAnim = CABasicAnimation(keyPath: "borderColor")
+            borderAnim.fromValue = fromBorder
+            borderAnim.toValue = targetBorder
+            borderAnim.duration = isPressed ? 0.09 : 0.20
+            borderAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            bgLayer.add(borderAnim, forKey: "bgBorder")
+
+            // Calm press/release curve on morphing symbols so shrink/expand doesn't fight the symbol transition.
             let spring = CASpringAnimation(keyPath: "transform")
             spring.fromValue = scaleLayer.presentation()?.transform ?? scaleLayer.transform
             spring.toValue = t
             spring.mass = 1
-            spring.stiffness = 815.7
-            spring.damping = 44.6
+            spring.stiffness = useSymbolMorph ? 420 : 815.7
+            spring.damping = useSymbolMorph ? 36 : 44.6
             spring.duration = spring.settlingDuration
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             scaleLayer.transform = t
             CATransaction.commit()
             scaleLayer.add(spring, forKey: "dockLift")
+            if let iv = morphImageView {
+                let mt = centeredMorphTransform()
+                let mSpring = CASpringAnimation(keyPath: "transform")
+                mSpring.fromValue = iv.layer?.presentation()?.transform ?? iv.layer?.transform ?? mt
+                mSpring.toValue = mt
+                mSpring.mass = 1
+                mSpring.stiffness = 420
+                mSpring.damping = 36
+                mSpring.duration = mSpring.settlingDuration
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                iv.layer?.transform = mt
+                CATransaction.commit()
+                iv.layer?.add(mSpring, forKey: "morphDockLift")
+            }
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             bgLayer.removeAnimation(forKey: "bgColor")
+            bgLayer.removeAnimation(forKey: "bgBorder")
             bgLayer.backgroundColor = targetBg
+            bgLayer.borderColor = targetBorder
             scaleLayer.transform = t
+            morphImageView?.layer?.transform = centeredMorphTransform()
             CATransaction.commit()
         }
     }

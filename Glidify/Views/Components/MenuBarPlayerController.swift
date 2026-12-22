@@ -46,6 +46,7 @@ enum MenuBarPlayerLayoutMode: String, CaseIterable, Identifiable {
 enum MenuBarPlayerBackdropStyle: String, CaseIterable, Identifiable {
     case gradient
     case liquidGlass
+    case tint
 
     static let storageKey = "menuBarPlayerBackdropStyle"
 
@@ -55,6 +56,7 @@ enum MenuBarPlayerBackdropStyle: String, CaseIterable, Identifiable {
         switch self {
         case .gradient: "Gradient"
         case .liquidGlass: "Liquid Glass"
+        case .tint: "Prism"
         }
     }
 }
@@ -396,6 +398,8 @@ private final class MenuBarPopoverHostViewController: NSViewController {
             ),
         )
         bgHost.sizingOptions = []
+        bgHost.view.wantsLayer = true
+        bgHost.view.layer?.backgroundColor = NSColor.clear.cgColor
         bgHost.view.autoresizingMask = [.width, .height]
         bgHost.view.frame = containerView.bounds
 
@@ -460,7 +464,9 @@ private struct MenuBarBackdropView: View {
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
 
     var body: some View {
-        let active = state.isPopoverVisible && state.backdropStyle == .gradient
+        let style = state.backdropStyle
+        let isTint = (style == .tint)
+        let active = state.isPopoverVisible && (style == .gradient || isTint)
 
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { context in
             let t = clock.sample(at: context.date, isPlaying: active && playbackViewModel.isPlaying).phase
@@ -472,11 +478,67 @@ private struct MenuBarBackdropView: View {
             let l2 = blended.luminous[2]
             let l3 = blended.luminous[3]
 
-            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
+            Canvas(opaque: !isTint, rendersAsynchronously: false) { ctx, size in
                 let w = size.width
                 let h = size.height
                 let minDim = min(w, h)
                 let fullRect = CGRect(origin: .zero, size: size)
+
+                if isTint {
+                    // Transparent Prism 3-pool drifting & shimmering album tint floating directly over native popover Liquid Glass.
+                    let shift = 0.14 * sin(t * 0.34)
+                    ctx.fill(
+                        Path(fullRect),
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: l0.opacity(0.18), location: max(0.0, 0.0)),
+                                .init(color: l1.opacity(0.13), location: min(0.92, max(0.08, 0.50 + shift))),
+                                .init(color: l2.opacity(0.16), location: 1.0),
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: h),
+                        ),
+                    )
+                    var prismOrbs = ctx
+                    prismOrbs.blendMode = .screen
+                    let breathA = 0.34 + 0.08 * sin(t * 0.52)
+                    let breathB = 0.28 + 0.07 * cos(t * 0.44 + 1.1)
+                    let breathC = 0.25 + 0.07 * sin(t * 0.48 + 2.3)
+                    Self.drawOrb(
+                        in: &prismOrbs,
+                        color: l0,
+                        diameter: max(w, h) * 0.96,
+                        opacity: breathA,
+                        x: w * (0.26 + 0.18 * sin(t * 0.46)),
+                        y: h * (0.30 + 0.16 * cos(t * 0.39)),
+                    )
+                    Self.drawOrb(
+                        in: &prismOrbs,
+                        color: l1,
+                        diameter: max(w, h) * 0.94,
+                        opacity: breathB,
+                        x: w * (0.64 + 0.18 * cos(t * 0.42 + 1.2)),
+                        y: h * (0.66 + 0.16 * sin(t * 0.36)),
+                    )
+                    Self.drawOrb(
+                        in: &prismOrbs,
+                        color: l2,
+                        diameter: minDim * 1.22,
+                        opacity: breathC,
+                        x: w * (0.78 + 0.14 * sin(t * 0.50 + 2.4)),
+                        y: h * (0.24 + 0.16 * cos(t * 0.44)),
+                    )
+                    // Soft white specular glint breathing gently along the top edge (zero seam, radial falloff).
+                    Self.drawOrb(
+                        in: &prismOrbs,
+                        color: .white,
+                        diameter: max(w, h) * 0.72,
+                        opacity: 0.07 + 0.04 * sin(t * 0.62 + 0.8),
+                        x: w * (0.50 + 0.26 * sin(t * 0.32)),
+                        y: h * 0.08,
+                    )
+                    return
+                }
 
                 ctx.fill(Path(fullRect), with: .color(Color(red: 0.06, green: 0.06, blue: 0.08)))
                 ctx.fill(
@@ -517,14 +579,14 @@ private struct MenuBarBackdropView: View {
             transition.snap(palette: state.palette, image: state.softBackdropImage)
         }
         .onChange(of: state.loadedKey) { _, _ in
-            if state.isPopoverVisible && state.backdropStyle == .gradient {
+            if state.isPopoverVisible && (state.backdropStyle == .gradient || state.backdropStyle == .tint) {
                 transition.begin(toPalette: state.palette, toImage: state.softBackdropImage, duration: 0.70)
             } else {
                 transition.snap(palette: state.palette, image: state.softBackdropImage)
             }
         }
         .onChange(of: state.backdropStyle) { _, newStyle in
-            if newStyle == .gradient {
+            if newStyle == .gradient || newStyle == .tint {
                 transition.snap(palette: state.palette, image: state.softBackdropImage)
             }
         }
@@ -596,6 +658,14 @@ private struct MenuBarPopoverView: View {
     @State private var isVolumeAnimating = false
     @State private var cancelledVolumeGlideId: UInt64 = 0
     @State private var volumeGlideClearTask: Task<Void, Never>?
+    @State private var optimisticIsPlaying: Bool?
+    @State private var optimisticGeneration = 0
+    @State private var shuffleBounceCount = 0
+    @State private var repeatBounceCount = 0
+
+    private var effectiveIsPlaying: Bool {
+        optimisticIsPlaying ?? playbackViewModel.isPlaying
+    }
 
     private var isCompact: Bool {
         mode == .compact
@@ -672,6 +742,11 @@ private struct MenuBarPopoverView: View {
         }
         .task(id: track?.images) {
             await loadArtworkAndPalette()
+        }
+        .onChange(of: playbackViewModel.isPlaying) { _, newValue in
+            if let opt = optimisticIsPlaying, opt == newValue {
+                optimisticIsPlaying = nil
+            }
         }
         .onChange(of: playbackViewModel.positionRevision) { _, _ in
             if state.isPopoverVisible && !isSeeking {
@@ -759,7 +834,7 @@ private struct MenuBarPopoverView: View {
             seekSection
                 .padding(.top, 12)
 
-            transportRow(playSize: 48, iconSize: 19, playIconSize: 31, spacing: 26)
+            transportRow(playSize: 48, iconSize: 19, playIconSize: 31, spacing: 18, showModes: true)
                 .padding(.top, 10)
 
             volumeRow
@@ -930,24 +1005,69 @@ private struct MenuBarPopoverView: View {
         }
     }
 
-    private func transportRow(playSize: CGFloat, iconSize: CGFloat, playIconSize: CGFloat, spacing: CGFloat) -> some View {
-        HStack(spacing: spacing) {
+    private func transportRow(playSize: CGFloat, iconSize: CGFloat, playIconSize: CGFloat, spacing: CGFloat, showModes: Bool = false) -> some View {
+        let hasPlayback = playbackViewModel.currentTrackUri != nil
+        let isShuffle = playbackViewModel.isShuffleEnabled
+        let repeatMode = playbackViewModel.repeatMode
+
+        return HStack(spacing: spacing) {
+            if showModes {
+                Button {
+                    if !isShuffle { shuffleBounceCount += 1 }
+                    playbackViewModel.toggleShuffle()
+                } label: {
+                    MorphingSymbolView(
+                        symbolName: "shuffle",
+                        pointSize: 13.5,
+                        weight: isShuffle ? .bold : .regular,
+                        tint: isShuffle ? .white : NSColor.white.withAlphaComponent(hoveredControl == "shuffle" ? 0.90 : 0.52),
+                        effect: .none,
+                        triggerToken: shuffleBounceCount,
+                    )
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(.white.opacity(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 0.12 : 0)),
+                    )
+                    .scaleEffect(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 1.08 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "shuffle")
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .disabled(!hasPlayback || !playbackViewModel.canShuffle)
+                .opacity((!hasPlayback || !playbackViewModel.canShuffle) ? 0.35 : 1.0)
+                .onHover { hoveredControl = $0 ? "shuffle" : (hoveredControl == "shuffle" ? nil : hoveredControl) }
+                .help(playbackViewModel.canShuffle ? String(localized: isShuffle ? "shuffle.disable" : "shuffle.enable") : String(localized: "shuffle.unavailable"))
+            }
+
             transportIconButton(id: "prev", symbol: "backward.fill", size: iconSize) {
                 playbackViewModel.previous()
             }
 
             Button {
-                if playbackViewModel.isPlaying {
-                    playbackViewModel.pause()
-                } else {
+                let nextPlaying = !effectiveIsPlaying
+                optimisticGeneration += 1
+                let gen = optimisticGeneration
+                optimisticIsPlaying = nextPlaying
+                if nextPlaying {
                     playbackViewModel.resume()
+                } else {
+                    playbackViewModel.pause()
+                }
+                Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    if optimisticGeneration == gen {
+                        optimisticIsPlaying = nil
+                    }
                 }
             } label: {
-                Image(systemName: playbackViewModel.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: effectiveIsPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: playIconSize, weight: .semibold))
                     .foregroundStyle(.white.opacity(track == nil ? 0.35 : (hoveredControl == "play" ? 1.0 : 0.94)))
-                    .offset(x: playbackViewModel.isPlaying ? 0 : 1.5)
-                    .contentTransition(.symbolEffect(.replace))
+                    .offset(x: effectiveIsPlaying ? 0 : 1.5)
+                    .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                    .animation(.spring(response: 0.28, dampingFraction: 0.78), value: effectiveIsPlaying)
                     .frame(width: playSize, height: playSize)
                     .background(Circle().fill(.white.opacity(hoveredControl == "play" && track != nil ? 0.14 : 0)))
                     .scaleEffect(hoveredControl == "play" && track != nil ? 1.12 : 1.0)
@@ -961,6 +1081,35 @@ private struct MenuBarPopoverView: View {
 
             transportIconButton(id: "next", symbol: "forward.fill", size: iconSize) {
                 playbackViewModel.next()
+            }
+
+            if showModes {
+                Button {
+                    playbackViewModel.cycleRepeat()
+                } label: {
+                    MorphingSymbolView(
+                        symbolName: repeatMode == .track ? "repeat.1" : "repeat",
+                        pointSize: 13.5,
+                        weight: repeatMode == .off ? .regular : .bold,
+                        tint: repeatMode != .off ? .white : NSColor.white.withAlphaComponent(hoveredControl == "repeat" ? 0.90 : 0.52),
+                        effect: .none,
+                        triggerToken: repeatBounceCount,
+                    )
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(.white.opacity(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 0.12 : 0)),
+                    )
+                    .scaleEffect(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 1.08 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "repeat")
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .disabled(!hasPlayback || (repeatMode == .off && !playbackViewModel.canRepeat))
+                .opacity((!hasPlayback || (repeatMode == .off && !playbackViewModel.canRepeat)) ? 0.35 : 1.0)
+                .onHover { hoveredControl = $0 ? "repeat" : (hoveredControl == "repeat" ? nil : hoveredControl) }
+                .help(repeatMode == .off && !playbackViewModel.canRepeat ? String(localized: "repeat.unavailable") : String(localized: repeatMode == .off ? "repeat.off" : (repeatMode == .context ? "repeat.context" : "repeat.track")))
             }
         }
         .frame(height: isCompact ? 40 : 48)

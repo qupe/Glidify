@@ -14,7 +14,7 @@ struct PreferencesView: View {
         TabView {
             Tab("preferences.general", systemImage: "gearshape") {
                 GeneralSettingsView()
-                    .settingsPage(height: 775)
+                    .settingsPage(height: 805)
             }
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
@@ -118,12 +118,15 @@ private struct GeneralSettingsView: View {
                 }
             }
 
+            Toggle("preferences.bar_tint.enabled", isOn: Bindable(barAppearanceState).isTintEnabled)
+
             Picker("preferences.bar_tint", selection: Bindable(barAppearanceState).tintStyle) {
                 ForEach(NowPlayingBarTintStyle.allCases) { style in
                     Text(style.titleKey).tag(style)
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(!barAppearanceState.isTintEnabled)
 
             LabeledContent("preferences.scale") {
                 VStack(alignment: .trailing, spacing: 8) {

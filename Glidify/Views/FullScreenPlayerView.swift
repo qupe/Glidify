@@ -23,6 +23,8 @@ struct FullScreenPlayerView: View {
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var optimisticIsPlaying: Bool?
     @State private var optimisticGeneration = 0
+    @State private var shuffleBounceCount = 0
+    @State private var repeatBounceCount = 0
     @State private var activeMode: FullScreenPlayerMode = .lyrics
     @State private var lastNonTimerMode: FullScreenPlayerMode = .lyrics
     @State private var didInitializeMode = false
@@ -401,11 +403,19 @@ struct FullScreenPlayerView: View {
     private var transportControls: some View {
         HStack(spacing: 24) {
             Button {
+                let willEnable = !playbackViewModel.isShuffleEnabled
+                if willEnable { shuffleBounceCount += 1 }
                 playbackViewModel.toggleShuffle()
             } label: {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(playbackViewModel.isShuffleEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.78)))
+                MorphingSymbolView(
+                    symbolName: "shuffle",
+                    pointSize: 16,
+                    weight: playbackViewModel.isShuffleEnabled ? .bold : .regular,
+                    tint: playbackViewModel.isShuffleEnabled ? .white : NSColor.white.withAlphaComponent(0.54),
+                    effect: .none,
+                    triggerToken: shuffleBounceCount,
+                )
+                .frame(width: 28, height: 28)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 38))
             .disabled(!hasPlayback || !playbackViewModel.canShuffle)
@@ -442,7 +452,9 @@ struct FullScreenPlayerView: View {
                 Image(systemName: effectiveIsPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 34))
                     .foregroundStyle(.white)
+                    .offset(x: effectiveIsPlaying ? 0 : 1.5)
                     .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                    .animation(.spring(response: 0.28, dampingFraction: 0.78), value: effectiveIsPlaying)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 64, baseFillOpacity: 0.14, hoverFillOpacity: 0.28))
             .named(effectiveIsPlaying ? "action.pause" : "action.play")
@@ -462,10 +474,15 @@ struct FullScreenPlayerView: View {
             Button {
                 playbackViewModel.cycleRepeat()
             } label: {
-                Image(systemName: repeatMode == .track ? "repeat.1" : "repeat")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(repeatMode == .off ? AnyShapeStyle(.white.opacity(0.78)) : AnyShapeStyle(.tint))
-                    .contentTransition(.symbolEffect(.replace))
+                MorphingSymbolView(
+                    symbolName: repeatMode == .track ? "repeat.1" : "repeat",
+                    pointSize: 16,
+                    weight: repeatMode == .off ? .regular : .bold,
+                    tint: repeatMode == .off ? NSColor.white.withAlphaComponent(0.54) : .white,
+                    effect: .none,
+                    triggerToken: repeatBounceCount,
+                )
+                .frame(width: 28, height: 28)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 38))
             .disabled(!hasPlayback || (repeatMode == .off && !playbackViewModel.canRepeat))
@@ -1089,12 +1106,12 @@ private struct PlayerControlButtonStyle: ButtonStyle {
                             : (isHovering ? hoverFillOpacity : baseFillOpacity)
                     )),
             )
-            .scaleEffect(configuration.isPressed ? 0.92 : (isHovering ? 1.07 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.06 : 1.0))
             .contentShape(.circle)
             .focusable(false)
             .focusEffectDisabled()
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.2, dampingFraction: 0.72), value: isHovering)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isHovering)
+            .animation(.easeInOut(duration: 0.14), value: configuration.isPressed)
     }
 }
