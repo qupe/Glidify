@@ -129,6 +129,8 @@ final class AppKitNowPlayingBarView: NSView {
     private var lastLoadedTrackId: String?
     private var lastDisplayedTrackKey: String?
     private var lastDisplayedDurationMs: Int?
+    private var lastDisplayedSecond: Int = -1
+    private var lastDisplayedDurationSecond: Int = -1
     private var metadataTask: Task<Void, Never>?
     private var favoriteTask: Task<Void, Never>?
     private var lastShadowSize: CGSize = .zero
@@ -383,7 +385,9 @@ final class AppKitNowPlayingBarView: NSView {
             }
         } else {
             stopObserving()
-            stopSeekRewind()
+            activeRewindEvent = nil
+            activeVolumeGlideEvent = nil
+            stopSliderDisplayLink()
             if let windowResignObserver {
                 NotificationCenter.default.removeObserver(windowResignObserver)
                 self.windowResignObserver = nil
@@ -612,6 +616,7 @@ final class AppKitNowPlayingBarView: NSView {
         observationGeneration &+= 1
         progressTimer?.invalidate()
         progressTimer = nil
+        stopSliderDisplayLink()
         artworkTask?.cancel()
         metadataTask?.cancel()
         favoriteTask?.cancel()
@@ -997,17 +1002,17 @@ final class AppKitNowPlayingBarView: NSView {
         let liveMs = Double(playbackViewModel.interpolatedPositionMs)
         let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
         let maxVal = max(1, durationMs)
+        let liveFrac = durationMs > 0 ? min(1, max(0, liveMs / maxVal)) : 0
         if activeRewindEvent != nil {
-            if !isSeeking, let evt = activeRewindEvent, let frac = evt.fraction(at: now) {
+            if !isSeeking, let evt = activeRewindEvent, let frac = evt.fraction(at: now, liveFraction: liveFrac) {
                 let glideMs = frac * maxVal
                 seekSlider.setRangeAndValue(min: 0, max: maxVal, value: glideMs)
-                if !timeLabel.isHidden {
-                    timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(glideMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
-                }
+                updateTimeLabelIfNeeded(shownMs: glideMs, durationMs: durationMs)
             } else {
                 stopSeekRewind()
                 if !isSeeking {
                     seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, liveMs), maxVal))
+                    updateTimeLabelIfNeeded(shownMs: liveMs, durationMs: durationMs)
                 }
             }
         }
@@ -1021,38 +1026,22 @@ final class AppKitNowPlayingBarView: NSView {
                 }
             }
         }
+        if activeRewindEvent == nil && activeVolumeGlideEvent == nil {
+            stopSliderDisplayLink()
+        }
     }
 
-    private func updateProgressUI() {
-        let liveMs = Double(playbackViewModel.interpolatedPositionMs)
-        let shownMs = isSeeking ? dragPositionMs : liveMs
-        let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
+    private func updateTimeLabelIfNeeded(shownMs: Double, durationMs: Double) {
         let durInt = Int(durationMs)
-        let maxVal = max(1, durationMs)
-
-        if isSeeking {
-            stopSeekRewind()
-            if let evt = playbackViewModel.seekRewindEvent {
-                lastHandledRewindEventId = evt.id
-            }
-        } else {
-            if let evt = playbackViewModel.seekRewindEvent, evt.id != lastHandledRewindEventId {
-                lastHandledRewindEventId = evt.id
-                if evt.fraction(at: CACurrentMediaTime()) != nil {
-                    activeRewindEvent = evt
-                    startSeekRewindIfNeeded()
-                }
-            }
-            if activeRewindEvent != nil {
-                stepSeekRewind()
-            } else {
-                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, shownMs), maxVal))
-            }
-        }
         let shouldAnimateDuration = (lastDisplayedDurationMs != nil && lastDisplayedDurationMs != durInt && durInt > 0)
         if durInt > 0 {
             lastDisplayedDurationMs = durInt
         }
+        let sec = max(0, Int(shownMs) / 1000)
+        let durSec = max(0, durInt / 1000)
+        guard shouldAnimateDuration || sec != lastDisplayedSecond || durSec != lastDisplayedDurationSecond else { return }
+        lastDisplayedSecond = sec
+        lastDisplayedDurationSecond = durSec
         if shouldAnimateDuration && !timeLabel.isHidden {
             timeLabel.wantsLayer = true
             let fade = CATransition()
@@ -1062,6 +1051,36 @@ final class AppKitNowPlayingBarView: NSView {
             timeLabel.layer?.add(fade, forKey: "durationFade")
         }
         timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(shownMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
+    }
+
+    private func updateProgressUI() {
+        let liveMs = Double(playbackViewModel.interpolatedPositionMs)
+        let shownMs = isSeeking ? dragPositionMs : liveMs
+        let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
+        let maxVal = max(1, durationMs)
+        let liveFrac = durationMs > 0 ? min(1, max(0, liveMs / maxVal)) : 0
+
+        if isSeeking {
+            stopSeekRewind()
+            if let evt = playbackViewModel.seekRewindEvent {
+                lastHandledRewindEventId = evt.id
+            }
+            updateTimeLabelIfNeeded(shownMs: shownMs, durationMs: durationMs)
+        } else {
+            if let evt = playbackViewModel.seekRewindEvent, evt.id != lastHandledRewindEventId {
+                lastHandledRewindEventId = evt.id
+                if evt.fraction(at: CACurrentMediaTime(), liveFraction: liveFrac) != nil {
+                    activeRewindEvent = evt
+                    startSeekRewindIfNeeded()
+                }
+            }
+            if activeRewindEvent != nil {
+                stepSeekRewind()
+            } else {
+                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, shownMs), maxVal))
+                updateTimeLabelIfNeeded(shownMs: shownMs, durationMs: durationMs)
+            }
+        }
     }
 
     private func restartProgressTimerIfNeeded() {
@@ -1076,7 +1095,8 @@ final class AppKitNowPlayingBarView: NSView {
             progressTimer = nil
             return
         }
-        let interval: TimeInterval = isHoveringSeek ? 0.1 : 1.0
+        // Poll just fast enough to catch every integer-pixel step native NSSlider can draw.
+        let interval: TimeInterval = isHoveringSeek ? 0.1 : 0.25
         if let t = progressTimer, abs(t.timeInterval - interval) < 0.01 {
             return
         }

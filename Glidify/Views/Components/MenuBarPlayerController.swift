@@ -673,13 +673,6 @@ private struct MenuBarPopoverView: View {
         .task(id: track?.images) {
             await loadArtworkAndPalette()
         }
-        .task(id: state.isPopoverVisible && playbackViewModel.isPlaying && !isSeeking) {
-            guard state.isPopoverVisible, playbackViewModel.isPlaying, !isSeeking else { return }
-            while !Task.isCancelled {
-                state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-        }
         .onChange(of: playbackViewModel.positionRevision) { _, _ in
             if state.isPopoverVisible && !isSeeking {
                 state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
@@ -859,12 +852,15 @@ private struct MenuBarPopoverView: View {
 
     private var seekSection: some View {
         let evt = playbackViewModel.seekRewindEvent
-        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isRewindAnimating || isSeeking || !state.isPopoverVisible)) { _ in
+        let running = playbackViewModel.isPlaying || isRewindAnimating
+        return TimelineView(.animation(minimumInterval: isRewindAnimating ? (1.0 / 60.0) : 0.25, paused: !running || isSeeking || !state.isPopoverVisible)) { _ in
             let maxDur = max(1, durationMs)
+            let liveMs = isSeeking ? dragPositionMs : Double(playbackViewModel.interpolatedPositionMs)
+            let liveFrac = min(1, max(0, liveMs / maxDur))
             let rewindFrac = (isSeeking || evt?.id == cancelledRewindId)
                 ? nil
-                : evt?.fraction(at: CACurrentMediaTime())
-            let sliderMs = rewindFrac.map { $0 * maxDur } ?? shownPositionMs
+                : evt?.fraction(at: CACurrentMediaTime(), liveFraction: liveFrac)
+            let sliderMs = rewindFrac.map { $0 * maxDur } ?? liveMs
 
             VStack(spacing: isCompact ? 3 : 4) {
                 Slider(
@@ -882,7 +878,7 @@ private struct MenuBarPopoverView: View {
                             rewindClearTask?.cancel()
                             cancelledRewindId = playbackViewModel.seekRewindEvent?.id ?? 0
                             isRewindAnimating = false
-                            dragPositionMs = state.livePositionMs
+                            dragPositionMs = Double(playbackViewModel.interpolatedPositionMs)
                         } else if durationMs > 0 {
                             playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))))
                         }
@@ -895,7 +891,7 @@ private struct MenuBarPopoverView: View {
                 .disabled(track == nil || durationMs <= 0)
 
                 HStack {
-                    Text(formatTrackTime(milliseconds: Int(shownPositionMs)))
+                    Text(formatTrackTime(milliseconds: Int(sliderMs)))
                     Spacer()
                     Text(durationMs > 0 ? formatTrackTime(milliseconds: Int(durationMs)) : "0:00")
                         .contentTransition(.numericText())

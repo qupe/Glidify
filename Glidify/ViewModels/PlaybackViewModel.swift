@@ -1085,10 +1085,15 @@ final class PlaybackViewModel {
         )
     }
 
-    private func emitSeekTransition(fromFraction: Double, toFraction: Double, duration: CFTimeInterval = 0.22) {
+    private func emitSeekTransition(
+        fromFraction: Double,
+        toFraction: Double,
+        duration: CFTimeInterval = 0.22,
+        tracksLiveFraction: Bool = false,
+    ) {
         let from = max(0, min(1, fromFraction))
         let to = max(0, min(1, toFraction))
-        guard abs(to - from) > 0.002 else { return }
+        guard abs(to - from) > 0.0015 else { return }
         seekRewindSeq &+= 1
         seekRewindEvent = SeekRewindEvent(
             id: seekRewindSeq,
@@ -1096,6 +1101,7 @@ final class PlaybackViewModel {
             toFraction: to,
             startedAt: CACurrentMediaTime(),
             duration: duration,
+            tracksLiveFraction: tracksLiveFraction,
         )
     }
 
@@ -1150,8 +1156,14 @@ final class PlaybackViewModel {
         let targetMs = max(0.0, min(upperBound, currentMs + deltaSeconds * 1000.0))
         if totalMs > 0 {
             let now = CACurrentMediaTime()
-            let fromFrac = seekRewindEvent?.fraction(at: now) ?? (currentMs / totalMs)
-            emitSeekTransition(fromFraction: fromFrac, toFraction: targetMs / totalMs, duration: 0.20)
+            let currentFrac = currentMs / totalMs
+            let fromFrac = seekRewindEvent?.fraction(at: now, liveFraction: currentFrac) ?? currentFrac
+            emitSeekTransition(
+                fromFraction: fromFrac,
+                toFraction: targetMs / totalMs,
+                duration: 0.20,
+                tracksLiveFraction: true,
+            )
         }
         seek(to: UInt32(targetMs))
     }
@@ -1866,6 +1878,27 @@ final class PlaybackViewModel {
                 }
             }
             if shouldApplyAnchor {
+                if !trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
+                    let newLiveMs = state.isPlaying
+                        ? Double(posMs) + max(0, now - anchor.time) * 1000.0
+                        : Double(posMs)
+                    let deltaMs = newLiveMs - prevPositionMs
+                    let activeDurMs = Double(displayedDurationMs ?? trackDurationMs)
+                    if abs(deltaMs) >= 250, activeDurMs > 0 {
+                        let prevFrac = prevPositionMs / prevDurationMs
+                        let currentDisplayFrac = seekRewindEvent?.fraction(
+                            at: CACurrentMediaTime(),
+                            liveFraction: prevFrac,
+                        ) ?? prevFrac
+                        let glideDuration = min(0.36, max(0.24, 0.22 + abs(deltaMs) / 10_000.0))
+                        emitSeekTransition(
+                            fromFraction: currentDisplayFrac,
+                            toFraction: newLiveMs / activeDurMs,
+                            duration: glideDuration,
+                            tracksLiveFraction: true,
+                        )
+                    }
+                }
                 debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
                 anchorPosition(posMs, at: anchor.time)
             }

@@ -13,18 +13,25 @@ import SwiftUI
 
 // MARK: - Hosted Scroll Page Protocol & Favorites-Matched Scroll Container
 
-/// Single source of truth for smooth track-switch seek-bar rewind (0...1 normalized, cubic ease-out).
+/// Single source of truth for smooth track-switch rewind and same-track position glides
+/// (0...1 normalized, cubic ease-out). When `tracksLiveFraction` is true, the initial offset
+/// decays toward zero relative to the live moving playhead so there is zero snap at completion.
 struct SeekRewindEvent: Equatable {
     let id: UInt64
     let fromFraction: Double
     let toFraction: Double
     let startedAt: CFTimeInterval
     let duration: CFTimeInterval
+    var tracksLiveFraction: Bool = false
 
-    func fraction(at now: CFTimeInterval) -> Double? {
+    func fraction(at now: CFTimeInterval, liveFraction: Double? = nil) -> Double? {
         let raw = (now - startedAt) / max(0.001, duration)
         guard raw >= 0, raw < 1.0 else { return nil }
         let eased = 1.0 - pow(1.0 - raw, 3.0)
+        if tracksLiveFraction, let liveFraction {
+            let offset = fromFraction - toFraction
+            return max(0, min(1, liveFraction + offset * (1.0 - eased)))
+        }
         return fromFraction + (toFraction - fromFraction) * eased
     }
 }

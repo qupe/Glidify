@@ -817,19 +817,20 @@ private struct FullScreenProgress: View {
         let evt = playbackViewModel.seekRewindEvent
         TimelineView(
             .animation(
-                minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHovering ? 0.1 : 0.5),
+                minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHovering ? 0.1 : 0.25),
                 paused: (!playbackViewModel.isPlaying && !isRewindAnimating) || isDragging || !AppRenderLifecycle.shared.isWindowVisible,
             ),
         ) { _ in
             let liveMs = Double(playbackViewModel.interpolatedPositionMs)
             let displayedMs = isDragging ? dragPositionMs : liveMs
             let durationMs = Double(max(playbackViewModel.displayedDurationMs ?? 0, 1))
+            let liveFrac = min(1, max(0, liveMs / durationMs))
             let rewindFrac = (isDragging || evt?.id == cancelledRewindId)
                 ? nil
-                : evt?.fraction(at: CACurrentMediaTime())
+                : evt?.fraction(at: CACurrentMediaTime(), liveFraction: liveFrac)
             let sliderMs = rewindFrac.map { $0 * durationMs } ?? displayedMs
-            let elapsed = formatTrackTime(milliseconds: Int(displayedMs))
-            let remaining = formatTrackTime(milliseconds: max(0, Int(durationMs) - Int(displayedMs)))
+            let elapsed = formatTrackTime(milliseconds: Int(sliderMs))
+            let remaining = formatTrackTime(milliseconds: max(0, Int(durationMs) - Int(sliderMs)))
 
             VStack(spacing: 6) {
                 Slider(
@@ -865,6 +866,7 @@ private struct FullScreenProgress: View {
                     remaining: remaining,
                     opacity: isHovering || isDragging ? 0.92 : 0.62,
                 )
+                .equatable()
             }
             .frame(width: width)
             .onHover { isHovering = $0 }
@@ -898,7 +900,7 @@ private struct FullScreenProgress: View {
 
 /// Draws elapsed and remaining timestamps in one atomic Canvas leaf so SwiftUI never spawns
 /// ghost/interpolated `Text` copies when `TimelineView` ticks during mode-switch animations.
-private struct FullScreenTimeLabels: View {
+private struct FullScreenTimeLabels: View, Equatable {
     let elapsed: String
     let remaining: String
     let opacity: Double
