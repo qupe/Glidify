@@ -62,7 +62,7 @@ private struct GeneralSettingsView: View {
     @AppStorage(AppearanceMode.storageKey) private var appearanceMode: AppearanceMode = .system
     @AppStorage(MenuBarPlayerController.enabledStorageKey) private var showMenuBarPlayer = true
     @AppStorage(MenuBarPlayerLayoutMode.storageKey) private var menuBarLayoutRaw = MenuBarPlayerLayoutMode.compact.rawValue
-    @AppStorage(MenuBarPlayerBackdropStyle.storageKey) private var menuBarBackdropRaw = MenuBarPlayerBackdropStyle.gradient.rawValue
+    @AppStorage(MenuBarPlayerBackdropStyle.storageKey) private var menuBarBackdropRaw = MenuBarPlayerBackdropStyle.tint.rawValue
     @State private var accentState = AccentColorState.shared
     @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
@@ -241,7 +241,7 @@ private struct GeneralSettingsView: View {
                 Picker(
                     "Background",
                     selection: Binding(
-                        get: { MenuBarPlayerBackdropStyle(rawValue: menuBarBackdropRaw) ?? .gradient },
+                        get: { MenuBarPlayerBackdropStyle(rawValue: menuBarBackdropRaw) ?? .tint },
                         set: { newValue in
                             menuBarBackdropRaw = newValue.rawValue
                             MenuBarPlayerController.shared.backdropStyle = newValue

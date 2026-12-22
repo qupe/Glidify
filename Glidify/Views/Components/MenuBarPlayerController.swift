@@ -44,9 +44,9 @@ enum MenuBarPlayerLayoutMode: String, CaseIterable, Identifiable {
 }
 
 enum MenuBarPlayerBackdropStyle: String, CaseIterable, Identifiable {
+    case tint
     case gradient
     case liquidGlass
-    case tint
 
     static let storageKey = "menuBarPlayerBackdropStyle"
 
@@ -310,7 +310,7 @@ private final class MenuBarPopoverState {
     }()
     var backdropStyle: MenuBarPlayerBackdropStyle = {
         let raw = UserDefaults.standard.string(forKey: MenuBarPlayerBackdropStyle.storageKey)
-        return raw.flatMap(MenuBarPlayerBackdropStyle.init(rawValue:)) ?? .gradient
+        return raw.flatMap(MenuBarPlayerBackdropStyle.init(rawValue:)) ?? .tint
     }()
     var livePositionMs: Double = 0
     var volumeValue: Double = 0.7
@@ -1013,24 +1013,19 @@ private struct MenuBarPopoverView: View {
         return HStack(spacing: spacing) {
             if showModes {
                 Button {
-                    if !isShuffle { shuffleBounceCount += 1 }
                     playbackViewModel.toggleShuffle()
                 } label: {
-                    MorphingSymbolView(
-                        symbolName: "shuffle",
-                        pointSize: 13.5,
-                        weight: isShuffle ? .bold : .regular,
-                        tint: isShuffle ? .white : NSColor.white.withAlphaComponent(hoveredControl == "shuffle" ? 0.90 : 0.52),
-                        effect: .none,
-                        triggerToken: shuffleBounceCount,
-                    )
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Circle()
-                            .fill(.white.opacity(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 0.12 : 0)),
-                    )
-                    .scaleEffect(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 1.08 : 1.0)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "shuffle")
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 13.5, weight: isShuffle ? .bold : .regular))
+                        .foregroundStyle(.white.opacity(isShuffle ? 1.0 : (hoveredControl == "shuffle" ? 0.90 : 0.52)))
+                        .animation(.easeInOut(duration: 0.20), value: isShuffle)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(.white.opacity(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 0.12 : 0)),
+                        )
+                        .scaleEffect(hoveredControl == "shuffle" && hasPlayback && playbackViewModel.canShuffle ? 1.06 : 1.0)
+                        .animation(.easeInOut(duration: 0.16), value: hoveredControl == "shuffle")
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
@@ -1062,16 +1057,15 @@ private struct MenuBarPopoverView: View {
                     }
                 }
             } label: {
-                Image(systemName: effectiveIsPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: playIconSize, weight: .semibold))
-                    .foregroundStyle(.white.opacity(track == nil ? 0.35 : (hoveredControl == "play" ? 1.0 : 0.94)))
-                    .offset(x: effectiveIsPlaying ? 0 : 1.5)
-                    .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
-                    .animation(.spring(response: 0.28, dampingFraction: 0.78), value: effectiveIsPlaying)
-                    .frame(width: playSize, height: playSize)
-                    .background(Circle().fill(.white.opacity(hoveredControl == "play" && track != nil ? 0.14 : 0)))
-                    .scaleEffect(hoveredControl == "play" && track != nil ? 1.12 : 1.0)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "play")
+                PlayPauseMorphIcon(
+                    isPlaying: effectiveIsPlaying,
+                    size: playIconSize,
+                    color: .white.opacity(track == nil ? 0.35 : (hoveredControl == "play" ? 1.0 : 0.94)),
+                )
+                .frame(width: playSize, height: playSize)
+                .background(Circle().fill(.white.opacity(hoveredControl == "play" && track != nil ? 0.14 : 0)))
+                .scaleEffect(hoveredControl == "play" && track != nil ? 1.06 : 1.0)
+                .animation(.easeInOut(duration: 0.16), value: hoveredControl == "play")
             }
             .buttonStyle(.plain)
             .focusable(false)
@@ -1087,21 +1081,23 @@ private struct MenuBarPopoverView: View {
                 Button {
                     playbackViewModel.cycleRepeat()
                 } label: {
-                    MorphingSymbolView(
-                        symbolName: repeatMode == .track ? "repeat.1" : "repeat",
-                        pointSize: 13.5,
-                        weight: repeatMode == .off ? .regular : .bold,
-                        tint: repeatMode != .off ? .white : NSColor.white.withAlphaComponent(hoveredControl == "repeat" ? 0.90 : 0.52),
-                        effect: .none,
-                        triggerToken: repeatBounceCount,
-                    )
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Circle()
-                            .fill(.white.opacity(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 0.12 : 0)),
-                    )
-                    .scaleEffect(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 1.08 : 1.0)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == "repeat")
+                    ZStack {
+                        Image(systemName: "repeat")
+                            .font(.system(size: 13.5, weight: repeatMode == .off ? .regular : .bold))
+                            .opacity(repeatMode == .track ? 0 : 1)
+                        Image(systemName: "repeat.1")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .opacity(repeatMode == .track ? 1 : 0)
+                    }
+                    .foregroundStyle(.white.opacity(repeatMode != .off ? 1.0 : (hoveredControl == "repeat" ? 0.90 : 0.52)))
+                    .animation(.easeInOut(duration: 0.18), value: repeatMode)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(.white.opacity(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 0.12 : 0)),
+                        )
+                        .scaleEffect(hoveredControl == "repeat" && hasPlayback && (repeatMode != .off || playbackViewModel.canRepeat) ? 1.06 : 1.0)
+                        .animation(.easeInOut(duration: 0.16), value: hoveredControl == "repeat")
                 }
                 .buttonStyle(.plain)
                 .focusable(false)

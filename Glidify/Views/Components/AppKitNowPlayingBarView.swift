@@ -939,7 +939,7 @@ final class AppKitNowPlayingBarView: NSView {
             accentColor: accent,
             isEnabled: true,
             animateSymbolTransition: true,
-            opticalOffsetX: isPlaying ? 0 : 1.2,
+            opticalOffsetX: 0,
         )
         playPauseBtn.setAccessibilityIdentifier(isPlaying ? "action.pause" : "action.play")
         playPauseBtn.toolTip = String(localized: isPlaying ? "action.pause" : "action.play")
@@ -2433,15 +2433,66 @@ final class AppKitNowPlayingBarView: NSView {
 /// Pure CALayer dock-magnify icon button matching SwiftUI `BarControlButtonStyle` +
 /// `DockMagnifyModifier` 1:1. Uses plain CALayers (NOT NSViewBackingLayer) because macOS 27
 /// resets `NSView.layer.transform` back to identity on RunLoop layout flushes.
+@MainActor
+@Observable
+private final class DockMorphSymbolModel {
+    var symbolName = "play.fill"
+    var pointSize: CGFloat = 23
+    var weight: Font.Weight = .semibold
+    var tint: Color = .primary
+    var isEnabled = true
+    var isPlayPause = false
+    var isPlaying = false
+}
+
+private struct DockMorphSymbolContent: View {
+    let model: DockMorphSymbolModel
+
+    var body: some View {
+        Group {
+            if model.isPlayPause {
+                PlayPauseMorphIcon(
+                    isPlaying: model.isPlaying,
+                    size: model.pointSize,
+                    color: model.tint,
+                )
+            } else if model.symbolName == "repeat" || model.symbolName == "repeat.1" {
+                ZStack {
+                    Image(systemName: "repeat")
+                        .font(.system(size: model.pointSize, weight: model.weight))
+                        .opacity(model.symbolName == "repeat" ? 1 : 0)
+                    Image(systemName: "repeat.1")
+                        .font(.system(size: model.pointSize, weight: model.weight))
+                        .opacity(model.symbolName == "repeat.1" ? 1 : 0)
+                }
+                .foregroundStyle(model.tint)
+                .animation(.easeInOut(duration: 0.18), value: model.symbolName)
+            } else {
+                Image(systemName: model.symbolName)
+                    .font(.system(size: model.pointSize, weight: model.weight))
+                    .foregroundStyle(model.tint)
+            }
+        }
+        .opacity(model.isEnabled ? 1.0 : 0.35)
+        .animation(.easeInOut(duration: 0.20), value: model.weight)
+        .animation(.easeInOut(duration: 0.20), value: model.tint)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private final class PassThroughSymbolHostView: NSHostingView<DockMorphSymbolContent> {
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+}
+
 private final class DockIconButton: NSView {
     private static var cgImageCache: [String: CGImage] = [:]
 
     private let useSymbolMorph: Bool
-    private let morphEffect: PlaybackSymbolEffect
     private let scaleLayer = CALayer()
     private let bgLayer = CALayer()
     private let iconLayer = CALayer()
-    private var morphImageView: PassThroughSymbolImageView?
+    private var morphModel: DockMorphSymbolModel?
+    private var morphHostView: PassThroughSymbolHostView?
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
@@ -2452,10 +2503,6 @@ private final class DockIconButton: NSView {
     private var lastSymbolID: ObjectIdentifier?
     private var lastSymbol: NSImage?
     private var lastMorphSymbolName: String?
-    private var lastMorphTintHex = ""
-    private var lastMorphConfigKey = ""
-    private var lastBounceToken: Int?
-    private var currentOpticalOffsetX: CGFloat = 0
     private var lastPointSize: CGFloat = 0
     private var lastWeight: NSFont.Weight = .regular
     private var lastTint: NSColor = .labelColor
@@ -2463,9 +2510,8 @@ private final class DockIconButton: NSView {
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
 
-    init(size: CGFloat, useSymbolMorph: Bool = false, morphEffect: PlaybackSymbolEffect = .none) {
+    init(size: CGFloat, useSymbolMorph: Bool = false) {
         self.useSymbolMorph = useSymbolMorph
-        self.morphEffect = morphEffect
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
         layer?.masksToBounds = false
@@ -2482,13 +2528,16 @@ private final class DockIconButton: NSView {
 
         if useSymbolMorph {
             iconLayer.isHidden = true
-            let iv = PassThroughSymbolImageView(frame: bounds)
-            iv.imageScaling = .scaleNone
-            iv.isEditable = false
-            iv.wantsLayer = true
-            iv.layer?.masksToBounds = false
-            addSubview(iv)
-            morphImageView = iv
+            let model = DockMorphSymbolModel()
+            let host = PassThroughSymbolHostView(rootView: DockMorphSymbolContent(model: model))
+            host.sizingOptions = []
+            host.wantsLayer = true
+            host.layer?.backgroundColor = NSColor.clear.cgColor
+            host.layer?.masksToBounds = false
+            host.frame = bounds
+            addSubview(host)
+            morphModel = model
+            morphHostView = host
         } else {
             iconLayer.contentsGravity = .center
             iconLayer.contentsScale = 2.0
@@ -2539,11 +2588,11 @@ private final class DockIconButton: NSView {
         bgLayer.frame = scaleLayer.bounds
         bgLayer.cornerRadius = min(bounds.width, bounds.height) * 0.5
         iconLayer.frame = scaleLayer.bounds
-        if let morphImageView {
-            if morphImageView.frame != bounds {
-                morphImageView.frame = bounds
+        if let morphHostView {
+            if morphHostView.frame != bounds {
+                morphHostView.frame = bounds
             }
-            morphImageView.layer?.transform = centeredMorphTransform()
+            morphHostView.layer?.transform = centeredMorphTransform()
         } else if lastPointSize > 0, abs(scale - lastRenderedScale) > 0.01 {
             refreshSymbolForCurrentScale()
         }
@@ -2552,11 +2601,11 @@ private final class DockIconButton: NSView {
     }
 
     private func targetTransform() -> CATransform3D {
-        // Softer press settle on morphing transport symbols so press + symbol transition never fight.
-        let pressedScale: CGFloat = useSymbolMorph ? 0.94 : 0.88
-        let hoverScale: CGFloat = useSymbolMorph ? 1.09 : 1.15
-        let scale: CGFloat = isPressed ? pressedScale : (isHovered ? hoverScale : 1.0)
-        let dy: CGFloat = isHovered && !isPressed ? 1.5 : 0.0
+        // Pure centered scaling (dy = 0) on morphing transport symbols eliminates vertical shift on click.
+        let scale: CGFloat = useSymbolMorph
+            ? (isPressed ? 0.95 : (isHovered ? 1.06 : 1.0))
+            : (isPressed ? 0.88 : (isHovered ? 1.15 : 1.0))
+        let dy: CGFloat = (!useSymbolMorph && isHovered && !isPressed) ? 1.5 : 0.0
         guard scale != 1.0 || dy != 0.0 else { return CATransform3DIdentity }
         var t = CATransform3DMakeTranslation(0, dy, 0)
         t = CATransform3DScale(t, scale, scale, 1)
@@ -2564,27 +2613,25 @@ private final class DockIconButton: NSView {
     }
 
     private func centeredMorphTransform() -> CATransform3D {
-        guard let iv = morphImageView else { return CATransform3DIdentity }
-        let scale: CGFloat = isPressed ? 0.94 : (isHovered ? 1.09 : 1.0)
-        let dy: CGFloat = isHovered && !isPressed ? 1.5 : 0.0
-        let cx = iv.bounds.midX
-        let cy = iv.bounds.midY
+        guard let host = morphHostView else { return CATransform3DIdentity }
+        let scale: CGFloat = isPressed ? 0.95 : (isHovered ? 1.06 : 1.0)
+        guard scale != 1.0 else { return CATransform3DIdentity }
+        let cx = host.bounds.midX
+        let cy = host.bounds.midY
         var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx + currentOpticalOffsetX, cy + dy, 0)
+        t = CATransform3DTranslate(t, cx, cy, 0)
         t = CATransform3DScale(t, scale, scale, 1)
         t = CATransform3DTranslate(t, -cx, -cy, 0)
         return t
     }
 
-    private static func tintHexString(_ color: NSColor) -> String {
-        let rgb = color.usingColorSpace(.sRGB) ?? color
-        return String(
-            format: "%02x%02x%02x%02x",
-            Int((rgb.redComponent * 255).rounded()),
-            Int((rgb.greenComponent * 255).rounded()),
-            Int((rgb.blueComponent * 255).rounded()),
-            Int((rgb.alphaComponent * 255).rounded()),
-        )
+    private static func swiftUIWeight(from weight: NSFont.Weight) -> Font.Weight {
+        switch weight {
+        case .bold: .bold
+        case .semibold: .semibold
+        case .medium: .medium
+        default: .regular
+        }
     }
 
     func configure(
@@ -2597,93 +2644,48 @@ private final class DockIconButton: NSView {
         accentColor: NSColor,
         isEnabled: Bool,
         animateSymbolTransition: Bool = false,
-        opticalOffsetX: CGFloat = 0,
-        bounceToken: Int = 0,
+        opticalOffsetX _: CGFloat = 0,
+        bounceToken _: Int = 0,
     ) {
         let wasActive = self.isActive
-        let oldOffsetX = currentOpticalOffsetX
         self.isActive = isActive
         self.accentColor = accentColor
-        self.currentOpticalOffsetX = opticalOffsetX
         isControlEnabled = isEnabled
         lastSymbol = symbol
         lastPointSize = pointSize
         lastWeight = weight
         lastTint = tint
 
-        if useSymbolMorph, let iv = morphImageView {
-            let tintHex = Self.tintHexString(tint)
-            let cfgKey = "\(Int((pointSize * 2).rounded()))-\(weight.rawValue)"
-            let nameChanged = (lastMorphSymbolName != nil && lastMorphSymbolName != symbolName)
-            let tintChanged = (lastMorphSymbolName != nil && lastMorphTintHex != tintHex)
-            let cfgChanged = (lastMorphConfigKey != cfgKey)
-
-            if cfgChanged {
-                let hadPriorCfg = !lastMorphConfigKey.isEmpty
-                lastMorphConfigKey = cfgKey
-                if hadPriorCfg && !nameChanged && window != nil && animateSymbolTransition {
-                    let fade = CATransition()
-                    fade.type = .fade
-                    fade.duration = 0.20
-                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    iv.layer?.add(fade, forKey: "morphWeightFade")
-                }
-                iv.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        if useSymbolMorph, let model = morphModel {
+            let resolvedName = symbolName ?? lastMorphSymbolName ?? "play.fill"
+            let isPP = (resolvedName == "play.fill" || resolvedName == "pause.fill")
+            if model.isPlayPause != isPP {
+                model.isPlayPause = isPP
             }
-            if tintChanged || lastMorphSymbolName == nil {
-                lastMorphTintHex = tintHex
-                if tintChanged && !nameChanged && window != nil && animateSymbolTransition {
-                    let fade = CATransition()
-                    fade.type = .fade
-                    fade.duration = 0.24
-                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    iv.layer?.add(fade, forKey: "morphTintFade")
-                }
-                iv.contentTintColor = tint
-            }
-            if lastMorphSymbolName != symbolName, let symbolName, let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-                if nameChanged && animateSymbolTransition && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    if #available(macOS 26.0, *) {
-                        iv.setSymbolImage(img, contentTransition: .replace.magic(fallback: .downUp.byLayer), options: .nonRepeating)
-                    } else {
-                        iv.image = img
-                    }
-                } else {
-                    iv.image = img
-                }
-                lastMorphSymbolName = symbolName
-            }
-            if let prevBounce = lastBounceToken, prevBounce != bounceToken, window != nil,
-               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            {
-                if #available(macOS 26.0, *) {
-                    switch morphEffect {
-                    case .drawOnCurl:
-                        iv.addSymbolEffect(.drawOn.individually, options: .nonRepeating.speed(1.25))
-                    case .rotateClockwise:
-                        iv.addSymbolEffect(.rotate.clockwise.byLayer, options: .nonRepeating.speed(1.3))
-                    case .none:
-                        break
-                    }
+            if isPP {
+                let targetPlaying = (resolvedName == "pause.fill")
+                if model.isPlaying != targetPlaying {
+                    model.isPlaying = targetPlaying
                 }
             }
-            lastBounceToken = bounceToken
-            iv.alphaValue = isEnabled ? 1.0 : 0.35
-
-            if abs(oldOffsetX - opticalOffsetX) > 0.01 && window != nil {
-                let target = centeredMorphTransform()
-                let from = iv.layer?.presentation()?.transform ?? iv.layer?.transform ?? target
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                iv.layer?.transform = target
-                CATransaction.commit()
-                let anim = CABasicAnimation(keyPath: "transform")
-                anim.fromValue = from
-                anim.toValue = target
-                anim.duration = 0.24
-                anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                iv.layer?.add(anim, forKey: "morphOffset")
+            if abs(model.pointSize - pointSize) > 0.01 {
+                model.pointSize = pointSize
             }
+            let mappedWeight = Self.swiftUIWeight(from: weight)
+            if model.weight != mappedWeight {
+                model.weight = mappedWeight
+            }
+            let mappedTint = Color(nsColor: tint)
+            if model.tint != mappedTint {
+                model.tint = mappedTint
+            }
+            if model.isEnabled != isEnabled {
+                model.isEnabled = isEnabled
+            }
+            if model.symbolName != resolvedName {
+                model.symbolName = resolvedName
+            }
+            lastMorphSymbolName = resolvedName
         } else {
             renderSymbol(
                 symbol: symbol,
@@ -2894,10 +2896,10 @@ private final class DockIconButton: NSView {
             scaleLayer.transform = t
             CATransaction.commit()
             scaleLayer.add(spring, forKey: "dockLift")
-            if let iv = morphImageView {
+            if let host = morphHostView {
                 let mt = centeredMorphTransform()
                 let mSpring = CASpringAnimation(keyPath: "transform")
-                mSpring.fromValue = iv.layer?.presentation()?.transform ?? iv.layer?.transform ?? mt
+                mSpring.fromValue = host.layer?.presentation()?.transform ?? host.layer?.transform ?? mt
                 mSpring.toValue = mt
                 mSpring.mass = 1
                 mSpring.stiffness = 420
@@ -2905,9 +2907,9 @@ private final class DockIconButton: NSView {
                 mSpring.duration = mSpring.settlingDuration
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                iv.layer?.transform = mt
+                host.layer?.transform = mt
                 CATransaction.commit()
-                iv.layer?.add(mSpring, forKey: "morphDockLift")
+                host.layer?.add(mSpring, forKey: "morphDockLift")
             }
         } else {
             CATransaction.begin()
@@ -2917,7 +2919,7 @@ private final class DockIconButton: NSView {
             bgLayer.backgroundColor = targetBg
             bgLayer.borderColor = targetBorder
             scaleLayer.transform = t
-            morphImageView?.layer?.transform = centeredMorphTransform()
+            morphHostView?.layer?.transform = centeredMorphTransform()
             CATransaction.commit()
         }
     }

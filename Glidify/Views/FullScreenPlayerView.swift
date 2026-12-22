@@ -403,19 +403,12 @@ struct FullScreenPlayerView: View {
     private var transportControls: some View {
         HStack(spacing: 24) {
             Button {
-                let willEnable = !playbackViewModel.isShuffleEnabled
-                if willEnable { shuffleBounceCount += 1 }
                 playbackViewModel.toggleShuffle()
             } label: {
-                MorphingSymbolView(
-                    symbolName: "shuffle",
-                    pointSize: 16,
-                    weight: playbackViewModel.isShuffleEnabled ? .bold : .regular,
-                    tint: playbackViewModel.isShuffleEnabled ? .white : NSColor.white.withAlphaComponent(0.54),
-                    effect: .none,
-                    triggerToken: shuffleBounceCount,
-                )
-                .frame(width: 28, height: 28)
+                Image(systemName: "shuffle")
+                    .font(.system(size: 16, weight: playbackViewModel.isShuffleEnabled ? .bold : .regular))
+                    .foregroundStyle(.white.opacity(playbackViewModel.isShuffleEnabled ? 1.0 : 0.54))
+                    .animation(.easeInOut(duration: 0.20), value: playbackViewModel.isShuffleEnabled)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 38))
             .disabled(!hasPlayback || !playbackViewModel.canShuffle)
@@ -449,12 +442,11 @@ struct FullScreenPlayerView: View {
                     }
                 }
             } label: {
-                Image(systemName: effectiveIsPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.white)
-                    .offset(x: effectiveIsPlaying ? 0 : 1.5)
-                    .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
-                    .animation(.spring(response: 0.28, dampingFraction: 0.78), value: effectiveIsPlaying)
+                PlayPauseMorphIcon(
+                    isPlaying: effectiveIsPlaying,
+                    size: 32,
+                    color: .white,
+                )
             }
             .buttonStyle(PlayerControlButtonStyle(size: 64, baseFillOpacity: 0.14, hoverFillOpacity: 0.28))
             .named(effectiveIsPlaying ? "action.pause" : "action.play")
@@ -474,15 +466,16 @@ struct FullScreenPlayerView: View {
             Button {
                 playbackViewModel.cycleRepeat()
             } label: {
-                MorphingSymbolView(
-                    symbolName: repeatMode == .track ? "repeat.1" : "repeat",
-                    pointSize: 16,
-                    weight: repeatMode == .off ? .regular : .bold,
-                    tint: repeatMode == .off ? NSColor.white.withAlphaComponent(0.54) : .white,
-                    effect: .none,
-                    triggerToken: repeatBounceCount,
-                )
-                .frame(width: 28, height: 28)
+                ZStack {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 16, weight: repeatMode == .off ? .regular : .bold))
+                        .opacity(repeatMode == .track ? 0 : 1)
+                    Image(systemName: "repeat.1")
+                        .font(.system(size: 16, weight: .bold))
+                        .opacity(repeatMode == .track ? 1 : 0)
+                }
+                .foregroundStyle(.white.opacity(repeatMode == .off ? 0.54 : 1.0))
+                .animation(.easeInOut(duration: 0.18), value: repeatMode)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 38))
             .disabled(!hasPlayback || (repeatMode == .off && !playbackViewModel.canRepeat))
