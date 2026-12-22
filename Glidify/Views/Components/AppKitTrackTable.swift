@@ -1284,6 +1284,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 final class ClosureMenuItem: NSMenuItem {
     private let handler: () -> Void
     var isDestructive = false
+    var liveID: String?
 
     init(title: String, action: @escaping () -> Void) {
         handler = action

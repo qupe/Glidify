@@ -1365,6 +1365,8 @@ final class AppKitNowPlayingBarView: NSView {
         let miniItem = ClosureMenuItem(title: miniTitle) { [weak self] in
             self?.windowState.toggleMiniPlayerMode()
         }
+        miniItem.liveID = "player.mini"
+        miniItem.state = isMini ? .on : .off
         miniItem.image = NSImage(systemSymbolName: isMini ? "pip.exit" : "pip.enter", accessibilityDescription: nil)
         menu.addItem(miniItem)
 
@@ -1372,6 +1374,7 @@ final class AppKitNowPlayingBarView: NSView {
         let floatingItem = ClosureMenuItem(title: String(localized: "floating_lyrics.menu")) {
             FloatingLyricsController.shared.toggle()
         }
+        floatingItem.liveID = "player.floating_lyrics"
         floatingItem.state = floatingVisible ? .on : .off
         floatingItem.image = NSImage(
             systemSymbolName: floatingVisible ? "captions.bubble.fill" : "captions.bubble",

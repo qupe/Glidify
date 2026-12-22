@@ -19,6 +19,7 @@ enum LiquidGlassMenuItem {
         isChecked: Bool = false,
         isDestructive: Bool = false,
         isEnabled: Bool = true,
+        liveID: String? = nil,
         handler: () -> Void,
     )
     case submenu(
@@ -43,6 +44,18 @@ final class LiquidGlassMenu {
     private static var lastDismissedAt: CFTimeInterval = 0
 
     static var isPresented: Bool { activeSession != nil }
+
+    /// Live-updates any matching row in the currently open Liquid Glass menu
+    /// (smoothly crossfading the icon and optional title when a shortcut toggles a mode).
+    static func updateLiveRow(
+        id: String,
+        title: String? = nil,
+        image: NSImage? = nil,
+        isChecked: Bool,
+        animated: Bool = true,
+    ) {
+        activeSession?.updateLiveRow(id: id, title: title, image: image, isChecked: isChecked, animated: animated)
+    }
 
     static func markDismissedAnchor(_ anchor: NSView?) {
         lastDismissedAnchor = anchor
@@ -213,13 +226,15 @@ final class LiquidGlassMenu {
             if !item.isEnabled && item.action == nil && item.image == nil {
                 return .header(item.title)
             }
-            let isDestructive = (item as? ClosureMenuItem)?.isDestructive ?? false
+            let closureItem = item as? ClosureMenuItem
+            let isDestructive = closureItem?.isDestructive ?? false
             return .action(
                 title: item.title,
                 image: item.image,
                 isChecked: item.state == .on,
                 isDestructive: isDestructive,
                 isEnabled: item.isEnabled,
+                liveID: closureItem?.liveID,
                 handler: { [weak item] in
                     guard let item else { return }
                     if let closureItem = item as? ClosureMenuItem {
@@ -292,6 +307,13 @@ private final class MenuSession {
     func matchesAnchor(_ view: NSView) -> Bool {
         guard !isDismissing, let anchorView else { return false }
         return anchorView === view
+    }
+
+    func updateLiveRow(id: String, title: String?, image: NSImage?, isChecked: Bool, animated: Bool) {
+        guard !isDismissing else { return }
+        for controller in panels {
+            controller.updateLiveRow(id: id, title: title, image: image, isChecked: isChecked, animated: animated)
+        }
     }
 
     func retain(_ objects: [AnyObject]) {
@@ -590,7 +612,7 @@ private final class MenuPanelController {
 
         let hasLeadingIconOrCheck = items.contains {
             switch $0 {
-            case let .action(_, image, isChecked, _, _, _): image != nil || isChecked
+            case let .action(_, image, isChecked, _, _, _, _): image != nil || isChecked
             case let .submenu(_, image, _, _): image != nil
             case .header, .separator: false
             }
@@ -607,7 +629,7 @@ private final class MenuPanelController {
 
         for item in items {
             switch item {
-            case let .action(title, _, _, _, _, _), let .submenu(title, _, _, _):
+            case let .action(title, _, _, _, _, _, _), let .submenu(title, _, _, _):
                 let w = (title as NSString).size(withAttributes: [.font: font]).width
                 measuredTextWidth = max(measuredTextWidth, w)
                 totalHeight += Self.rowHeight
@@ -823,7 +845,7 @@ private final class MenuPanelController {
     private func handleActivate(rowIndex: Int) {
         guard let row = rowViews.first(where: { $0.itemIndex == rowIndex }) else { return }
         switch row.item {
-        case let .action(_, _, _, _, isEnabled, handler):
+        case let .action(_, _, _, _, isEnabled, _, handler):
             guard isEnabled else { return }
             onActivate(handler)
         case let .submenu(_, _, isEnabled, provider):
@@ -870,6 +892,12 @@ private final class MenuPanelController {
         guard let idx = highlightedIndex else { return }
         handleActivate(rowIndex: idx)
     }
+
+    func updateLiveRow(id: String, title: String?, image: NSImage?, isChecked: Bool, animated: Bool) {
+        for row in rowViews where row.liveID == id {
+            row.updateLiveState(title: title, image: image, isChecked: isChecked, animated: animated)
+        }
+    }
 }
 
 private final class MenuRootView: NSView {
@@ -886,13 +914,19 @@ private final class MenuRowView: NSView {
     let itemIndex: Int
     let item: LiquidGlassMenuItem
     let isInteractiveEnabled: Bool
+    let liveID: String?
 
     var onHover: ((Int) -> Void)?
     var onClick: ((Int) -> Void)?
 
     private let isDark: Bool
     private let isDestructive: Bool
+    private let hasLeadingColumn: Bool
+    private let textColor: NSColor
     private let pillLayer = CALayer()
+    private var iconView: NSImageView?
+    private let label: NSTextField
+    private var isChecked: Bool
     private var isHighlighted = false
     private var trackingArea: NSTrackingArea?
 
@@ -908,6 +942,7 @@ private final class MenuRowView: NSView {
         self.itemIndex = index
         self.item = item
         self.isDark = isDark
+        self.hasLeadingColumn = hasLeadingColumn
 
         let title: String
         let image: NSImage?
@@ -915,18 +950,31 @@ private final class MenuRowView: NSView {
         let isSubmenu: Bool
         let destructive: Bool
         let enabled: Bool
+        let liveID: String?
 
         switch item {
-        case let .action(t, img, chk, dest, en, _):
-            title = t; image = img; isChecked = chk; isSubmenu = false; destructive = dest; enabled = en
+        case let .action(t, img, chk, dest, en, id, _):
+            title = t; image = img; isChecked = chk; isSubmenu = false; destructive = dest; enabled = en; liveID = id
         case let .submenu(t, img, en, _):
-            title = t; image = img; isChecked = false; isSubmenu = true; destructive = false; enabled = en
+            title = t; image = img; isChecked = false; isSubmenu = true; destructive = false; enabled = en; liveID = nil
         case .header, .separator:
-            title = ""; image = nil; isChecked = false; isSubmenu = false; destructive = false; enabled = false
+            title = ""; image = nil; isChecked = false; isSubmenu = false; destructive = false; enabled = false; liveID = nil
         }
 
+        self.liveID = liveID
+        self.isChecked = isChecked
         self.isDestructive = destructive
         self.isInteractiveEnabled = enabled
+        let textColor: NSColor
+        if destructive {
+            textColor = enabled ? .systemRed : NSColor.systemRed.withAlphaComponent(0.45)
+        } else if !enabled {
+            textColor = isDark ? NSColor.white.withAlphaComponent(0.36) : NSColor.secondaryLabelColor.withAlphaComponent(0.55)
+        } else {
+            textColor = isDark ? NSColor.white.withAlphaComponent(0.94) : NSColor.labelColor.withAlphaComponent(0.92)
+        }
+        self.textColor = textColor
+        self.label = NSTextField(labelWithString: title)
         super.init(frame: frame)
 
         wantsLayer = true
@@ -938,38 +986,31 @@ private final class MenuRowView: NSView {
         pillLayer.backgroundColor = NSColor.clear.cgColor
         layer?.addSublayer(pillLayer)
 
-        let textColor: NSColor
-        if destructive {
-            textColor = enabled ? .systemRed : NSColor.systemRed.withAlphaComponent(0.45)
-        } else if !enabled {
-            textColor = isDark ? NSColor.white.withAlphaComponent(0.36) : NSColor.secondaryLabelColor.withAlphaComponent(0.55)
-        } else {
-            textColor = isDark ? NSColor.white.withAlphaComponent(0.94) : NSColor.labelColor.withAlphaComponent(0.92)
-        }
-
         var textX: CGFloat = 10
         if hasLeadingColumn {
             let iconRect = NSRect(x: 9, y: (bounds.height - 15) * 0.5, width: 15, height: 15)
-            let iconView = NSImageView(frame: iconRect)
-            iconView.imageScaling = .scaleProportionallyDown
-            iconView.contentTintColor = textColor
+            let iv = NSImageView(frame: iconRect)
+            iv.imageScaling = .scaleProportionallyDown
+            iv.wantsLayer = true
+            iv.contentTintColor = textColor
             if let image {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
-                iconView.image = image.withSymbolConfiguration(cfg) ?? image
+                iv.image = image.withSymbolConfiguration(cfg) ?? image
             } else if isChecked {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
-                iconView.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+                iv.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
                     .withSymbolConfiguration(cfg)
             }
-            addSubview(iconView)
+            addSubview(iv)
+            iconView = iv
             textX = 30
         }
 
         let trailingReserve: CGFloat = isSubmenu ? 22 : 10
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 13, weight: isChecked ? .semibold : .regular)
+        label.font = .systemFont(ofSize: 13, weight: .regular)
         label.textColor = textColor
         label.lineBreakMode = .byTruncatingTail
+        label.wantsLayer = true
         label.frame = NSRect(x: textX, y: (bounds.height - 17) * 0.5, width: max(10, bounds.width - textX - trailingReserve), height: 17)
         addSubview(label)
 
@@ -980,6 +1021,60 @@ private final class MenuRowView: NSView {
             chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold))
             addSubview(chevron)
+        }
+    }
+
+    func updateLiveState(title: String?, image: NSImage?, isChecked: Bool, animated: Bool) {
+        let checkedChanged = (self.isChecked != isChecked)
+        self.isChecked = isChecked
+
+        if let title, title != label.stringValue {
+            if animated {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.20
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                label.layer?.add(fade, forKey: "titleFade")
+            }
+            label.stringValue = title
+        }
+
+        if let iconView, hasLeadingColumn {
+            if let image {
+                if animated {
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.20
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    iconView.layer?.add(fade, forKey: "iconFade")
+                }
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+                iconView.image = image.withSymbolConfiguration(cfg) ?? image
+                iconView.contentTintColor = textColor
+            } else if checkedChanged {
+                let targetOpacity: Float = isChecked ? 1.0 : 0.0
+                if isChecked && iconView.image == nil {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+                    iconView.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+                        .withSymbolConfiguration(cfg)
+                }
+                if animated {
+                    let from = iconView.layer?.presentation()?.opacity ?? iconView.layer?.opacity ?? 0.0
+                    let anim = CABasicAnimation(keyPath: "opacity")
+                    anim.fromValue = from
+                    anim.toValue = targetOpacity
+                    anim.duration = 0.20
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    iconView.layer?.removeAnimation(forKey: "checkFade")
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    iconView.layer?.opacity = targetOpacity
+                    CATransaction.commit()
+                    iconView.layer?.add(anim, forKey: "checkFade")
+                } else {
+                    iconView.layer?.opacity = targetOpacity
+                }
+            }
         }
     }
 

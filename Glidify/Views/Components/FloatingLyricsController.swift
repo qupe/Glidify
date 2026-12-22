@@ -81,6 +81,11 @@ final class FloatingLyricsController {
         guard let panel, let contentView else { return }
         if !isVisible {
             isVisible = true
+            LiquidGlassMenu.updateLiveRow(
+                id: "player.floating_lyrics",
+                image: NSImage(systemSymbolName: "captions.bubble.fill", accessibilityDescription: nil),
+                isChecked: true,
+            )
             showGeneration &+= 1
             let gen = showGeneration
             resetRenderCache()
@@ -120,6 +125,11 @@ final class FloatingLyricsController {
     func hide() {
         guard isVisible else { return }
         isVisible = false
+        LiquidGlassMenu.updateLiveRow(
+            id: "player.floating_lyrics",
+            image: NSImage(systemSymbolName: "captions.bubble", accessibilityDescription: nil),
+            isChecked: false,
+        )
         showGeneration &+= 1
         let gen = showGeneration
         AppShortcutStore.shared.setFloatingLyricsHotKeyActive(false)

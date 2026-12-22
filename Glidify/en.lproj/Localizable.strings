@@ -96,7 +96,7 @@
 /* Playback */
 
 /* Mini Player */
-"mini_player.restore" = "Restore full window";
+"mini_player.restore" = "Full window";
 "mini_player.menu" = "Mini Player";
 "full_screen_player.menu" = "Full-Screen Player";
 "full_screen_player.exit" = "Exit Full-Screen Player";

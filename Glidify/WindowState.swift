@@ -279,6 +279,12 @@ final class WindowState {
 
         isFullScreenPlayer = false
         isMiniPlayerMode = true
+        LiquidGlassMenu.updateLiveRow(
+            id: "player.mini",
+            title: String(localized: "mini_player.restore"),
+            image: NSImage(systemSymbolName: "pip.exit", accessibilityDescription: nil),
+            isChecked: true,
+        )
 
         Task { @MainActor [weak self, window] in
             guard let self, self.isMiniPlayerMode else { return }
@@ -344,6 +350,12 @@ final class WindowState {
         savedHasShadow = nil
         savedMovableByBackground = nil
         isMiniPlayerMode = false
+        LiquidGlassMenu.updateLiveRow(
+            id: "player.mini",
+            title: String(localized: "mini_player.menu"),
+            image: NSImage(systemSymbolName: "pip.enter", accessibilityDescription: nil),
+            isChecked: false,
+        )
     }
 }
 

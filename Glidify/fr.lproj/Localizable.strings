@@ -96,7 +96,7 @@
 /* Playback */
 
 /* Mini Player */
-"mini_player.restore" = "Restaurer la fenêtre complète";
+"mini_player.restore" = "Fenêtre complète";
 "mini_player.menu" = "Mini-lecteur";
 "full_screen_player.menu" = "Lecteur plein écran";
 "full_screen_player.exit" = "Quitter le lecteur plein écran";
