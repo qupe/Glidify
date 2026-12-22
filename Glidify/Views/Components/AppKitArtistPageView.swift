@@ -728,6 +728,20 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
         headerView.isHidden = false
         let isFollowed = session.store.userArtistIds.contains(id)
         let artistPending = (session.store.topTracks(forArtist: id) ?? []).isEmpty && isLoadingAlbums && failureMessage == nil
+        if !artist.images.isEmpty {
+            headerView.onArtworkClick = { [weak self] in
+                guard let self else { return }
+                ArtworkLightbox.present(
+                    title: artist.name,
+                    subtitle: String(localized: "detail.kind.artist"),
+                    images: artist.images,
+                    placeholderImage: self.headerView.artworkImage,
+                    sourceView: self.headerView.artworkAnchorView,
+                )
+            }
+        } else {
+            headerView.onArtworkClick = nil
+        }
         headerView.configure(.init(
             kind: String(localized: "detail.kind.artist"),
             title: artist.name,

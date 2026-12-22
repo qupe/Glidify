@@ -169,6 +169,17 @@ struct AppKitLibraryListRepresentable: NSViewRepresentable {
                 coordinator.clearHover()
             }
             if rowsChanged || modeChanged {
+                let orderChanged = rowsChanged && !old.items.isEmpty && !items.isEmpty
+                    && old.items.map(\.id) != items.map(\.id)
+                if orderChanged, !modeChanged {
+                    let targetView: NSView = tableView.enclosingScrollView?.contentView ?? tableView
+                    targetView.wantsLayer = true
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.22
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    targetView.layer?.add(fade, forKey: "libraryListCrossfade")
+                }
                 tableView.reloadData()
                 tableView.layoutSubtreeIfNeeded()
                 coordinator.reconfigureVisibleRows()

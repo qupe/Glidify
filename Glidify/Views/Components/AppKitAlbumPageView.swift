@@ -443,6 +443,21 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             playsSummary,
         )
 
+        if !album.images.isEmpty {
+            headerView.artworkTooltip = nil
+            headerView.onArtworkClick = { [weak self] in
+                guard let self else { return }
+                ArtworkLightbox.present(
+                    title: album.name,
+                    subtitle: album.artistName,
+                    images: album.images,
+                    placeholderImage: self.headerView.artworkImage,
+                    sourceView: self.headerView.artworkAnchorView,
+                )
+            }
+        } else {
+            headerView.onArtworkClick = nil
+        }
         headerView.configure(.init(
             kind: album.releaseYear.map { String(localized: "detail.kind.album \($0)") } ?? String(localized: "detail.kind.album"),
             title: album.name,

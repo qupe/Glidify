@@ -37,6 +37,7 @@ struct DetailTopBar: View {
     let onSubmitSearch: () -> Void
 
     @Environment(AppStore.self) private var store
+    @Environment(AlbumService.self) private var albumService
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(WindowState.self) private var windowState
     @Environment(\.colorScheme) private var colorScheme
@@ -159,6 +160,7 @@ struct DetailTopBar: View {
             .animation(animateSectionChanges ? .spring(response: 0.36, dampingFraction: 0.86) : nil, value: showCompactSidebarNav ? isSidebarVisible : false)
             .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: showsQueueScrollButton)
             .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: isAlbumsSection)
+            .animation(animateSectionChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: albumService.sort)
             .animation(animateSectionChanges ? .easeInOut(duration: 0.22) : nil, value: title?.id ?? "")
 
             Spacer(minLength: 10 * s)
@@ -317,25 +319,27 @@ private struct AlbumSortPicker: View {
     var compact = false
     @Environment(AlbumService.self) private var albumService
     @State private var isHovered = false
+    @State private var anchorBox = LiquidGlassMenuAnchor.Box()
 
     var body: some View {
-        Menu {
-            ForEach(AlbumSort.allCases, id: \.self) { sort in
-                Button {
+        Button {
+            guard let anchor = anchorBox.view else { return }
+            let items: [LiquidGlassMenuItem] = AlbumSort.allCases.map { sort in
+                .action(
+                    title: String(localized: sort.title),
+                    isChecked: albumService.sort == sort,
+                ) {
                     Task { try? await albumService.setSort(sort) }
-                } label: {
-                    if albumService.sort == sort {
-                        Label(sort.title, systemImage: "checkmark")
-                    } else {
-                        Text(sort.title)
-                    }
                 }
             }
+            LiquidGlassMenu.present(items: items, relativeTo: anchor, edge: .bottom, alignTrailing: false)
         } label: {
             HStack(spacing: compact ? 0 : 5 * scale) {
                 Text(albumService.sort.title)
                     .font(.system(size: 12.5 * scale, weight: .medium))
                     .lineLimit(1)
+                    .id(albumService.sort)
+                    .transition(.opacity)
                     .frame(maxWidth: compact ? 0 : nil, alignment: .leading)
                     .opacity(compact ? 0 : 1)
                     .clipped()
@@ -345,13 +349,17 @@ private struct AlbumSortPicker: View {
             }
             .padding(.horizontal, compact ? 0 : 11 * scale)
             .frame(minWidth: 34 * scale, minHeight: 34 * scale, maxHeight: 34 * scale)
-            .glassEffect(.regular, in: .capsule)
+            .background {
+                Capsule()
+                    .fill(.clear)
+                    .glassEffect(.regular, in: .capsule)
+            }
+            .background(LiquidGlassMenuAnchor(box: anchorBox))
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: albumService.sort)
             .scaleEffect(isHovered ? 1.03 : 1.0)
             .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .focusable(false)
         .focusEffectDisabled()
         .fixedSize()
@@ -387,6 +395,8 @@ struct DetailTopBarActionsPill: View {
     @State private var isHoveringHome = false
     @State private var isHoveringShare = false
     @State private var isHoveringMore = false
+    @State private var isMoreMenuOpen = false
+    @State private var moreAnchorBox = LiquidGlassMenuAnchor.Box()
 
     // Retained across exit animations so ShareLink and Menu never lose identity mid-transition.
     @State private var cachedShareURL = URL(string: "https://open.spotify.com")!
@@ -486,24 +496,33 @@ struct DetailTopBarActionsPill: View {
             }
 
             CollapsingToolbarSlot(isVisible: layoutState.showEntityActions, width: 30 * scale, height: 28 * scale, bleed: 6 * scale) {
-                Menu {
-                    if let context = resolvedContext ?? cachedContext {
-                        moreMenuContent(for: context)
+                Button {
+                    guard let anchor = moreAnchorBox.view,
+                          let context = resolvedContext ?? cachedContext
+                    else { return }
+                    let items = moreMenuItems(for: context)
+                    if isMoreMenuOpen {
+                        LiquidGlassMenu.dismiss(animated: true)
+                        return
+                    }
+                    isMoreMenuOpen = true
+                    LiquidGlassMenu.present(items: items, relativeTo: anchor, edge: .bottom, alignTrailing: true) {
+                        isMoreMenuOpen = false
                     }
                 } label: {
+                    let lit = isHoveringMore || isMoreMenuOpen
                     Image(systemName: "ellipsis")
                         .font(.system(size: 13 * scale, weight: .semibold))
                         .frame(width: 28 * scale, height: 28 * scale)
                         .background(
                             Circle()
-                                .fill(Color.primary.opacity(isHoveringMore ? 0.12 : 0)),
+                                .fill(Color.primary.opacity(lit ? 0.14 : 0)),
                         )
-                        .scaleEffect(isHoveringMore ? 1.06 : 1.0)
-                        .animation(.easeOut(duration: 0.18), value: isHoveringMore)
+                        .background(LiquidGlassMenuAnchor(box: moreAnchorBox))
+                        .scaleEffect(lit ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.16), value: lit)
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .help("action.more")
                 .accessibilityLabel("action.more")
                 .onHover { isHoveringMore = $0 }
@@ -582,8 +601,7 @@ struct DetailTopBarActionsPill: View {
         }
     }
 
-    @ViewBuilder
-    private func moreMenuContent(for context: TopBarEntityContext) -> some View {
+    private func moreMenuItems(for context: TopBarEntityContext) -> [LiquidGlassMenuItem] {
         let uri: String = switch context {
         case .album(let album): album.uri
         case .artist(let artist): artist.uri
@@ -594,80 +612,147 @@ struct DetailTopBarActionsPill: View {
         case .album, .playlist: true
         }
 
-        Button("action.play", systemImage: "play.fill") {
-            Task { await playbackViewModel.play(uri: uri) }
-        }
+        var items: [LiquidGlassMenuItem] = [
+            .action(
+                title: String(localized: "action.play"),
+                image: NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil),
+            ) {
+                Task { await playbackViewModel.play(uri: uri) }
+            },
+        ]
 
         if canQueue {
-            Button("track.menu.play_next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                Task { await playbackViewModel.addToQueue(uri: uri) }
-            }
+            items.append(
+                .action(
+                    title: String(localized: "track.menu.play_next"),
+                    image: NSImage(systemSymbolName: "text.line.first.and.arrowtriangle.forward", accessibilityDescription: nil),
+                ) {
+                    Task { await playbackViewModel.addToQueue(uri: uri) }
+                },
+            )
         }
 
         switch context {
         case .album(let album):
-            Menu {
-                PlaylistSubmenuContent(store: store, playlistService: playlistService) { playlistId in
-                    addTracks(album.trackIds, toPlaylist: playlistId)
-                }
-            } label: {
-                Label("track.menu.add_to_playlist", systemImage: "music.note.list")
-            }
-            .disabled(album.trackIds.isEmpty)
-
-            Divider()
-
+            items.append(
+                .submenu(
+                    title: String(localized: "track.menu.add_to_playlist"),
+                    image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil),
+                    isEnabled: !album.trackIds.isEmpty,
+                ) {
+                    let owned = store.userPlaylistIds
+                        .compactMap { store.playlists[$0] }
+                        .filter { $0.ownerId == store.userId }
+                        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                    if owned.isEmpty {
+                        return [.header(String(localized: "loading.playlists"))]
+                    }
+                    return owned.map { playlist in
+                        .action(title: playlist.name) {
+                            addTracks(album.trackIds, toPlaylist: playlist.id)
+                        }
+                    }
+                },
+            )
+            items.append(.separator)
             if let artistId = album.artistId {
-                Button("track.menu.go_to_artist", systemImage: "person") {
-                    navigationCoordinator.navigateToArtistSection(artistId: artistId)
-                }
+                items.append(
+                    .action(
+                        title: String(localized: "track.menu.go_to_artist"),
+                        image: NSImage(systemSymbolName: "person", accessibilityDescription: nil),
+                    ) {
+                        navigationCoordinator.navigateToArtistSection(artistId: artistId)
+                    },
+                )
             }
 
         case .artist(let artist):
             if store.userArtistIds.contains(artist.id) {
-                Button("artist.menu.unfollow", systemImage: "person.badge.minus") {
-                    NotificationCenter.default.post(name: .showArtistUnfollowConfirmation, object: artist.id)
-                }
+                items.append(
+                    .action(
+                        title: String(localized: "artist.menu.unfollow"),
+                        image: NSImage(systemSymbolName: "person.badge.minus", accessibilityDescription: nil),
+                    ) {
+                        NotificationCenter.default.post(name: .showArtistUnfollowConfirmation, object: artist.id)
+                    },
+                )
             } else {
-                Button("artist.menu.follow", systemImage: "person.badge.plus") {
-                    Task { try? await artistService.followArtist(artistId: artist.id) }
-                }
+                items.append(
+                    .action(
+                        title: String(localized: "artist.menu.follow"),
+                        image: NSImage(systemSymbolName: "person.badge.plus", accessibilityDescription: nil),
+                    ) {
+                        Task { try? await artistService.followArtist(artistId: artist.id) }
+                    },
+                )
             }
 
         case .playlist(let playlist):
-            Divider()
-
+            items.append(.separator)
             if playlist.ownerId == store.userId {
-                Button("playlist.menu.edit_details", systemImage: "pencil") {
-                    NotificationCenter.default.post(name: .showPlaylistEditDetails, object: playlist.id)
-                }
-                Button("playlist.menu.choose_cover", systemImage: "photo") {
-                    NotificationCenter.default.post(name: .showPlaylistCoverPicker, object: playlist.id)
-                }
-                Button("playlist.menu.remove_cover") {
-                    NotificationCenter.default.post(name: .showPlaylistRemoveCoverConfirmation, object: playlist.id)
-                }
-                Button("playlist.menu.delete", systemImage: "trash", role: .destructive) {
-                    NotificationCenter.default.post(name: .showPlaylistDeleteConfirmation, object: playlist.id)
-                }
+                items.append(
+                    .action(
+                        title: String(localized: "playlist.menu.edit_details"),
+                        image: NSImage(systemSymbolName: "pencil", accessibilityDescription: nil),
+                    ) {
+                        NotificationCenter.default.post(name: .showPlaylistEditDetails, object: playlist.id)
+                    },
+                )
+                items.append(
+                    .action(
+                        title: String(localized: "playlist.menu.choose_cover"),
+                        image: NSImage(systemSymbolName: "photo", accessibilityDescription: nil),
+                    ) {
+                        NotificationCenter.default.post(name: .showPlaylistCoverPicker, object: playlist.id)
+                    },
+                )
+                items.append(
+                    .action(title: String(localized: "playlist.menu.remove_cover")) {
+                        NotificationCenter.default.post(name: .showPlaylistRemoveCoverConfirmation, object: playlist.id)
+                    },
+                )
+                items.append(
+                    .action(
+                        title: String(localized: "playlist.menu.delete"),
+                        image: NSImage(systemSymbolName: "trash", accessibilityDescription: nil),
+                        isDestructive: true,
+                    ) {
+                        NotificationCenter.default.post(name: .showPlaylistDeleteConfirmation, object: playlist.id)
+                    },
+                )
             } else if store.userPlaylistIds.contains(playlist.id) {
-                Button("playlist.menu.unfollow", systemImage: "minus.circle") {
-                    NotificationCenter.default.post(name: .showPlaylistUnfollowConfirmation, object: playlist.id)
-                }
+                items.append(
+                    .action(
+                        title: String(localized: "playlist.menu.unfollow"),
+                        image: NSImage(systemSymbolName: "minus.circle", accessibilityDescription: nil),
+                    ) {
+                        NotificationCenter.default.post(name: .showPlaylistUnfollowConfirmation, object: playlist.id)
+                    },
+                )
             } else {
-                Button("playlist.menu.follow", systemImage: "plus.circle") {
-                    Task { try? await playlistService.followPlaylist(playlistId: playlist.id) }
+                items.append(
+                    .action(
+                        title: String(localized: "playlist.menu.follow"),
+                        image: NSImage(systemSymbolName: "plus.circle", accessibilityDescription: nil),
+                    ) {
+                        Task { try? await playlistService.followPlaylist(playlistId: playlist.id) }
+                    },
+                )
+            }
+        }
+
+        items.append(.separator)
+        items.append(
+            .action(
+                title: String(localized: "action.copy_link"),
+                image: NSImage(systemSymbolName: "link", accessibilityDescription: nil),
+            ) {
+                if let link = SpotifyURI.webURL(uri) {
+                    NSPasteboard.copy(link)
                 }
-            }
-        }
-
-        Divider()
-
-        Button("action.copy_link", systemImage: "link") {
-            if let link = SpotifyURI.webURL(uri) {
-                NSPasteboard.copy(link)
-            }
-        }
+            },
+        )
+        return items
     }
 
     private func addTracks(_ trackIds: [String], toPlaylist playlistId: String) {

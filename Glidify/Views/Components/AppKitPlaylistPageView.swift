@@ -520,7 +520,26 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
 
         let tracksPending = tracks.isEmpty && (isLoading || !playlist.tracksLoaded) && failureMessage == nil
 
-        headerView.onArtworkClick = isOwner ? { [weak self] in self?.presentEditDetailsAlert() } : nil
+        if !playlist.images.isEmpty {
+            headerView.artworkTooltip = nil
+            headerView.onArtworkClick = { [weak self] in
+                guard let self else { return }
+                ArtworkLightbox.present(
+                    title: playlist.name,
+                    subtitle: isOwner || !isFollowed
+                        ? String(localized: "detail.kind.playlist")
+                        : String(localized: "detail.kind.followed_playlist"),
+                    images: playlist.images,
+                    placeholderImage: self.headerView.artworkImage,
+                    sourceView: self.headerView.artworkAnchorView,
+                )
+            }
+        } else if isOwner {
+            headerView.artworkTooltip = String(localized: "playlist.edit_details.title")
+            headerView.onArtworkClick = { [weak self] in self?.presentEditDetailsAlert() }
+        } else {
+            headerView.onArtworkClick = nil
+        }
         headerView.configure(.init(
             kind: isOwner || !isFollowed ? String(localized: "detail.kind.playlist") : String(localized: "detail.kind.followed_playlist"),
             title: playlist.name,

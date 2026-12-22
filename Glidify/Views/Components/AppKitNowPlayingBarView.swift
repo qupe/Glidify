@@ -139,6 +139,7 @@ final class AppKitNowPlayingBarView: NSView {
     private weak var hoveredDockButton: DockIconButton?
     private var windowResignObserver: NSObjectProtocol?
     private var errorPopover: NSPopover?
+    private var isMoreMenuOpen = false
     private var sleepTimerPanel: NSPanel?
     private var sleepTimerOutsideMonitor: Any?
     private var sleepTimerLocalMonitor: Any?
@@ -450,6 +451,30 @@ final class AppKitNowPlayingBarView: NSView {
             btn.clearHover()
         }
         artButton.clearHover()
+    }
+
+    private func restoreHoverUnderCursor() {
+        guard let window else { return }
+        let winPt = window.mouseLocationOutsideOfEventStream
+        let allButtons = [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn, fullscreenBtn, inspectorBtn]
+        var hit: DockIconButton?
+        for btn in allButtons where !btn.isHidden {
+            let local = btn.convert(winPt, from: nil)
+            if btn.bounds.contains(local) {
+                hit = btn
+                break
+            }
+        }
+        if let hit {
+            if let prev = hoveredDockButton, prev !== hit {
+                prev.clearHover()
+            }
+            hoveredDockButton = hit
+            hit.forceHovered(true)
+        } else {
+            hoveredDockButton?.clearHover()
+            hoveredDockButton = nil
+        }
     }
 
     // MARK: - Layout (Fast Direct Frame Updates)
@@ -818,8 +843,8 @@ final class AppKitNowPlayingBarView: NSView {
             symbol: showPlaylistAddedSuccess ? Self.symCheckmark : Self.symEllipsis,
             pointSize: 14.5,
             weight: .medium,
-            tint: showPlaylistAddedSuccess ? accent : .labelColor,
-            isActive: false,
+            tint: (showPlaylistAddedSuccess || isMoreMenuOpen) ? accent : .labelColor,
+            isActive: isMoreMenuOpen,
             accentColor: accent,
             isEnabled: !showPlaylistAddedSuccess,
         )
@@ -840,12 +865,14 @@ final class AppKitNowPlayingBarView: NSView {
 
         let sleepTimer = SleepTimerController.shared
         let sleepActive = sleepTimer.isActive
+        let sleepOpen = sleepTimerPanel != nil
+        let sleepLit = sleepActive || sleepOpen
         sleepTimerBtn.configure(
             symbol: sleepActive ? Self.symMoonFill : Self.symMoon,
             pointSize: 14.5,
             weight: .medium,
-            tint: sleepActive ? accent : .labelColor,
-            isActive: sleepActive,
+            tint: sleepLit ? accent : .labelColor,
+            isActive: sleepLit,
             accentColor: accent,
             isEnabled: true,
         )
@@ -1132,7 +1159,16 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func presentTrackMenu() {
+        if isMoreMenuOpen {
+            LiquidGlassMenu.dismiss(animated: true)
+            return
+        }
         guard let track = playbackViewModel.currentTrack else { return }
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, speakersBtn, sleepTimerBtn, fullscreenBtn, inspectorBtn] {
+            btn.clearHover()
+        }
+        dismissDevicesPanel(animated: true)
+        dismissSleepTimerPanel(animated: true)
         if playbackViewModel.isPlayingLocal, let localTrack = playbackViewModel.currentLocalTrack {
             let menu = NSMenu()
             menu.autoenablesItems = false
@@ -1147,6 +1183,7 @@ final class AppKitNowPlayingBarView: NSView {
                 self?.playbackViewModel.stopLocalAndSwitchToSpotify()
                 LocalLibraryStore.shared.removeTrack(id: localTrack.id)
             }
+            removeItem.isDestructive = true
             removeItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
             menu.addItem(removeItem)
 
@@ -1162,9 +1199,20 @@ final class AppKitNowPlayingBarView: NSView {
             sleepItem.submenu = sleepTimer.buildAppKitMenu()
             menu.addItem(sleepItem)
 
-            clearAllButtonHovers()
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreBtn)
-            clearAllButtonHovers()
+            isMoreMenuOpen = true
+            refreshAll()
+            LiquidGlassMenu.present(
+                nsMenu: menu,
+                relativeTo: moreBtn,
+                edge: .top,
+                alignTrailing: false,
+                parentWindow: window,
+                letPassAnchorClick: true,
+            ) { [weak self] in
+                self?.isMoreMenuOpen = false
+                self?.refreshAll()
+                self?.restoreHoverUnderCursor()
+            }
             return
         }
         let menu = NSMenu()
@@ -1261,16 +1309,30 @@ final class AppKitNowPlayingBarView: NSView {
         sleepItem.submenu = sleepTimer.buildAppKitMenu()
         menu.addItem(sleepItem)
 
-        clearAllButtonHovers()
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreBtn)
-        clearAllButtonHovers()
+        isMoreMenuOpen = true
+        refreshAll()
+        LiquidGlassMenu.present(
+            nsMenu: menu,
+            relativeTo: moreBtn,
+            edge: .top,
+            alignTrailing: false,
+            parentWindow: window,
+            letPassAnchorClick: true,
+        ) { [weak self] in
+            self?.isMoreMenuOpen = false
+            self?.refreshAll()
+            self?.restoreHoverUnderCursor()
+        }
     }
 
     private func presentDevicesMenu() {
-        clearAllButtonHovers()
+        LiquidGlassMenu.dismiss()
         if devicesPanel != nil {
             dismissDevicesPanel(animated: true)
             return
+        }
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, sleepTimerBtn, fullscreenBtn, inspectorBtn] {
+            btn.clearHover()
         }
         dismissSleepTimerPanel(animated: true)
         guard let parentWindow = window else { return }
@@ -1428,6 +1490,7 @@ final class AppKitNowPlayingBarView: NSView {
         guard let panel = devicesPanel else { return }
         devicesPanel = nil
         refreshAll()
+        restoreHoverUnderCursor()
         let parent = panel.parent
         if animated {
             let exitFrame = panel.frame.offsetBy(dx: 0, dy: -6)
@@ -1463,10 +1526,13 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func presentSleepTimerMenu() {
-        clearAllButtonHovers()
+        LiquidGlassMenu.dismiss()
         if sleepTimerPanel != nil {
             dismissSleepTimerPanel(animated: true)
             return
+        }
+        for btn in [shuffleBtn, prevBtn, playPauseBtn, nextBtn, repeatBtn, favoriteBtn, moreBtn, speakersBtn, fullscreenBtn, inspectorBtn] {
+            btn.clearHover()
         }
         dismissDevicesPanel(animated: true)
         guard let parentWindow = window else { return }
@@ -1548,6 +1614,7 @@ final class AppKitNowPlayingBarView: NSView {
         parentWindow.addChildWindow(panel, ordered: .above)
         panel.orderFront(nil)
         sleepTimerPanel = panel
+        refreshAll()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.22
@@ -1593,6 +1660,8 @@ final class AppKitNowPlayingBarView: NSView {
         }
         guard let panel = sleepTimerPanel else { return }
         sleepTimerPanel = nil
+        refreshAll()
+        restoreHoverUnderCursor()
         let parent = panel.parent
         if animated {
             let exitFrame = panel.frame.offsetBy(dx: 0, dy: -6)
@@ -1782,6 +1851,7 @@ private final class DockIconButton: NSView {
         isEnabled: Bool,
         animateSymbolTransition: Bool = false,
     ) {
+        let wasActive = self.isActive
         self.isActive = isActive
         self.accentColor = accentColor
         isControlEnabled = isEnabled
@@ -1800,11 +1870,10 @@ private final class DockIconButton: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         iconLayer.opacity = isEnabled ? 1.0 : 0.35
-        if !isHovered && !isPressed {
-            bgLayer.backgroundColor = (isActive ? accentColor.withAlphaComponent(0.14) : .clear).cgColor
-            scaleLayer.transform = CATransform3DIdentity
-        }
         CATransaction.commit()
+        if !isHovered && !isPressed && (wasActive != isActive || window == nil) {
+            updateVisualState(animated: window != nil)
+        }
     }
 
     private func renderSymbol(
@@ -1907,6 +1976,7 @@ private final class DockIconButton: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasPressed = isPressed
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         isPressed = false
         if !inside {
@@ -1914,9 +1984,15 @@ private final class DockIconButton: NSView {
             onHoverStateChanged?(false)
         }
         updateVisualState(animated: true)
-        if inside, isControlEnabled {
+        if wasPressed, inside, isControlEnabled {
             onClick?()
         }
+    }
+
+    func forceHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        updateVisualState(animated: true)
     }
 
     func clearHover() {

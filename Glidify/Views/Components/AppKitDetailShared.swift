@@ -1151,7 +1151,11 @@ final class AppKitDetailHeaderView: NSView {
 
     private let artShadowView = NSView()
     private let artView = AppKitAspectFillImageView()
-    private let artClickButton = NSButton()
+    private let artHoverOverlay = NSView()
+    private let artHoverIcon = NSImageView()
+    private let artClickOverlay = ArtworkClickView()
+    private var artTrackingArea: NSTrackingArea?
+    private var isArtworkHovered = false
     private let kindLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
@@ -1180,10 +1184,21 @@ final class AppKitDetailHeaderView: NSView {
     var onToggleLibrary: (() -> Void)?
     var onAddTracks: (() -> Void)?
     var onLeadingLinkClick: ((String) -> Void)?
+    var artworkImage: NSImage? { artView.image }
+    var artworkAnchorView: NSView { artShadowView }
+    var artworkTooltip: String? {
+        didSet {
+            artClickOverlay.toolTip = onArtworkClick == nil ? nil : artworkTooltip
+        }
+    }
     var onArtworkClick: (() -> Void)? {
         didSet {
-            artClickButton.isHidden = (onArtworkClick == nil)
-            artClickButton.toolTip = onArtworkClick == nil ? nil : String(localized: "playlist.edit_details.title")
+            artClickOverlay.isHidden = (onArtworkClick == nil)
+            artClickOverlay.toolTip = onArtworkClick == nil ? nil : artworkTooltip
+            artClickOverlay.onClick = onArtworkClick
+            if onArtworkClick == nil {
+                setArtworkHovered(false, animated: false)
+            }
         }
     }
 
@@ -1203,14 +1218,20 @@ final class AppKitDetailHeaderView: NSView {
 
         artView.cornerRadius = 10
         artShadowView.addSubview(artView)
-        artClickButton.isBordered = false
-        artClickButton.title = ""
-        artClickButton.isTransparent = true
-        artClickButton.refusesFirstResponder = true
-        artClickButton.isHidden = true
-        artClickButton.target = self
-        artClickButton.action = #selector(handleArtworkClick)
-        artShadowView.addSubview(artClickButton)
+        artHoverOverlay.wantsLayer = true
+        artHoverOverlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.36).cgColor
+        artHoverOverlay.layer?.cornerRadius = 10
+        artHoverOverlay.layer?.cornerCurve = .continuous
+        artHoverOverlay.layer?.masksToBounds = true
+        artHoverOverlay.alphaValue = 0
+        artHoverIcon.imageScaling = .scaleProportionallyDown
+        artHoverIcon.contentTintColor = NSColor.white.withAlphaComponent(0.95)
+        artHoverIcon.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
+        artHoverOverlay.addSubview(artHoverIcon)
+        artShadowView.addSubview(artHoverOverlay)
+        artClickOverlay.isHidden = true
+        artShadowView.addSubview(artClickOverlay)
         addSubview(artShadowView)
 
         for label in [kindLabel, titleLabel, descriptionLabel, metadataLabel] {
@@ -1287,6 +1308,8 @@ final class AppKitDetailHeaderView: NSView {
         artView.isCircular = config.circularArtwork
         artView.cornerCurve = config.circularArtwork ? .circular : .continuous
         artView.cornerRadius = cornerRadius
+        artHoverOverlay.layer?.cornerCurve = config.circularArtwork ? .circular : .continuous
+        artHoverOverlay.layer?.cornerRadius = cornerRadius
 
         let secondary = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.62 : 0.58)
         kindLabel.font = .systemFont(ofSize: 11 * s, weight: .semibold)
@@ -1530,7 +1553,13 @@ final class AppKitDetailHeaderView: NSView {
 
         artShadowView.frame = NSRect(x: padX, y: topY, width: artSize, height: artSize)
         artView.frame = artShadowView.bounds
-        artClickButton.frame = artShadowView.bounds
+        artHoverOverlay.frame = artShadowView.bounds
+        let iconSz: CGFloat = 28 * s
+        artHoverIcon.frame = NSRect(x: (artSize - iconSz) * 0.5, y: (artSize - iconSz) * 0.5, width: iconSz, height: iconSz)
+        artClickOverlay.frame = artShadowView.bounds
+        if artTrackingArea?.rect != artShadowView.frame {
+            updateTrackingAreas()
+        }
         let shadowRect = artShadowView.bounds
         artShadowView.layer?.shadowPath = isCircular
             ? CGPath(ellipseIn: shadowRect, transform: nil)
@@ -1623,9 +1652,80 @@ final class AppKitDetailHeaderView: NSView {
         addTracksButton.resetHover()
         onAddTracks?()
     }
-    @objc private func handleArtworkClick() { onArtworkClick?() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let artTrackingArea { removeTrackingArea(artTrackingArea) }
+        let area = NSTrackingArea(
+            rect: artShadowView.frame,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .cursorUpdate],
+            owner: self,
+            userInfo: nil,
+        )
+        addTrackingArea(area)
+        artTrackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        if onArtworkClick != nil {
+            setArtworkHovered(true, animated: true)
+        }
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        setArtworkHovered(false, animated: true)
+    }
+
+    override func cursorUpdate(with _: NSEvent) {
+        if onArtworkClick != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func setArtworkHovered(_ hovered: Bool, animated: Bool) {
+        guard isArtworkHovered != hovered else { return }
+        isArtworkHovered = hovered
+        let alpha: CGFloat = hovered ? 1.0 : 0.0
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                artHoverOverlay.animator().alphaValue = alpha
+            }
+        } else {
+            artHoverOverlay.alphaValue = alpha
+        }
+    }
     @objc private func handleLinkClick() {
         if let id = currentLinkId { onLeadingLinkClick?(id) }
+    }
+}
+
+private final class ArtworkClickView: NSView {
+    var onClick: (() -> Void)?
+    private var isPressed = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func resetCursorRects() {
+        if onClick != nil {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func mouseDown(with _: NSEvent) {
+        guard onClick != nil else { return }
+        isPressed = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressed = isPressed
+        isPressed = false
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        if wasPressed, inside {
+            onClick?()
+        }
     }
 }
 

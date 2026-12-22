@@ -957,7 +957,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                 refreshRows(forIds: prev.symmetricDifference(selectedRowIds))
             }
             let menu = buildMenu(for: row)
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height), in: view)
+            LiquidGlassMenu.present(nsMenu: menu, relativeTo: view, edge: .bottom, alignTrailing: true)
         }
 
         private func buildMenu(for row: TrackTableRow) -> NSMenu {
@@ -998,7 +998,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                 ) {
                     LocalLibraryStore.shared.revealInFinder(track: localTrack)
                 })
-                menu.addItem(makeMenuItem(
+                let removeItem = makeMenuItem(
                     title: String(localized: "local.action.remove"),
                     symbol: "trash",
                     enabled: true,
@@ -1007,7 +1007,11 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                         self?.parent.playbackViewModel.stopLocalAndSwitchToSpotify()
                     }
                     LocalLibraryStore.shared.removeTrack(id: localTrack.id)
-                })
+                }
+                if let closureItem = removeItem as? ClosureMenuItem {
+                    closureItem.isDestructive = true
+                }
+                menu.addItem(removeItem)
                 return menu
             }
             let menu = NSMenu()
@@ -1279,6 +1283,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
 
 final class ClosureMenuItem: NSMenuItem {
     private let handler: () -> Void
+    var isDestructive = false
 
     init(title: String, action: @escaping () -> Void) {
         handler = action
@@ -1288,6 +1293,10 @@ final class ClosureMenuItem: NSMenuItem {
 
     required init(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func performHandler() {
+        handler()
     }
 
     @objc private func invoke() {
@@ -1693,7 +1702,12 @@ final class TrackNSTableView: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let local = convert(event.locationInWindow, from: nil)
         let rowIdx = row(at: local)
-        return coordinator?.contextMenu(forRow: rowIdx)
+        guard let menu = coordinator?.contextMenu(forRow: rowIdx), let win = window else {
+            return nil
+        }
+        let screenPt = win.convertPoint(toScreen: event.locationInWindow)
+        LiquidGlassMenu.present(nsMenu: menu, atScreenPoint: screenPt, parentWindow: win)
+        return nil
     }
 }
 
