@@ -219,6 +219,7 @@ enum AppShortcut: String, CaseIterable, Identifiable {
     case fullScreenPlayer
     case back
     case forward
+    case home
     case favorites
     case playlists
     case albums
@@ -249,6 +250,7 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .fullScreenPlayer: "full_screen_player.menu"
         case .back: "nav.back"
         case .forward: "nav.forward"
+        case .home: "nav.startpage"
         case .favorites: "menu.favorites"
         case .playlists: "menu.playlists"
         case .albums: "menu.albums"
@@ -274,6 +276,7 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .fullScreenPlayer: String(localized: "full_screen_player.menu")
         case .back: String(localized: "nav.back")
         case .forward: String(localized: "nav.forward")
+        case .home: String(localized: "nav.startpage")
         case .favorites: String(localized: "menu.favorites")
         case .playlists: String(localized: "menu.playlists")
         case .albums: String(localized: "menu.albums")
@@ -299,6 +302,7 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .fullScreenPlayer: ShortcutBinding(keyCode: UInt16(kVK_ANSI_F), character: "f", modifiers: [.shift, .command])
         case .back: ShortcutBinding(keyCode: UInt16(kVK_ANSI_LeftBracket), character: "[", modifiers: .command)
         case .forward: ShortcutBinding(keyCode: UInt16(kVK_ANSI_RightBracket), character: "]", modifiers: .command)
+        case .home: ShortcutBinding(keyCode: UInt16(kVK_ANSI_0), character: "0", modifiers: .command)
         case .favorites: ShortcutBinding(keyCode: UInt16(kVK_ANSI_1), character: "1", modifiers: .command)
         case .playlists: ShortcutBinding(keyCode: UInt16(kVK_ANSI_2), character: "2", modifiers: .command)
         case .albums: ShortcutBinding(keyCode: UInt16(kVK_ANSI_3), character: "3", modifiers: .command)

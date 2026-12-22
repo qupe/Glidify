@@ -981,8 +981,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
             showSeparateTopTracks = false
             showSeparateTopArtists = false
         } else {
-            // Reparent rangeControl cleanly if toggled from combined mode.
-            if rangeControl.superview !== topTracksHeader {
+            // Reparent rangeControl only when actually showing separate Top Tracks & Top Artists headers.
+            if showOverview && !prefs.combinedTopSection && rangeControl.superview !== topTracksHeader {
                 rangeControl.removeFromSuperview()
                 topTracksHeader.setTrailing(rangeControl)
             }
@@ -1082,7 +1082,11 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
     }
 
     private func layoutCombinedControls(scale s: CGFloat) {
+        if topTracksHeader.currentTrailingView === rangeControl {
+            topTracksHeader.setTrailing(nil)
+        }
         if topModeControl.superview !== combinedControlsContainer {
+            topModeControl.removeFromSuperview()
             combinedControlsContainer.addSubview(topModeControl)
         }
         if rangeControl.superview !== combinedControlsContainer {
@@ -1096,10 +1100,16 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         let gap = 10 * s
         let totalW = mW + gap + rW
         let h = max(mH, rH)
-        combinedControlsContainer.fixedSize = NSSize(width: totalW, height: h)
-        combinedControlsContainer.frame = NSRect(x: 0, y: 0, width: totalW, height: h)
-        topModeControl.frame = NSRect(x: 0, y: (h - mH) * 0.5, width: mW, height: mH)
-        rangeControl.frame = NSRect(x: mW + gap, y: (h - rH) * 0.5, width: rW, height: rH)
+        let nextSize = NSSize(width: totalW, height: h)
+        combinedControlsContainer.fixedSize = nextSize
+        if combinedControlsContainer.frame.size != nextSize {
+            combinedControlsContainer.setFrameSize(nextSize)
+        }
+        let mf = NSRect(x: 0, y: (h - mH) * 0.5, width: mW, height: mH)
+        if topModeControl.frame != mf { topModeControl.frame = mf }
+        let rf = NSRect(x: mW + gap, y: (h - rH) * 0.5, width: rW, height: rH)
+        if rangeControl.frame != rf { rangeControl.frame = rf }
+        combinedTopHeader.needsLayout = true
     }
 
     private func mapCardItem(_ item: HomeItem) -> CardItem? {

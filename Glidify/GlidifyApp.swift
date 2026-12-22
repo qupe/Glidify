@@ -350,6 +350,12 @@ struct GlidifyCommands: Commands {
 
             Divider()
 
+            Button("nav.startpage") {
+                navigationCoordinator?.selectNavigationItem(.startpage)
+            }
+            .keyboardShortcut(AppShortcut.home)
+            .disabled(navigationCoordinator == nil)
+
             Button("menu.favorites") {
                 navigationCoordinator?.selectNavigationItem(.favorites)
             }

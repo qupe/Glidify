@@ -2185,11 +2185,13 @@ final class AppKitSectionHeaderView: NSView {
         needsLayout = true
     }
 
-    func setTrailing(_ view: NSView) {
+    var currentTrailingView: NSView? { trailingView }
+
+    func setTrailing(_ view: NSView?) {
         if trailingView !== view {
             trailingView = view
         }
-        if view.superview !== self {
+        if let view, view.superview !== self {
             addSubview(view)
         }
         needsLayout = true
@@ -2201,6 +2203,7 @@ final class AppKitSectionHeaderView: NSView {
 
     override func layout() {
         super.layout()
+        guard bounds.width > 1 else { return }
         let s = uiScale
         let padX = 28 * s
         let topPad = 24 * s
@@ -2209,7 +2212,7 @@ final class AppKitSectionHeaderView: NSView {
         let titleH = max(18, ceil(titleLabel.font?.boundingRectForFont.height ?? 24))
         var maxTitleW = max(24, bounds.width - padX * 2)
 
-        if let trailing = trailingView, !trailing.isHidden {
+        if let trailing = trailingView, trailing.superview === self, !trailing.isHidden {
             let fit = trailing.fittingSize
             let tw = min(max(60, bounds.width - padX * 2 - 48), fit.width > 1 ? fit.width : trailing.bounds.width)
             let th = max(16, fit.height > 1 ? fit.height : trailing.bounds.height)

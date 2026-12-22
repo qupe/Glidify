@@ -211,11 +211,17 @@ final class WindowState {
         }
     }
 
-    /// Store the previous window frame to restore when exiting mini player
+    /// Store the previous window frame and chrome to restore when exiting mini player.
     private var savedWindowFrame: NSRect?
+    private var savedMinSize: NSSize?
+    private var savedMaxSize: NSSize?
+    private var savedIsOpaque: Bool?
+    private var savedBackgroundColor: NSColor?
+    private var savedHasShadow: Bool?
+    private var savedMovableByBackground: Bool?
 
-    /// Wide enough for the whole bar, volume and time included.
-    static let miniPlayerSize = NSSize(width: NowPlayingBarView.maxBarWidth, height: 96)
+    /// Wide enough for the floating Liquid Glass capsule (840x72) plus shadow bleed (14pt per side).
+    static let miniPlayerSize = NSSize(width: NowPlayingBarView.maxBarWidth + 28, height: 100)
     static let defaultSize = NSSize(width: 800, height: 600)
 
     func toggleMiniPlayerMode() {
@@ -261,32 +267,45 @@ final class WindowState {
     }
 
     private func enterMiniPlayerMode() {
-        guard let window = resolvedWindow() else { return }
+        guard !isMiniPlayerMode, let window = resolvedWindow() else { return }
 
-        // Save current window frame before switching
         savedWindowFrame = window.frame
+        savedMinSize = window.minSize
+        savedMaxSize = window.maxSize
+        savedIsOpaque = window.isOpaque
+        savedBackgroundColor = window.backgroundColor
+        savedHasShadow = window.hasShadow
+        savedMovableByBackground = window.isMovableByWindowBackground
 
         isFullScreenPlayer = false
-        // Set mini player mode FIRST so SwiftUI removes the navigation views
-        // before we resize the window
         isMiniPlayerMode = true
 
-        // Give SwiftUI a chance to update the view hierarchy
-        Task { @MainActor [window] in
-            // Remove resizable style
+        Task { @MainActor [weak self, window] in
+            guard let self, self.isMiniPlayerMode else { return }
             window.styleMask.remove(.resizable)
+            window.minSize = Self.miniPlayerSize
+            window.maxSize = Self.miniPlayerSize
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.isMovableByWindowBackground = true
+            window.standardWindowButton(.closeButton)?.isHidden = true
+            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            window.standardWindowButton(.zoomButton)?.isHidden = true
 
-            // Calculate new frame maintaining the same top-left position
             let currentFrame = window.frame
             let newHeight = Self.miniPlayerSize.height
             let newWidth = Self.miniPlayerSize.width
-            let newOrigin = NSPoint(
-                x: currentFrame.origin.x,
-                y: currentFrame.origin.y + currentFrame.height - newHeight,
-            )
-            let newFrame = NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight))
+            var originX = currentFrame.origin.x
+            var originY = currentFrame.origin.y + currentFrame.height - newHeight
+            if let vis = window.screen?.visibleFrame {
+                originX = max(vis.minX, min(originX, vis.maxX - newWidth))
+                originY = max(vis.minY, min(originY, vis.maxY - newHeight))
+            }
+            let newFrame = NSRect(origin: NSPoint(x: originX, y: originY), size: Self.miniPlayerSize)
 
             window.setFrame(newFrame, display: true, animate: true)
+            window.invalidateShadow()
         }
     }
 
@@ -294,12 +313,18 @@ final class WindowState {
         guard isMiniPlayerMode else { return }
         guard let window = resolvedWindow(preferred: preferredWindow) else { return }
 
-        // Restore resizable style
+        window.isOpaque = savedIsOpaque ?? true
+        window.backgroundColor = savedBackgroundColor ?? .windowBackgroundColor
+        window.hasShadow = savedHasShadow ?? true
+        window.isMovableByWindowBackground = savedMovableByBackground ?? false
+        window.standardWindowButton(.closeButton)?.isHidden = false
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+        window.standardWindowButton(.zoomButton)?.isHidden = false
         window.styleMask.insert(.resizable)
+        window.minSize = savedMinSize ?? NSSize(width: 720, height: 540)
+        window.maxSize = savedMaxSize ?? NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
-        // Restore previous frame or use default
         if let savedFrame = savedWindowFrame {
-            // Maintain top-left position when restoring
             let currentFrame = window.frame
             let newOrigin = NSPoint(
                 x: currentFrame.origin.x,
@@ -310,9 +335,14 @@ final class WindowState {
         } else {
             window.setContentSize(Self.defaultSize)
         }
+        window.invalidateShadow()
 
-        // Set mini player mode AFTER resizing so SwiftUI adds the navigation views
-        // after the window is big enough to contain them
+        savedMinSize = nil
+        savedMaxSize = nil
+        savedIsOpaque = nil
+        savedBackgroundColor = nil
+        savedHasShadow = nil
+        savedMovableByBackground = nil
         isMiniPlayerMode = false
     }
 }

@@ -236,25 +236,11 @@ private struct InspectorLyricsCard: View {
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var artImage: Image?
     @State private var loadedURL: String?
-    @State private var isHoveringCard = false
-
-    private var hasSyncedLyrics: Bool {
-        if case let .loaded(lyrics) = LyricsStore.shared.state(for: track.id) {
-            return lyrics.isSynced
-        }
-        return false
-    }
 
     var body: some View {
         let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.isInspectorPresented && !windowState.isFullScreenPlayer && !AppRenderLifecycle.shared.isPanelReflowing
         SyncedLyricsView(track: track, compact: true)
             .padding(.vertical, 6)
-            .overlay(alignment: .bottom) {
-                if hasSyncedLyrics {
-                    LyricsOffsetCalibrationBar(trackId: track.id, isRevealed: isHoveringCard)
-                        .padding(.bottom, 8)
-                }
-            }
             .background {
                 InspectorShimmerBackdrop(
                     palette: palette,
@@ -268,7 +254,6 @@ private struct InspectorLyricsCard: View {
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(.white.opacity(0.10), lineWidth: 1)
             }
-            .onHover { isHoveringCard = $0 }
             .task(id: track.id) {
                 await loadPalette()
             }
@@ -614,71 +599,5 @@ private struct UpNextRow: View {
         // Dimmed, with the reason, as in every other list.
         .opacity(track.isPlayable ? 1 : 0.5)
         .help(ifAny: track.unplayableMessage)
-    }
-}
-
-// MARK: - Per-Track Lyrics Timing Calibration
-
-private struct LyricsOffsetCalibrationBar: View {
-    let trackId: String
-    let isRevealed: Bool
-
-    private let prefs = LyricsPreferences.shared
-
-    private var offsetMs: Int {
-        prefs.offsetMs(for: trackId)
-    }
-
-    private var offsetLabel: String {
-        let sec = Double(offsetMs) / 1000.0
-        if offsetMs == 0 { return "0.0s" }
-        return String(format: "%+.1fs", sec)
-    }
-
-    var body: some View {
-        let visible = isRevealed || offsetMs != 0
-        HStack(spacing: 4) {
-            offsetStepButton("-0.5", deltaMs: -500)
-            offsetStepButton("-0.1", deltaMs: -100)
-
-            Button {
-                prefs.resetOffset(for: trackId)
-            } label: {
-                Text(verbatim: offsetLabel)
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(offsetMs == 0 ? .white.opacity(0.70) : .white)
-                    .frame(minWidth: 42)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(.white.opacity(offsetMs == 0 ? 0.08 : 0.22)))
-            }
-            .buttonStyle(.plain)
-            .help("lyrics.offset.reset")
-            .disabled(offsetMs == 0)
-
-            offsetStepButton("+0.1", deltaMs: 100)
-            offsetStepButton("+0.5", deltaMs: 500)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(.black.opacity(0.45)))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
-        .opacity(visible ? 1.0 : 0.0)
-        .allowsHitTesting(visible)
-        .animation(.easeOut(duration: 0.16), value: visible)
-    }
-
-    private func offsetStepButton(_ title: String, deltaMs: Int) -> some View {
-        Button {
-            prefs.adjustOffset(by: deltaMs, for: trackId)
-        } label: {
-            Text(verbatim: title)
-                .font(.caption2.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white.opacity(0.88))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(.white.opacity(0.10)))
-        }
-        .buttonStyle(.plain)
     }
 }

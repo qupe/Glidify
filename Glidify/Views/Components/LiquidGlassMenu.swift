@@ -338,8 +338,13 @@ private final class MenuSession {
             items: items,
             isDark: isDark,
             onActivate: { [weak self] handler in
+                let keepAlive = self?.retainedObjects ?? []
                 self?.dismissAll(animated: true)
-                DispatchQueue.main.async { handler() }
+                DispatchQueue.main.async {
+                    withExtendedLifetime(keepAlive) {
+                        handler()
+                    }
+                }
             },
             onHoverSubmenu: { [weak self] panelDepth, rowIndex, rowScreenRect, provider in
                 self?.scheduleSubmenuOpen(parentDepth: panelDepth, rowIndex: rowIndex, rowScreenRect: rowScreenRect, provider: provider)

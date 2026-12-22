@@ -41,6 +41,7 @@ final class AppKitNowPlayingBarView: NSView {
     private let playbackViewModel: PlaybackViewModel
     private let navigationCoordinator: NavigationCoordinator
     private let windowState: WindowState
+    private let isMiniPlayerMode: Bool
 
     private let pillShadowView = FlippedView()
     private var glassBackground: NSView!
@@ -149,6 +150,7 @@ final class AppKitNowPlayingBarView: NSView {
     private var currentErrorText: String?
 
     override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { isMiniPlayerMode }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override var fittingSize: NSSize { bounds.size }
 
@@ -158,12 +160,14 @@ final class AppKitNowPlayingBarView: NSView {
         playbackViewModel: PlaybackViewModel,
         navigationCoordinator: NavigationCoordinator,
         windowState: WindowState,
+        isMiniPlayerMode: Bool = false,
     ) {
         self.session = session
         self.player = player
         self.playbackViewModel = playbackViewModel
         self.navigationCoordinator = navigationCoordinator
         self.windowState = windowState
+        self.isMiniPlayerMode = isMiniPlayerMode
         super.init(frame: .zero)
         rewindProxy.owner = self
 
@@ -175,7 +179,7 @@ final class AppKitNowPlayingBarView: NSView {
         pillShadowView.layer?.backgroundColor = NSColor.clear.cgColor
         pillShadowView.layer?.masksToBounds = false
         pillShadowView.layer?.shadowColor = NSColor.black.cgColor
-        pillShadowView.layer?.shadowOpacity = 0.15
+        pillShadowView.layer?.shadowOpacity = isMiniPlayerMode ? 0.22 : 0.15
         pillShadowView.layer?.shadowRadius = 8
         pillShadowView.layer?.shadowOffset = CGSize(width: 0, height: -4)
         addSubview(pillShadowView)
@@ -189,7 +193,7 @@ final class AppKitNowPlayingBarView: NSView {
         } else {
             let vev = NSVisualEffectView()
             vev.material = .hudWindow
-            vev.blendingMode = .withinWindow
+            vev.blendingMode = isMiniPlayerMode ? .behindWindow : .withinWindow
             vev.state = .active
             vev.wantsLayer = true
             vev.layer?.masksToBounds = true
@@ -261,8 +265,9 @@ final class AppKitNowPlayingBarView: NSView {
         centerGroup.addSubview(titleLabel)
 
         artistLabel.onClick = { [weak self] in
-            guard let artistId = self?.playbackViewModel.currentTrack?.artistId else { return }
-            self?.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+            guard let self, let artistId = self.playbackViewModel.currentTrack?.artistId else { return }
+            self.exitMiniPlayerIfNeeded()
+            self.navigationCoordinator.navigateToArtistSection(artistId: artistId)
         }
         centerGroup.addSubview(artistLabel)
 
@@ -352,12 +357,21 @@ final class AppKitNowPlayingBarView: NSView {
         }
         volumeGroup.addSubview(volumeSlider)
 
-        fullscreenBtn.setAccessibilityIdentifier("full_screen_player.menu")
-        fullscreenBtn.toolTip = String(localized: "full_screen_player.menu")
-        fullscreenBtn.onClick = { [weak self] in self?.windowState.enterFullScreenPlayer() }
-        inspectorBtn.setAccessibilityIdentifier("inspector.title")
-        inspectorBtn.toolTip = String(localized: "inspector.title")
-        inspectorBtn.onClick = { [weak self] in self?.windowState.toggleInspector() }
+        if isMiniPlayerMode {
+            fullscreenBtn.setAccessibilityIdentifier("mini_player.restore")
+            fullscreenBtn.setAccessibilityLabel(String(localized: "mini_player.restore"))
+            fullscreenBtn.toolTip = String(localized: "mini_player.restore")
+            fullscreenBtn.onClick = { [weak self] in self?.windowState.toggleMiniPlayerMode() }
+            inspectorBtn.isHidden = true
+        } else {
+            fullscreenBtn.setAccessibilityIdentifier("full_screen_player.menu")
+            fullscreenBtn.setAccessibilityLabel(String(localized: "full_screen_player.menu"))
+            fullscreenBtn.toolTip = String(localized: "full_screen_player.menu")
+            fullscreenBtn.onClick = { [weak self] in self?.windowState.enterFullScreenPlayer() }
+            inspectorBtn.setAccessibilityIdentifier("inspector.title")
+            inspectorBtn.toolTip = String(localized: "inspector.title")
+            inspectorBtn.onClick = { [weak self] in self?.windowState.toggleInspector() }
+        }
 
         for v: NSView in [favoriteBtn, moreBtn, speakersBtn, sleepTimerBtn, volumeGroup, fullscreenBtn, inspectorBtn] {
             trailingGroup.addSubview(v)
@@ -394,6 +408,12 @@ final class AppKitNowPlayingBarView: NSView {
                 self.windowResignObserver = nil
             }
             clearAllButtonHovers()
+        }
+    }
+
+    private func exitMiniPlayerIfNeeded() {
+        if isMiniPlayerMode {
+            windowState.toggleMiniPlayerMode()
         }
     }
 
@@ -486,11 +506,15 @@ final class AppKitNowPlayingBarView: NSView {
         guard W > 40, H > 20 else { return }
 
         let s = uiScale
-        let padX = 20 * s
-        let padBottom = 14 * s
-        let pillH = (72 * s).rounded()
+        let padX: CGFloat = isMiniPlayerMode ? 14 : 20 * s
+        let padBottom: CGFloat = isMiniPlayerMode ? 14 : 14 * s
+        let pillH: CGFloat = isMiniPlayerMode
+            ? min((72 * s).rounded(), max(56, H - padBottom * 2))
+            : (72 * s).rounded()
         let pillW = max(120, W - padX * 2)
-        let pillY = max(0, H - padBottom - pillH)
+        let pillY: CGFloat = isMiniPlayerMode
+            ? ((H - pillH) * 0.5).rounded()
+            : max(0, H - padBottom - pillH)
         let pillFrame = NSRect(x: padX, y: pillY, width: pillW, height: pillH)
         let cornerR = pillH * 0.5
 
@@ -646,6 +670,7 @@ final class AppKitNowPlayingBarView: NSView {
         metadataTask?.cancel()
         favoriteTask?.cancel()
         dismissErrorPopover()
+        dismissDevicesPanel(animated: false)
         dismissSleepTimerPanel(animated: false)
     }
 
@@ -1234,6 +1259,7 @@ final class AppKitNowPlayingBarView: NSView {
                 if let radioUri = await vm.playRadio(trackUri: track.uri),
                    let playlistId = SpotifyURI.id(from: radioUri, kind: "playlist")
                 {
+                    self.exitMiniPlayerIfNeeded()
                     nav.navigateToPlaylistSection(playlistId: playlistId)
                 }
             }
@@ -1272,16 +1298,18 @@ final class AppKitNowPlayingBarView: NSView {
         menu.addItem(.separator())
 
         let goArtist = ClosureMenuItem(title: String(localized: "track.menu.go_to_artist")) { [weak self] in
-            guard let artistId = track.artistId else { return }
-            self?.navigationCoordinator.navigateToArtistSection(artistId: artistId)
+            guard let self, let artistId = track.artistId else { return }
+            self.exitMiniPlayerIfNeeded()
+            self.navigationCoordinator.navigateToArtistSection(artistId: artistId)
         }
         goArtist.image = NSImage(systemSymbolName: "person.circle", accessibilityDescription: nil)
         goArtist.isEnabled = (track.artistId != nil)
         menu.addItem(goArtist)
 
         let goAlbum = ClosureMenuItem(title: String(localized: "track.menu.go_to_album")) { [weak self] in
-            guard let albumId = track.albumId else { return }
-            self?.navigationCoordinator.navigateToAlbumSection(albumId: albumId)
+            guard let self, let albumId = track.albumId else { return }
+            self.exitMiniPlayerIfNeeded()
+            self.navigationCoordinator.navigateToAlbumSection(albumId: albumId)
         }
         goAlbum.image = NSImage(systemSymbolName: "square.stack", accessibilityDescription: nil)
         goAlbum.isEnabled = (track.albumId != nil)
@@ -1343,6 +1371,7 @@ final class AppKitNowPlayingBarView: NSView {
                 deviceService: session.deviceService,
                 onOpenFullPage: { [weak self] in
                     self?.dismissDevicesPanel(animated: true)
+                    self?.exitMiniPlayerIfNeeded()
                     self?.navigationCoordinator.selectNavigationItem(.speakers)
                 },
                 onOpenSettings: { [weak self] in
@@ -1376,6 +1405,9 @@ final class AppKitNowPlayingBarView: NSView {
         var originY = (max(btnScreen.maxY, barScreen.maxY) + 12).rounded()
 
         let clampFrame = (parentWindow.screen?.visibleFrame ?? parentWindow.frame).insetBy(dx: 12, dy: 12)
+        if originY + panelSize.height > clampFrame.maxY, barScreen.minY - 12 - panelSize.height >= clampFrame.minY {
+            originY = (barScreen.minY - 12 - panelSize.height).rounded()
+        }
         originX = max(clampFrame.minX, min(originX, clampFrame.maxX - panelSize.width))
         originY = max(clampFrame.minY, min(originY, clampFrame.maxY - panelSize.height))
 
@@ -1547,6 +1579,9 @@ final class AppKitNowPlayingBarView: NSView {
         var originY = (max(btnScreen.maxY, barScreen.maxY) + 12).rounded()
 
         let clampFrame = (parentWindow.screen?.visibleFrame ?? parentWindow.frame).insetBy(dx: 12, dy: 12)
+        if originY + panelSize.height > clampFrame.maxY, barScreen.minY - 12 - panelSize.height >= clampFrame.minY {
+            originY = (barScreen.minY - 12 - panelSize.height).rounded()
+        }
         originX = max(clampFrame.minX, min(originX, clampFrame.maxX - panelSize.width))
         originY = max(clampFrame.minY, min(originY, clampFrame.maxY - panelSize.height))
 
@@ -2528,5 +2563,32 @@ private final class HoverLinkLabel: NSTextField {
             opAnim.timingFunction = CAMediaTimingFunction(name: lit ? .easeOut : .easeIn)
             underlineLayer.add(opAnim, forKey: "underlineOpacity")
         }
+    }
+}
+
+/// SwiftUI wrapper around `AppKitNowPlayingBarView` for the ⌥⌘M mini-player window so it
+/// shares every pure-AppKit control, Liquid Glass menu, popover, slider glide, and volume ramp
+/// with the main bottom dock bar.
+struct AppKitNowPlayingBarRepresentable: NSViewRepresentable {
+    let session: LoggedInSession
+    let player: PlayerModel
+    let playbackViewModel: PlaybackViewModel
+    let navigationCoordinator: NavigationCoordinator
+    let windowState: WindowState
+    var isMiniPlayerMode: Bool = false
+
+    func makeNSView(context _: Context) -> AppKitNowPlayingBarView {
+        AppKitNowPlayingBarView(
+            session: session,
+            player: player,
+            playbackViewModel: playbackViewModel,
+            navigationCoordinator: navigationCoordinator,
+            windowState: windowState,
+            isMiniPlayerMode: isMiniPlayerMode,
+        )
+    }
+
+    func updateNSView(_ nsView: AppKitNowPlayingBarView, context _: Context) {
+        nsView.needsLayout = true
     }
 }

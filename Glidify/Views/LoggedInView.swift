@@ -70,7 +70,16 @@ struct LoggedInView: View {
         let s = scaleState.scale
         ZStack(alignment: .topLeading) {
             if windowState.isMiniPlayerMode {
-                NowPlayingBarView()
+                AppKitNowPlayingBarRepresentable(
+                    session: session,
+                    player: player,
+                    playbackViewModel: playbackViewModel,
+                    navigationCoordinator: navigationCoordinator,
+                    windowState: windowState,
+                    isMiniPlayerMode: true,
+                )
+                .ignoresSafeArea(.all)
+                .frame(width: WindowState.miniPlayerSize.width, height: WindowState.miniPlayerSize.height)
             } else {
                 AppKitPanelShellRepresentable(
                     session: session,
@@ -237,7 +246,7 @@ struct LoggedInView: View {
             WindowChromeConfigurator(),
         )
         .animation(.easeOut(duration: 0.22), value: windowState.isFullScreenPlayer)
-        .background(windowState.isMiniPlayerMode ? Color(NSColor.windowBackgroundColor) : Color.clear)
+        .background(Color.clear)
         .background(MouseNavigationButtons(coordinator: navigationCoordinator))
         // Inside the environment below, so the modifier reads the services from it.
         .modifier(LoggedInLifecycleModifier())
