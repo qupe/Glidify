@@ -255,9 +255,31 @@ final class PlaybackViewModel {
     /// Moves what the slider shows by `delta`, held to 0–1, as ⌘↑ and ⌘↓ do. A step at either
     /// end sends nothing.
     func stepVolume(by delta: Double) {
-        let stepped = min(1, max(0, sliderVolume + delta))
-        guard stepped != sliderVolume else { return }
+        let currentTarget = sliderVolume
+        let stepped = min(1, max(0, currentTarget + delta))
+        guard stepped != currentTarget else { return }
+        let now = CACurrentMediaTime()
+        let visualStart = volumeGlideEvent?.fraction(at: now) ?? currentTarget
+        emitVolumeGlide(from: visualStart, to: stepped)
         setVolumeFromSlider(stepped)
+    }
+
+    private var volumeGlideSeq: UInt64 = 0
+    /// Emitted when volume is stepped via keyboard shortcuts so sliders animate smoothly.
+    private(set) var volumeGlideEvent: SeekRewindEvent?
+
+    private func emitVolumeGlide(from: Double, to: Double, duration: CFTimeInterval = 0.20) {
+        let clampedFrom = max(0, min(1, from))
+        let clampedTo = max(0, min(1, to))
+        guard abs(clampedTo - clampedFrom) > 0.002 else { return }
+        volumeGlideSeq &+= 1
+        volumeGlideEvent = SeekRewindEvent(
+            id: volumeGlideSeq,
+            fromFraction: clampedFrom,
+            toFraction: clampedTo,
+            startedAt: CACurrentMediaTime(),
+            duration: duration,
+        )
     }
 
     /// A drag of the active device's volume, which the slider shows ahead of the device's report.
@@ -847,6 +869,7 @@ final class PlaybackViewModel {
     private func withdraw(_ promise: Double?) {
         guard let promise, optimisticAnchorTime == promise else { return }
         debugLog("PlaybackViewModel", "Withdrawing the position a failed command promised")
+        clearPendingSeek()
         handlePlaybackStateUpdate(player.playback)
     }
 
@@ -1062,6 +1085,25 @@ final class PlaybackViewModel {
         )
     }
 
+    private func emitSeekTransition(fromFraction: Double, toFraction: Double, duration: CFTimeInterval = 0.22) {
+        let from = max(0, min(1, fromFraction))
+        let to = max(0, min(1, toFraction))
+        guard abs(to - from) > 0.002 else { return }
+        seekRewindSeq &+= 1
+        seekRewindEvent = SeekRewindEvent(
+            id: seekRewindSeq,
+            fromFraction: from,
+            toFraction: to,
+            startedAt: CACurrentMediaTime(),
+            duration: duration,
+        )
+    }
+
+    private func clearPendingSeek() {
+        pendingSeekTargetMs = nil
+        pendingSeekTrackUri = nil
+    }
+
     private func skip(
         _ command: ConnectCommand,
         declined: @escaping (SpclientError) -> Void = { _ in },
@@ -1072,6 +1114,7 @@ final class PlaybackViewModel {
 
         let prevDur = Double(displayedDurationMs ?? trackDurationMs)
         let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        clearPendingSeek()
         emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
         anchorPosition(0, optimistic: true)
         updateNowPlayingInfo()
@@ -1079,10 +1122,17 @@ final class PlaybackViewModel {
 
     func seek(to positionMs: UInt32) {
         if activeSource == .local {
+            clearPendingSeek()
             LocalAudioEngine.shared.seek(toMs: positionMs)
+            positionRevision &+= 1
             updateNowPlayingPosition()
             return
         }
+        // Record pending target so stale cluster echoes from before this seek (or from an earlier
+        // rapid click) never snap sliders backward before the latest seek lands.
+        pendingSeekTargetMs = positionMs
+        pendingSeekSetAt = Self.positionClockNow()
+        pendingSeekTrackUri = currentTrackUri
         // Update anchor immediately for smooth UI feedback during scrubbing
         anchorPosition(positionMs, optimistic: true)
         updateNowPlayingPosition()
@@ -1098,6 +1148,11 @@ final class PlaybackViewModel {
         let totalMs = Double(displayedDurationMs ?? trackDurationMs)
         let upperBound = totalMs > 0 ? totalMs : currentMs + max(0, deltaSeconds * 1000.0)
         let targetMs = max(0.0, min(upperBound, currentMs + deltaSeconds * 1000.0))
+        if totalMs > 0 {
+            let now = CACurrentMediaTime()
+            let fromFrac = seekRewindEvent?.fraction(at: now) ?? (currentMs / totalMs)
+            emitSeekTransition(fromFraction: fromFrac, toFraction: targetMs / totalMs, duration: 0.20)
+        }
         seek(to: UInt32(targetMs))
     }
 
@@ -1713,6 +1768,7 @@ final class PlaybackViewModel {
         // could not be issued at all, go back to where the cluster says playback is instead of
         // leaving the UI parked at a position playback never reached.
         if !issued {
+            clearPendingSeek()
             handlePlaybackStateUpdate(player.playback)
             updateNowPlayingPosition()
         }
@@ -1761,15 +1817,37 @@ final class PlaybackViewModel {
         // Sync position anchor on state changes. Every device that plays is a remote one, and
         // position_ms is the position at timestamp_ms, which can be minutes old.
         if let posMs = Self.playbackMilliseconds(state.positionMs) {
-            if trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
-                let prevFrac = prevPositionMs / prevDurationMs
-                let newDur = Double(reportedDurationMs ?? 0)
-                let newFrac = newDur > 0 ? Double(posMs) / newDur : 0
-                emitSeekRewind(fromFraction: prevFrac, toFraction: newFrac)
+            if trackChanged {
+                clearPendingSeek()
+                if prevTrackUri != nil, prevDurationMs > 0 {
+                    let prevFrac = prevPositionMs / prevDurationMs
+                    let newDur = Double(reportedDurationMs ?? 0)
+                    let newFrac = newDur > 0 ? Double(posMs) / newDur : 0
+                    emitSeekRewind(fromFraction: prevFrac, toFraction: newFrac)
+                }
             }
             let anchor = positionAnchor(forPosition: state.positionMs, takenAt: state.timestampMs)
-            debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
-            anchorPosition(posMs, at: anchor.time)
+            let now = Self.positionClockNow()
+            var shouldApplyAnchor = true
+            if !trackChanged, let target = pendingSeekTargetMs, pendingSeekTrackUri == state.trackUri {
+                let age = max(0, now - pendingSeekSetAt)
+                let reportedNowMs = state.isPlaying
+                    ? Double(posMs) + max(0, now - anchor.time) * 1000.0
+                    : Double(posMs)
+                let expectedMs = positionRuns
+                    ? Double(target) + age * 1000.0
+                    : Double(target)
+                if abs(reportedNowMs - expectedMs) <= 2500 || age >= 2.0 {
+                    clearPendingSeek()
+                } else {
+                    shouldApplyAnchor = false
+                    debugLog("PlaybackViewModel", "Ignoring stale position echo \(posMs)ms while seeking to \(target)ms (age=\(String(format: "%.2f", age))s)")
+                }
+            }
+            if shouldApplyAnchor {
+                debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
+                anchorPosition(posMs, at: anchor.time)
+            }
         } else {
             debugLog("PlaybackViewModel", "Ignoring out-of-range playback position: \(state.positionMs)ms")
         }
@@ -1800,6 +1878,12 @@ final class PlaybackViewModel {
     // UI reads interpolatedPositionMs (computed)
     private var positionAnchorMs: UInt32 = 0
     private var positionAnchorTime: Double = PlaybackViewModel.positionClockNow()
+    /// Bumped whenever the playback anchor or seek position changes so popovers (e.g. menu bar)
+    /// update live even while paused.
+    private(set) var positionRevision: UInt64 = 0
+    private var pendingSeekTargetMs: UInt32?
+    private var pendingSeekSetAt: Double = 0
+    private var pendingSeekTrackUri: String?
 
     /// Now, in seconds, on the clock that every anchor time is read from and compared with.
     ///
@@ -1837,6 +1921,7 @@ final class PlaybackViewModel {
         positionAnchorMs = positionMs
         positionAnchorTime = time
         optimisticAnchorTime = optimistic ? Self.positionClockNow() : nil
+        positionRevision &+= 1
     }
 
     /// Restarts interpolation at the position already held, without claiming to have

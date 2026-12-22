@@ -885,58 +885,101 @@ private struct FullScreenBottomRow: View {
     @State private var isHoveringVolume = false
     @State private var isDraggingVolume = false
     @State private var dragVolume: Double = 0
+    @State private var isVolumeAnimating = false
+    @State private var cancelledVolumeGlideId: UInt64 = 0
+    @State private var volumeGlideClearTask: Task<Void, Never>?
 
     var body: some View {
-        HStack(spacing: 14) {
-            let liveVolume = playbackViewModel.sliderVolume * 100
-            let displayedVolume = isDraggingVolume ? dragVolume : liveVolume
-            let refused = playbackViewModel.sliderRefused
+        let evt = playbackViewModel.volumeGlideEvent
+        return TimelineView(
+            .animation(
+                minimumInterval: 1.0 / 60.0,
+                paused: !isVolumeAnimating || isDraggingVolume || !AppRenderLifecycle.shared.isWindowVisible,
+            ),
+        ) { _ in
+            HStack(spacing: 14) {
+                let liveVolume = playbackViewModel.sliderVolume * 100
+                let glideFrac = (isDraggingVolume || evt?.id == cancelledVolumeGlideId)
+                    ? nil
+                    : evt?.fraction(at: CACurrentMediaTime())
+                let displayedVolume = isDraggingVolume ? dragVolume : (glideFrac.map { $0 * 100 } ?? liveVolume)
+                let refused = playbackViewModel.sliderRefused
 
-            HStack(spacing: 8) {
-                Image(systemName: displayedVolume == 0 ? "speaker.fill" : (displayedVolume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill"))
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(isHoveringVolume || isDraggingVolume ? 0.95 : 0.65))
-                    .frame(width: 16)
+                HStack(spacing: 8) {
+                    Image(systemName: displayedVolume == 0 ? "speaker.fill" : (displayedVolume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill"))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(isHoveringVolume || isDraggingVolume ? 0.95 : 0.65))
+                        .frame(width: 16)
 
-                Slider(
-                    value: Binding(
-                        get: { displayedVolume },
-                        set: { newValue in
-                            dragVolume = newValue
-                            playbackViewModel.setVolumeFromSlider(newValue / 100)
+                    Slider(
+                        value: Binding(
+                            get: { displayedVolume },
+                            set: { newValue in
+                                volumeGlideClearTask?.cancel()
+                                cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                                isVolumeAnimating = false
+                                dragVolume = newValue
+                                playbackViewModel.setVolumeFromSlider(newValue / 100)
+                            },
+                        ),
+                        in: 0 ... 100,
+                        onEditingChanged: { editing in
+                            playbackViewModel.setVolumeDragging(editing)
+                            if editing {
+                                volumeGlideClearTask?.cancel()
+                                cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                                isVolumeAnimating = false
+                                dragVolume = displayedVolume
+                                isDraggingVolume = true
+                            } else {
+                                isDraggingVolume = false
+                                playbackViewModel.setVolumeFromSlider(dragVolume / 100)
+                            }
                         },
-                    ),
-                    in: 0 ... 100,
-                    onEditingChanged: { editing in
-                        playbackViewModel.setVolumeDragging(editing)
-                        if editing {
-                            dragVolume = liveVolume
-                            isDraggingVolume = true
-                        } else {
-                            isDraggingVolume = false
-                            playbackViewModel.setVolumeFromSlider(dragVolume / 100)
-                        }
-                    },
-                )
-                .controlSize(.small)
-                .tint(.white.opacity(isHoveringVolume || isDraggingVolume ? 1.0 : 0.85))
-                .disabled(refused)
-            }
-            .frame(maxWidth: 180)
-            .onHover { isHoveringVolume = $0 }
-            .animation(.easeOut(duration: 0.15), value: isHoveringVolume)
+                    )
+                    .controlSize(.small)
+                    .tint(.white.opacity(isHoveringVolume || isDraggingVolume ? 1.0 : 0.85))
+                    .disabled(refused)
+                }
+                .frame(maxWidth: 180)
+                .onHover { isHoveringVolume = $0 }
+                .animation(.easeOut(duration: 0.15), value: isHoveringVolume)
 
-            Spacer()
+                Spacer()
 
-            if let device = player.activeDevice {
-                Label(device.name, systemImage: "hifispeaker.2")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.10), in: .capsule)
+                if let device = player.activeDevice {
+                    Label(device.name, systemImage: "hifispeaker.2")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.10), in: .capsule)
+                }
             }
+        }
+        .onChange(of: playbackViewModel.volumeGlideEvent?.id, initial: true) { _, _ in
+            volumeGlideClearTask?.cancel()
+            guard !isDraggingVolume,
+                  let evt = playbackViewModel.volumeGlideEvent,
+                  evt.id != cancelledVolumeGlideId,
+                  evt.fraction(at: CACurrentMediaTime()) != nil
+            else {
+                isVolumeAnimating = false
+                return
+            }
+            isVolumeAnimating = true
+            let waitMs = Int((evt.duration + 0.04) * 1000)
+            volumeGlideClearTask = Task {
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                if !Task.isCancelled {
+                    isVolumeAnimating = false
+                }
+            }
+        }
+        .onDisappear {
+            volumeGlideClearTask?.cancel()
+            isVolumeAnimating = false
         }
     }
 }

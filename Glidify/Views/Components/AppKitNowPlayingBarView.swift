@@ -114,6 +114,8 @@ final class AppKitNowPlayingBarView: NSView {
     private var dragPositionMs: Double = 0
     private var activeRewindEvent: SeekRewindEvent?
     private var lastHandledRewindEventId: UInt64 = 0
+    private var activeVolumeGlideEvent: SeekRewindEvent?
+    private var lastHandledVolumeGlideEventId: UInt64 = 0
     private var rewindDisplayLink: CADisplayLink?
     private let rewindProxy = RewindProxy()
     private var isDraggingVolume = false
@@ -329,6 +331,10 @@ final class AppKitNowPlayingBarView: NSView {
             guard let self else { return }
             self.playbackViewModel.setVolumeDragging(editing)
             if editing {
+                self.stopVolumeGlide()
+                if let evt = self.playbackViewModel.volumeGlideEvent {
+                    self.lastHandledVolumeGlideEventId = evt.id
+                }
                 self.dragVolume = self.playbackViewModel.sliderVolume * 100
                 self.isDraggingVolume = true
             } else {
@@ -620,6 +626,8 @@ final class AppKitNowPlayingBarView: NSView {
             let tid = vm.currentTrackId
             _ = vm.currentTrackUri
             _ = vm.seekRewindEvent
+            _ = vm.volumeGlideEvent
+            _ = vm.positionRevision
             if let tid {
                 _ = self.session.store.tracks[tid]
             }
@@ -843,8 +851,24 @@ final class AppKitNowPlayingBarView: NSView {
         let refused = vm.sliderRefused
         let volSym = vol == 0 ? Self.symVolMute : (vol < 50 ? Self.symVolLow : Self.symVolHigh)
         volumeIcon.image = volSym?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
-        if !isDraggingVolume {
-            volumeSlider.setRangeAndValue(min: 0, max: 100, value: vol)
+        if isDraggingVolume {
+            stopVolumeGlide()
+            if let evt = vm.volumeGlideEvent {
+                lastHandledVolumeGlideEventId = evt.id
+            }
+        } else {
+            if let evt = vm.volumeGlideEvent, evt.id != lastHandledVolumeGlideEventId {
+                lastHandledVolumeGlideEventId = evt.id
+                if evt.fraction(at: CACurrentMediaTime()) != nil {
+                    activeVolumeGlideEvent = evt
+                    startSeekRewindIfNeeded()
+                }
+            }
+            if activeVolumeGlideEvent != nil, let frac = activeVolumeGlideEvent?.fraction(at: CACurrentMediaTime()) {
+                volumeSlider.setRangeAndValue(min: 0, max: 100, value: frac * 100)
+            } else {
+                volumeSlider.setRangeAndValue(min: 0, max: 100, value: vol)
+            }
         }
         volumeSlider.setEnabled(!refused)
         if refused, let dev = player.activeDevice {
@@ -939,8 +963,8 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func startSeekRewindIfNeeded() {
-        guard activeRewindEvent != nil, window != nil else {
-            stopSeekRewind()
+        guard (activeRewindEvent != nil || activeVolumeGlideEvent != nil), window != nil else {
+            stopSliderDisplayLink()
             return
         }
         guard rewindDisplayLink == nil else { return }
@@ -949,22 +973,52 @@ final class AppKitNowPlayingBarView: NSView {
         rewindDisplayLink = link
     }
 
-    private func stopSeekRewind() {
+    private func stopSliderDisplayLink() {
         rewindDisplayLink?.invalidate()
         rewindDisplayLink = nil
+    }
+
+    private func stopSeekRewind() {
         activeRewindEvent = nil
+        if activeVolumeGlideEvent == nil {
+            stopSliderDisplayLink()
+        }
+    }
+
+    private func stopVolumeGlide() {
+        activeVolumeGlideEvent = nil
+        if activeRewindEvent == nil {
+            stopSliderDisplayLink()
+        }
     }
 
     private func stepSeekRewind() {
+        let now = CACurrentMediaTime()
         let liveMs = Double(playbackViewModel.interpolatedPositionMs)
         let durationMs = Double(playbackViewModel.displayedDurationMs ?? 0)
         let maxVal = max(1, durationMs)
-        if !isSeeking, let evt = activeRewindEvent, let frac = evt.fraction(at: CACurrentMediaTime()) {
-            seekSlider.setRangeAndValue(min: 0, max: maxVal, value: frac * maxVal)
-        } else {
-            stopSeekRewind()
-            if !isSeeking {
-                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, liveMs), maxVal))
+        if activeRewindEvent != nil {
+            if !isSeeking, let evt = activeRewindEvent, let frac = evt.fraction(at: now) {
+                let glideMs = frac * maxVal
+                seekSlider.setRangeAndValue(min: 0, max: maxVal, value: glideMs)
+                if !timeLabel.isHidden {
+                    timeLabel.stringValue = "\(formatTrackTime(milliseconds: Int(glideMs))) / \(formatTrackTime(milliseconds: Int(durationMs)))"
+                }
+            } else {
+                stopSeekRewind()
+                if !isSeeking {
+                    seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, liveMs), maxVal))
+                }
+            }
+        }
+        if activeVolumeGlideEvent != nil {
+            if !isDraggingVolume, let evt = activeVolumeGlideEvent, let frac = evt.fraction(at: now) {
+                volumeSlider.setRangeAndValue(min: 0, max: 100, value: frac * 100)
+            } else {
+                stopVolumeGlide()
+                if !isDraggingVolume {
+                    volumeSlider.setRangeAndValue(min: 0, max: 100, value: playbackViewModel.sliderVolume * 100)
+                }
             }
         }
     }
@@ -989,7 +1043,7 @@ final class AppKitNowPlayingBarView: NSView {
                     startSeekRewindIfNeeded()
                 }
             }
-            if rewindDisplayLink != nil {
+            if activeRewindEvent != nil {
                 stepSeekRewind()
             } else {
                 seekSlider.setRangeAndValue(min: 0, max: maxVal, value: min(max(0, shownMs), maxVal))

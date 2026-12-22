@@ -593,6 +593,9 @@ private struct MenuBarPopoverView: View {
     @State private var isRewindAnimating = false
     @State private var cancelledRewindId: UInt64 = 0
     @State private var rewindClearTask: Task<Void, Never>?
+    @State private var isVolumeAnimating = false
+    @State private var cancelledVolumeGlideId: UInt64 = 0
+    @State private var volumeGlideClearTask: Task<Void, Never>?
 
     private var isCompact: Bool {
         mode == .compact
@@ -636,9 +639,35 @@ private struct MenuBarPopoverView: View {
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
         .preferredColorScheme(.dark)
         .onChange(of: playbackViewModel.sliderVolume) { _, newVol in
-            if !isDraggingVolume {
+            if !isDraggingVolume, !isVolumeAnimating {
                 state.volumeValue = newVol
                 if newVol > 0.02 { lastNonZeroVolume = newVol }
+            }
+        }
+        .onChange(of: playbackViewModel.volumeGlideEvent?.id, initial: true) { _, _ in
+            volumeGlideClearTask?.cancel()
+            guard state.isPopoverVisible,
+                  !isDraggingVolume,
+                  let evt = playbackViewModel.volumeGlideEvent,
+                  evt.id != cancelledVolumeGlideId,
+                  evt.fraction(at: CACurrentMediaTime()) != nil
+            else {
+                isVolumeAnimating = false
+                if !isDraggingVolume {
+                    state.volumeValue = playbackViewModel.sliderVolume
+                }
+                return
+            }
+            isVolumeAnimating = true
+            let waitMs = Int((evt.duration + 0.04) * 1000)
+            volumeGlideClearTask = Task {
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                if !Task.isCancelled {
+                    isVolumeAnimating = false
+                    if !isDraggingVolume {
+                        state.volumeValue = playbackViewModel.sliderVolume
+                    }
+                }
             }
         }
         .task(id: track?.images) {
@@ -649,6 +678,11 @@ private struct MenuBarPopoverView: View {
             while !Task.isCancelled {
                 state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
                 try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        .onChange(of: playbackViewModel.positionRevision) { _, _ in
+            if state.isPopoverVisible && !isSeeking {
+                state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
             }
         }
         .onChange(of: playbackViewModel.seekRewindEvent?.id, initial: true) { _, _ in
@@ -676,13 +710,18 @@ private struct MenuBarPopoverView: View {
             if !visible {
                 rewindClearTask?.cancel()
                 isRewindAnimating = false
+                volumeGlideClearTask?.cancel()
+                isVolumeAnimating = false
             } else {
                 state.livePositionMs = Double(playbackViewModel.interpolatedPositionMs)
+                state.volumeValue = playbackViewModel.sliderVolume
             }
         }
         .onDisappear {
             rewindClearTask?.cancel()
             isRewindAnimating = false
+            volumeGlideClearTask?.cancel()
+            isVolumeAnimating = false
         }
     }
 
@@ -923,43 +962,60 @@ private struct MenuBarPopoverView: View {
     }
 
     private var compactVolumeControl: some View {
-        HStack(spacing: 6) {
-            muteButton
-            Slider(
-                value: volumeBinding,
-                in: 0 ... 1,
-                onEditingChanged: handleVolumeEditing,
-            )
-            .controlSize(.mini)
-            .tint(.white)
-            .frame(width: 96)
-            .focusable(false)
-            .focusEffectDisabled()
-            .disabled(playbackViewModel.sliderRefused)
+        let evt = playbackViewModel.volumeGlideEvent
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isVolumeAnimating || isDraggingVolume || !state.isPopoverVisible)) { _ in
+            let glideVol = (isDraggingVolume || evt?.id == cancelledVolumeGlideId)
+                ? nil
+                : evt?.fraction(at: CACurrentMediaTime())
+            let shownVol = glideVol ?? state.volumeValue
+            HStack(spacing: 6) {
+                muteButton
+                Slider(
+                    value: animatedVolumeBinding(shownValue: shownVol),
+                    in: 0 ... 1,
+                    onEditingChanged: handleVolumeEditing,
+                )
+                .controlSize(.mini)
+                .tint(.white)
+                .frame(width: 96)
+                .focusable(false)
+                .focusEffectDisabled()
+                .disabled(playbackViewModel.sliderRefused)
+            }
         }
     }
 
     private var volumeRow: some View {
-        HStack(spacing: 8) {
-            muteButton
-            Slider(
-                value: volumeBinding,
-                in: 0 ... 1,
-                onEditingChanged: handleVolumeEditing,
-            )
-            .controlSize(.small)
-            .tint(.white)
-            .focusable(false)
-            .focusEffectDisabled()
-            .disabled(playbackViewModel.sliderRefused)
+        let evt = playbackViewModel.volumeGlideEvent
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isVolumeAnimating || isDraggingVolume || !state.isPopoverVisible)) { _ in
+            let glideVol = (isDraggingVolume || evt?.id == cancelledVolumeGlideId)
+                ? nil
+                : evt?.fraction(at: CACurrentMediaTime())
+            let shownVol = glideVol ?? state.volumeValue
+            HStack(spacing: 8) {
+                muteButton
+                Slider(
+                    value: animatedVolumeBinding(shownValue: shownVol),
+                    in: 0 ... 1,
+                    onEditingChanged: handleVolumeEditing,
+                )
+                .controlSize(.small)
+                .tint(.white)
+                .focusable(false)
+                .focusEffectDisabled()
+                .disabled(playbackViewModel.sliderRefused)
+            }
+            .frame(height: 26)
         }
-        .frame(height: 26)
     }
 
-    private var volumeBinding: Binding<Double> {
+    private func animatedVolumeBinding(shownValue: Double) -> Binding<Double> {
         Binding(
-            get: { state.volumeValue },
+            get: { min(max(0, shownValue), 1) },
             set: { next in
+                volumeGlideClearTask?.cancel()
+                cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                isVolumeAnimating = false
                 state.volumeValue = next
                 if next > 0.02 { lastNonZeroVolume = next }
                 playbackViewModel.setVolumeFromSlider(next)
@@ -969,6 +1025,11 @@ private struct MenuBarPopoverView: View {
 
     private func handleVolumeEditing(_ editing: Bool) {
         isDraggingVolume = editing
+        if editing {
+            volumeGlideClearTask?.cancel()
+            cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+            isVolumeAnimating = false
+        }
         playbackViewModel.setVolumeDragging(editing)
         if !editing {
             playbackViewModel.setVolumeFromSlider(state.volumeValue)
