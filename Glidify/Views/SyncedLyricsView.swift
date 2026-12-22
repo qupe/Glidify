@@ -27,10 +27,9 @@ struct SyncedLyricsView: View {
     private let renderLifecycle = AppRenderLifecycle.shared
 
     private var isRenderActive: Bool {
-        renderLifecycle.isWindowVisible && !renderLifecycle.isPanelReflowing && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
+        renderLifecycle.isWindowVisible && !renderLifecycle.isPanelReflowing && (!compact || (windowState.effectiveInspectorPresented && !windowState.isFullScreenPlayer))
     }
 
-    @State private var isManualScrolling = false
     @State private var resumeTask: Task<Void, Never>?
     @State private var lastScrolledLineId: String?
     @State private var activeIndex: Int?
@@ -135,7 +134,7 @@ struct SyncedLyricsView: View {
             lastScrolledLineId = nil
             activeIndex = nil
             activeInsightLine = nil
-            isManualScrolling = false
+            scrollActivity.isManualScrolling = false
             resumeTask?.cancel()
             deferredTranslateTask?.cancel()
             let enabled = lyricsPrefs.dualSubtitlesEnabled
@@ -320,7 +319,6 @@ struct SyncedLyricsView: View {
                                 isPlaybackAnimating: isLineActive && isPlaybackAnimating,
                                 distance: activeIndex.map { min(abs(index - $0), 3) } ?? 0,
                                 isSynced: lyrics.isSynced,
-                                isManualScrolling: isManualScrolling,
                                 compact: compact,
                                 fontScale: fontScale,
                                 offsetMs: currentOffsetMs,
@@ -335,7 +333,7 @@ struct SyncedLyricsView: View {
                                         if index == activeIndex, !line.isInstrumental {
                                             toggleInsight(for: line.rawText)
                                         } else {
-                                            isManualScrolling = false
+                                            scrollActivity.isManualScrolling = false
                                             resumeTask?.cancel()
                                             activeIndex = index
                                             playbackViewModel.seek(to: UInt32(max(0, line.startTimeMs - currentOffsetMs)))
@@ -440,7 +438,7 @@ struct SyncedLyricsView: View {
                     }
                 }
                 .onChange(of: activeIndex, initial: true) { oldIndex, newIndex in
-                    guard lyrics.isSynced, !isManualScrolling, let newIndex,
+                    guard lyrics.isSynced, !scrollActivity.isManualScrolling, let newIndex,
                           newIndex < lyrics.lines.count
                     else { return }
                     let lineId = lyrics.lines[newIndex].id
@@ -459,8 +457,21 @@ struct SyncedLyricsView: View {
                         }
                     }
                 }
+                .onChange(of: isRenderActive) { wasActive, active in
+                    guard !wasActive, active, lyrics.isSynced, !scrollActivity.isManualScrolling else { return }
+                    let posMs = max(0, Int(playbackViewModel.interpolatedPositionMs) + currentOffsetMs)
+                    guard let liveIndex = lyrics.activeLineIndex(at: posMs), liveIndex < lyrics.lines.count else { return }
+                    let lineId = lyrics.lines[liveIndex].id
+                    activeIndex = liveIndex
+                    lastScrolledLineId = lineId
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                    }
+                }
                 .onChange(of: revealState.heightFraction) { _, newValue in
-                    guard lyrics.isSynced, !isManualScrolling, dualAnimStart != nil,
+                    guard lyrics.isSynced, !scrollActivity.isManualScrolling, dualAnimStart != nil,
                           let activeIndex, activeIndex < lyrics.lines.count
                     else { return }
                     if abs(newValue - lastDualScrollHeight) < 0.0005, newValue > 0.001, newValue < 0.999 {
@@ -491,26 +502,18 @@ struct SyncedLyricsView: View {
                     }
 
                     if lyrics.isSynced {
-                        // Keep Sync button mounted at its fixed natural height (zero layout/glass resize)
-                        // so neither the first scroll nor clicking Sync stalls on Liquid Glass allocation.
-                        let showSync = isManualScrolling
-                        LyricsGlassActionButton(
-                            titleKey: "lyrics.sync_button",
-                            systemImage: "arrow.up.and.down.text.horizontal",
-                        ) {
-                            isManualScrolling = false
+                        // Isolated leaf view observes `scrollActivity.isManualScrolling` so scroll-start
+                        // and clicking Sync never invalidate `SyncedLyricsView` or any lyric rows.
+                        LyricsSyncButtonOverlay(scrollActivity: scrollActivity) {
+                            scrollActivity.isManualScrolling = false
                             resumeTask?.cancel()
                             if let activeIndex, activeIndex < lyrics.lines.count {
                                 let lineId = lyrics.lines[activeIndex].id
-                                withAnimation(.easeInOut(duration: 0.38)) {
+                                withAnimation(.easeInOut(duration: 0.36)) {
                                     proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                                 }
                             }
                         }
-                        .opacity(showSync ? 1 : 0)
-                        .scaleEffect(showSync ? 1 : 0.96)
-                        .allowsHitTesting(showSync)
-                        .accessibilityHidden(!showSync)
                     }
 
                     if let lineText = activeInsightLine {
@@ -525,7 +528,6 @@ struct SyncedLyricsView: View {
                 }
                 .padding(.horizontal, compact ? 10 : 18)
                 .padding(.bottom, compact ? 10 : 20)
-                .animation(.easeInOut(duration: 0.24), value: isManualScrolling)
                 .animation(.spring(response: 0.30, dampingFraction: 0.88), value: activeInsightLine)
                 .animation(.spring(response: 0.30, dampingFraction: 0.88), value: translationStore.applePackNeedsDownloadPair)
             }
@@ -562,14 +564,14 @@ struct SyncedLyricsView: View {
     }
 
     private func pauseAutoScrollTemporarily() {
-        if !isManualScrolling {
-            isManualScrolling = true
+        if !scrollActivity.isManualScrolling {
+            scrollActivity.isManualScrolling = true
         }
         resumeTask?.cancel()
         resumeTask = Task {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
-            isManualScrolling = false
+            scrollActivity.isManualScrolling = false
         }
     }
 
@@ -623,12 +625,30 @@ private struct LyricsGlassActionButton: View {
     }
 }
 
+private struct LyricsSyncButtonOverlay: View {
+    let scrollActivity: LyricsScrollActivity
+    let onSync: () -> Void
+
+    var body: some View {
+        let showSync = scrollActivity.isManualScrolling
+        LyricsGlassActionButton(
+            titleKey: "lyrics.sync_button",
+            systemImage: "arrow.up.and.down.text.horizontal",
+            action: onSync,
+        )
+        .opacity(showSync ? 1 : 0)
+        .allowsHitTesting(showSync)
+        .accessibilityHidden(!showSync)
+        .animation(.easeOut(duration: 0.16), value: showSync)
+    }
+}
+
 private struct LyricsGlassActionButtonStyle: ButtonStyle {
     let isHovered: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffect(.regular, in: .capsule)
             .overlay(
                 Capsule()
                     .fill(.white.opacity(configuration.isPressed ? 0.14 : (isHovered ? 0.08 : 0.0)))
@@ -641,10 +661,14 @@ private struct LyricsGlassActionButtonStyle: ButtonStyle {
 
 // MARK: - Vitrine Line Row
 
+@Observable
 private final class LyricsScrollActivity {
-    private(set) var isActivelyScrolling = false
-    private var hoveredLineId: String?
-    private var clearHoveredCallback: (() -> Void)?
+    /// Only read inside `LyricsSyncButtonOverlay.body` so toggling manual scroll never invalidates
+    /// `SyncedLyricsView` or any `VitrineLyricLineRow`.
+    var isManualScrolling = false
+    @ObservationIgnored private(set) var isActivelyScrolling = false
+    @ObservationIgnored private var hoveredLineId: String?
+    @ObservationIgnored private var clearHoveredCallback: (() -> Void)?
 
     func setActivelyScrolling(_ active: Bool) {
         isActivelyScrolling = active
@@ -677,7 +701,6 @@ private struct VitrineLyricLineRow: View, Equatable {
             && lhs.isPlaybackAnimating == rhs.isPlaybackAnimating
             && lhs.distance == rhs.distance
             && lhs.isSynced == rhs.isSynced
-            && lhs.isManualScrolling == rhs.isManualScrolling
             && lhs.compact == rhs.compact
             && lhs.fontScale == rhs.fontScale
             && lhs.offsetMs == rhs.offsetMs
@@ -692,7 +715,6 @@ private struct VitrineLyricLineRow: View, Equatable {
     let isPlaybackAnimating: Bool
     let distance: Int
     let isSynced: Bool
-    let isManualScrolling: Bool
     let compact: Bool
     var fontScale: CGFloat = 1.0
     var offsetMs: Int = 0
@@ -718,11 +740,10 @@ private struct VitrineLyricLineRow: View, Equatable {
     private var inactiveOpacity: Double {
         if !isSynced { return 0.9 }
         if isHovering { return 0.92 }
-        if isManualScrolling { return 0.65 }
         switch distance {
-        case 1: return 0.42
-        case 2: return 0.28
-        default: return 0.20
+        case 1: return 0.50
+        case 2: return 0.36
+        default: return 0.28
         }
     }
 

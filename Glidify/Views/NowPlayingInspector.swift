@@ -57,7 +57,9 @@ struct NowPlayingInspector: View {
             if let track = playbackViewModel.currentTrack {
                 let isLocal = LocalTrackURI.isLocal(track.uri)
                 let lyricsState = isLocal ? .unavailable : lyricsStore.state(for: track.id)
-                let showInspectorLyrics = !isLocal && lyricsState != .unavailable && !windowState.isFullScreenPlayer
+                // Keep the lyrics card mounted while fullscreen covers the window so `Up Next` never
+                // jumps upward mid-transition; rendering and polling stay paused via `isFullScreenPlayer`.
+                let showInspectorLyrics = !isLocal && lyricsState != .unavailable
 
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -238,7 +240,7 @@ private struct InspectorLyricsCard: View {
     @State private var loadedURL: String?
 
     var body: some View {
-        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.isInspectorPresented && !windowState.isFullScreenPlayer && !AppRenderLifecycle.shared.isPanelReflowing
+        let activeMotion = isPlaying && AppRenderLifecycle.shared.isWindowVisible && windowState.effectiveInspectorPresented && !windowState.isFullScreenPlayer && !AppRenderLifecycle.shared.isPanelReflowing
         SyncedLyricsView(track: track, compact: true)
             .padding(.vertical, 6)
             .background {
@@ -520,6 +522,7 @@ private struct InspectorShimmerBackdrop: View {
 
 private struct InspectorDualSubtitlesButton: View {
     private let lyricsPrefs = LyricsPreferences.shared
+    @State private var isHovered = false
 
     var body: some View {
         let enabled = lyricsPrefs.dualSubtitlesEnabled
@@ -528,14 +531,23 @@ private struct InspectorDualSubtitlesButton: View {
         } label: {
             Image(systemName: enabled ? "captions.bubble.fill" : "captions.bubble")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(isHovered ? .primary : .secondary))
+                .contentTransition(.symbolEffect(.replace))
                 .padding(6)
                 .background(
                     Circle()
-                        .fill(enabled ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(Color.primary.opacity(0.06))),
+                        .fill(
+                            enabled
+                                ? AnyShapeStyle(.tint.opacity(isHovered ? 0.22 : 0.15))
+                                : AnyShapeStyle(Color.primary.opacity(isHovered ? 0.12 : 0.06)),
+                        ),
                 )
+                .scaleEffect(isHovered ? 1.06 : 1.0)
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovered)
+        .animation(.easeOut(duration: 0.16), value: enabled)
         .help("lyrics.dual_subtitles")
         .accessibilityLabel("lyrics.dual_subtitles")
     }
