@@ -100,28 +100,8 @@ struct FullScreenPlayerView: View {
                     NotificationCenter.default.post(name: .dismissLyricInsight, object: nil)
                 }
 
-                // Artwork stays on the left in both Lyrics and Sleep Timer; Sleep Timer replaces Lyrics on the right.
-                HStack(spacing: showRightPane ? columnSpacing : 0) {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 28)
-                        playerColumn(artSize: artSize)
-                        Spacer(minLength: 24)
-                    }
-                    .frame(maxWidth: showRightPane ? artSize + 40 : .infinity)
-                    .opacity(((isSleepTimerMode || isEqualizerMode) && !isWideEnoughForSplit) ? 0 : 1)
-                    .allowsHitTesting(!((isSleepTimerMode || isEqualizerMode) && !isWideEnoughForSplit))
-
-                    if isWideEnoughForSplit {
-                        // Reserve slot width inside HStack while hosting the actual NSScrollView/panes
-                        // in a constant-width trailing overlay so lyrics never get clipped mid-transition.
-                        Color.clear
-                            .frame(width: showRightPane ? rightPaneMaxWidth : 0, height: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .padding(.horizontal, showRightPane ? outerPadding : 40)
-                .frame(width: geometry.size.width, height: geometry.size.height)
-
+                // Host lyrics/EQ/Sleep Timer BELOW playerColumn at constant width so artwork never
+                // overlaps fading text and NSScrollView is never clipped by a shrinking slot.
                 if isWideEnoughForSplit {
                     let splitArtSize = min(max(min(geometry.size.width * 0.28, geometry.size.height * 0.46) * min(s, 1.15), 220), 540)
                     let splitContentW = (splitArtSize + 40) + columnSpacing + rightPaneMaxWidth
@@ -133,7 +113,7 @@ struct FullScreenPlayerView: View {
                                 SyncedLyricsView(track: track, fontScale: lyricsFontScale)
                                     .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
                                     .opacity(lyricsVisible ? 1 : 0)
-                                    .offset(x: lyricsVisible ? 0 : 28)
+                                    .offset(x: lyricsVisible ? 0 : 24)
                                     .allowsHitTesting(lyricsVisible)
                             }
 
@@ -146,7 +126,7 @@ struct FullScreenPlayerView: View {
                                 )
                                 .frame(width: rightPaneMaxWidth, height: geometry.size.height)
                                 .opacity(isEqualizerMode ? 1 : 0)
-                                .offset(x: isEqualizerMode ? 0 : 28)
+                                .offset(x: isEqualizerMode ? 0 : 24)
                                 .allowsHitTesting(isEqualizerMode)
                             }
 
@@ -156,7 +136,7 @@ struct FullScreenPlayerView: View {
                                 }
                                 .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
                                 .opacity(isSleepTimerMode ? 1 : 0)
-                                .offset(x: isSleepTimerMode ? 0 : 28)
+                                .offset(x: isSleepTimerMode ? 0 : 24)
                                 .allowsHitTesting(isSleepTimerMode)
                             }
                         }
@@ -165,7 +145,33 @@ struct FullScreenPlayerView: View {
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .allowsHitTesting(showRightPane)
+                    .animation(
+                        showRightPane
+                            ? .spring(response: 0.38, dampingFraction: 0.86)
+                            : .easeOut(duration: 0.14),
+                        value: showRightPane,
+                    )
                 }
+
+                // Artwork stays on top of the fading right pane so lyrics never paint across the cover.
+                HStack(spacing: showRightPane ? columnSpacing : 0) {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 28)
+                        playerColumn(artSize: artSize)
+                        Spacer(minLength: 24)
+                    }
+                    .frame(maxWidth: showRightPane ? artSize + 40 : .infinity)
+                    .opacity(((isSleepTimerMode || isEqualizerMode) && !isWideEnoughForSplit) ? 0 : 1)
+                    .allowsHitTesting(!((isSleepTimerMode || isEqualizerMode) && !isWideEnoughForSplit))
+
+                    if isWideEnoughForSplit {
+                        Color.clear
+                            .frame(width: showRightPane ? rightPaneMaxWidth : 0, height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(.horizontal, showRightPane ? outerPadding : 40)
+                .frame(width: geometry.size.width, height: geometry.size.height)
 
                 if !isWideEnoughForSplit {
                     if mountedModes.contains(.equalizer) || isEqualizerMode {

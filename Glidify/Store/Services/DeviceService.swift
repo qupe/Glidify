@@ -63,12 +63,33 @@ final class DeviceService {
         return await task.value
     }
 
+    private func logTransfer(_ line: String) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Glidify")
+        let file = dir.appending(path: "transfer-timing.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = Data("[\(stamp)] \(line)\n".utf8)
+        if FileManager.default.fileExists(atPath: file.path),
+           let handle = try? FileHandle(forWritingTo: file)
+        {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: file)
+        }
+    }
+
     private func performTransfer(to device: Device, generation myGen: UInt64) async -> Bool {
+        let start = Date()
         let previousActiveDeviceId = player.activeDeviceId
         let revisionBeforeTransfer = player.clusterRevision
+        logTransfer("START gen=\(myGen) target=\(device.name)(\(device.id.prefix(6))) prev=\(previousActiveDeviceId?.prefix(6) ?? "nil") rev=\(revisionBeforeTransfer)")
         player.setActiveDevice(device.id)
 
         let accepted = await transfer(to: device.id)
+        let postMs = Int(Date().timeIntervalSince(start) * 1000)
+        logTransfer("POST1 gen=\(myGen) accepted=\(accepted) elapsed=\(postMs)ms rev=\(player.clusterRevision)")
         guard transferGeneration == myGen else { return accepted }
 
         if accepted {
@@ -77,6 +98,7 @@ final class DeviceService {
                 previousActiveDeviceId: previousActiveDeviceId,
                 revisionBeforeTransfer: revisionBeforeTransfer,
                 generation: myGen,
+                startedAt: start,
             )
             return true
         }
@@ -90,6 +112,8 @@ final class DeviceService {
 
         player.setActiveDevice(device.id)
         let retryAccepted = await transfer(to: device.id)
+        let retryMs = Int(Date().timeIntervalSince(start) * 1000)
+        logTransfer("POST_HTTP_RETRY gen=\(myGen) accepted=\(retryAccepted) elapsed=\(retryMs)ms rev=\(player.clusterRevision)")
         guard transferGeneration == myGen else { return retryAccepted }
 
         if retryAccepted {
@@ -98,6 +122,7 @@ final class DeviceService {
                 previousActiveDeviceId: previousActiveDeviceId,
                 revisionBeforeTransfer: player.clusterRevision,
                 generation: myGen,
+                startedAt: start,
             )
             return true
         }
@@ -113,20 +138,22 @@ final class DeviceService {
         previousActiveDeviceId: String?,
         revisionBeforeTransfer: Int,
         generation myGen: UInt64,
+        startedAt: Date,
     ) {
         confirmTask?.cancel()
         confirmTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var lastKnownRealActiveId = previousActiveDeviceId
-            // Wait long enough (4.5s) before retrying so healthy transfers are never interrupted
-            // or delayed by a redundant second POST while the remote client is waking up.
             let outcome = await self.waitForClusterConfirmation(
                 deviceId: device.id,
                 afterRevision: revisionBeforeTransfer,
-                timeoutSeconds: 4.5,
+                timeoutSeconds: 2.0,
                 generation: myGen,
+                startedAt: startedAt,
                 onClusterActiveId: { lastKnownRealActiveId = $0 },
             )
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            self.logTransfer("CONFIRM1 gen=\(myGen) outcome=\(outcome) elapsed=\(ms)ms rev=\(self.player.clusterRevision)")
             switch outcome {
             case .confirmed:
                 debugLog("DeviceService", "Transfer to \(device.name) confirmed by cluster")
@@ -137,10 +164,12 @@ final class DeviceService {
                 guard self.transferGeneration == myGen,
                       self.player.devices.contains(where: { $0.id == device.id })
                 else { return }
-                debugLog("DeviceService", "Transfer to \(device.name) unconfirmed after 4.5s, retrying silently")
+                debugLog("DeviceService", "Transfer to \(device.name) unconfirmed after 2.0s, retrying silently")
                 let revBeforeRetry = self.player.clusterRevision
                 self.player.setActiveDevice(device.id)
                 let retryOK = await self.transfer(to: device.id)
+                let rMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                self.logTransfer("POST2 gen=\(myGen) accepted=\(retryOK) elapsed=\(rMs)ms rev=\(self.player.clusterRevision)")
                 guard self.transferGeneration == myGen else { return }
                 if retryOK {
                     let retryOutcome = await self.waitForClusterConfirmation(
@@ -148,8 +177,11 @@ final class DeviceService {
                         afterRevision: revBeforeRetry,
                         timeoutSeconds: 3.5,
                         generation: myGen,
+                        startedAt: startedAt,
                         onClusterActiveId: { lastKnownRealActiveId = $0 },
                     )
+                    let fMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                    self.logTransfer("CONFIRM2 gen=\(myGen) outcome=\(retryOutcome) elapsed=\(fMs)ms rev=\(self.player.clusterRevision)")
                     if retryOutcome == .confirmed || retryOutcome == .superseded {
                         return
                     }
@@ -168,6 +200,7 @@ final class DeviceService {
         afterRevision: Int,
         timeoutSeconds: Double,
         generation myGen: UInt64,
+        startedAt: Date,
         onClusterActiveId: (String?) -> Void,
     ) async -> ConfirmationResult {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
@@ -181,6 +214,8 @@ final class DeviceService {
             if curRev > lastSeenRev {
                 lastSeenRev = curRev
                 let active = player.activeDeviceId
+                let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                logTransfer("CLUSTER_PUSH gen=\(myGen) rev=\(curRev) active=\(active?.prefix(6) ?? "nil") target=\(deviceId.prefix(6)) elapsed=\(ms)ms")
                 if active == deviceId {
                     return .confirmed
                 }
