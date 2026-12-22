@@ -1043,7 +1043,7 @@ private struct MenuBarPopoverView: View {
                 target = max(0.2, lastNonZeroVolume)
             }
             state.volumeValue = target
-            playbackViewModel.setVolumeFromSlider(target)
+            playbackViewModel.setVolumeFromSlider(target, glideThumb: true)
         } label: {
             Image(systemName: volumeSymbol)
                 .font(.system(size: 12, weight: .semibold))

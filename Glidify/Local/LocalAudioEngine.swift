@@ -9,6 +9,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import QuartzCore
 
 @MainActor
 @Observable
@@ -19,6 +20,8 @@ final class LocalAudioEngine {
     private(set) var currentTrack: LocalTrack?
     private(set) var durationMs: UInt32 = 0
     private(set) var volume: Double
+    /// Live gain currently applied to `playerNode` (trails `volume` while a ramp is active).
+    var appliedVolume: Double { Double(playerNode.volume) }
 
     /// Called when the current file finishes naturally (not on stop/seek/load).
     var onTrackEnded: (() -> Void)?
@@ -39,6 +42,7 @@ final class LocalAudioEngine {
     private var segmentStartFrame: AVAudioFramePosition = 0
     private var pausedFrame: AVAudioFramePosition = 0
     private var scheduleGeneration: UInt64 = 0
+    private var volumeRampTask: Task<Void, Never>?
 
     private static let volumeKey = "localPlayerVolume.v1"
 
@@ -97,11 +101,47 @@ final class LocalAudioEngine {
         pitchNode.bypass = abs(pitchSemitones) < 0.05
     }
 
-    func setVolume(_ newVolume: Double) {
+    /// Sets the target volume, optionally ramping `playerNode.volume` smoothly while playing.
+    func setVolume(_ newVolume: Double, rampDuration: TimeInterval = 0) {
         let clamped = min(1.0, max(0.0, newVolume))
+        // Ignore duplicate commit calls (e.g. slider mouse-up right after a click) mid-ramp.
+        if volumeRampTask != nil, abs(clamped - volume) < 0.005 {
+            return
+        }
+        volumeRampTask?.cancel()
+        volumeRampTask = nil
         volume = clamped
-        playerNode.volume = Float(clamped)
         UserDefaults.standard.set(clamped, forKey: Self.volumeKey)
+
+        let start = Double(playerNode.volume)
+        guard rampDuration > 0, isPlaying, abs(clamped - start) >= 0.01 else {
+            playerNode.volume = Float(clamped)
+            return
+        }
+
+        let startedAt = CACurrentMediaTime()
+        volumeRampTask = Task { @MainActor [weak self] in
+            defer { self?.volumeRampTask = nil }
+            while !Task.isCancelled {
+                let elapsed = CACurrentMediaTime() - startedAt
+                let t = min(1.0, max(0.0, elapsed / rampDuration))
+                let eased = t * t * (3.0 - 2.0 * t)
+                self?.playerNode.volume = Float(start + (clamped - start) * eased)
+                if t >= 1.0 {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if !Task.isCancelled {
+                self?.playerNode.volume = Float(clamped)
+            }
+        }
+    }
+
+    private func finishVolumeRampImmediately() {
+        volumeRampTask?.cancel()
+        volumeRampTask = nil
+        playerNode.volume = Float(volume)
     }
 
     var currentPositionMs: UInt32 {
@@ -183,6 +223,7 @@ final class LocalAudioEngine {
 
     func pause() {
         guard isPlaying else { return }
+        finishVolumeRampImmediately()
         pausedFrame = currentFramePosition()
         playerNode.pause()
         isPlaying = false
@@ -215,6 +256,7 @@ final class LocalAudioEngine {
     }
 
     private func stopInternal(clearTrack: Bool) {
+        finishVolumeRampImmediately()
         scheduleGeneration &+= 1
         playerNode.stop()
         isPlaying = false

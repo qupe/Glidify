@@ -669,6 +669,16 @@ final class SoloistEngine {
         }
     }
 
+    /// Sends an intermediate ramp step over loopback WS without overwriting the target saved volume.
+    func sendVolumeStep(_ percent: Int) {
+        let clamped = min(max(percent, 0), 100)
+        guard clamped != lastSentVolumePercent, let socket, status == .ready else { return }
+        lastSentVolumePercent = clamped
+        Task {
+            try? await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))
+        }
+    }
+
     #if DEBUG
         /// `DemoLibrary`'s Soloist: ready under the device id its device list names as this Mac,
         /// without running.

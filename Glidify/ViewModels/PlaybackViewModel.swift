@@ -210,37 +210,120 @@ final class PlaybackViewModel {
     }
 
     /// Moves the active device's volume, which is what the slider shows.
+    /// Sudden jumps (slider clicks, shortcuts, mute toggles) ramp smoothly on both local Mac engines
+    /// (Local / Soloist) and remote Connect devices (rate-limited serialized steps).
     /// Pass `force: true` when restoring after a sleep-timer fade so Soloist always receives the command.
     /// Pass `remoteSync: false` during smooth high-frequency local fade ticks to avoid flooding cloud PUTs.
-    func setVolumeFromSlider(_ newVolume: Double, force: Bool = false, remoteSync: Bool = true, isSleepFade: Bool = false) {
+    /// Pass `glideThumb: true` for non-slider button jumps (e.g. mute toggle) so sliders animate alongside the ramp.
+    func setVolumeFromSlider(
+        _ newVolume: Double,
+        force: Bool = false,
+        remoteSync: Bool = true,
+        isSleepFade: Bool = false,
+        glideThumb: Bool = false,
+    ) {
         if !isSleepFade && !force {
             SleepTimerController.shared.clearPendingVolumeRestore()
         }
         let clamped = min(1, max(0, newVolume))
         if activeSource == .local {
-            LocalAudioEngine.shared.setVolume(clamped)
+            cancelVolumeRamp()
+            let targetRef = LocalAudioEngine.shared.volume
+            let applied = LocalAudioEngine.shared.appliedVolume
+            let delta = abs(clamped - applied)
+            let rampDuration = (!isSleepFade && isPlaying && delta >= Self.volumeRampThreshold)
+                ? Self.volumeRampDuration(for: delta, isRemote: false)
+                : 0
+            if glideThumb, abs(clamped - targetRef) > 0.002 {
+                let visualStart = volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? targetRef
+                emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.18, rampDuration))
+            }
+            LocalAudioEngine.shared.setVolume(clamped, rampDuration: rampDuration)
             return
         }
         guard !sliderRefused else { return }
         let targetId = effectiveVolumeDeviceId
         guard !targetId.isEmpty else { return }
 
+        let isLocalSoloist = (targetId == SoloistEngine.shared.readyDeviceId || targetId == "soloist-pending")
+        let remoteId = effectiveVolumeDevice?.id ?? player.activeDeviceId
+
+        if isSleepFade {
+            cancelVolumeRamp()
+        }
+
+        // Ignore duplicate commit calls (e.g. slider mouse-up right after a click) while a ramp to the same target runs.
+        if !isSleepFade, !force,
+           let active = activeVolumeRamp,
+           active.deviceId == targetId,
+           abs(clamped - active.target) < 0.005
+        {
+            draggedVolumeLockUntil = max(draggedVolumeLockUntil, Date().addingTimeInterval(isUserDraggingVolume ? 2.5 : 1.6))
+            return
+        }
+
+        let sameDeviceRamp = activeVolumeRamp.flatMap { $0.deviceId == targetId ? $0 : nil }
+        let rampStart = sameDeviceRamp?.currentApplied ?? sliderVolume
+        let delta = abs(clamped - rampStart)
+        let shouldRamp = !isSleepFade
+            && isPlaying
+            && (sameDeviceRamp != nil || delta >= Self.volumeRampThreshold)
+            && delta >= 0.01
+
+        let isRemote = !isLocalSoloist
+        let estimatedRampDuration = shouldRamp
+            ? (isRemote ? Self.remoteRampEstimatedDuration(for: delta) : Self.volumeRampDuration(for: delta, isRemote: false))
+            : 0
+
+        if glideThumb, abs(clamped - sliderVolume) > 0.002 {
+            let visualStart = volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? sliderVolume
+            emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.18, estimatedRampDuration))
+        }
+
         draggedVolume = DraggedVolume(
             deviceId: targetId,
             volume: clamped,
             reportedPercent: effectiveVolumeDevice?.volumePercent,
         )
-        draggedVolumeLockUntil = Date().addingTimeInterval(isUserDraggingVolume ? 2.5 : 1.6)
+        let baseLock: TimeInterval = isUserDraggingVolume ? 2.5 : 1.6
+        draggedVolumeLockUntil = Date().addingTimeInterval(baseLock + estimatedRampDuration)
 
+        if isLocalSoloist, !isSleepFade {
+            SmartAudioDeviceManager.shared.recordVolumeIfApplicable(clamped, immediate: !isUserDraggingVolume)
+        }
+
+        if shouldRamp {
+            // If the user nudges the slider slightly while a ramp to this same device is already running,
+            // retarget in place so the running task keeps advancing smoothly instead of resetting elapsed time.
+            if let active = sameDeviceRamp, volumeRampTask != nil, abs(clamped - active.target) < 0.15 {
+                activeVolumeRamp?.target = clamped
+                return
+            }
+            if isLocalSoloist {
+                startSoloistVolumeRamp(
+                    deviceId: targetId,
+                    remoteId: remoteSync ? remoteId : nil,
+                    from: rampStart,
+                    to: clamped,
+                    duration: estimatedRampDuration,
+                    force: force,
+                )
+            } else if let remoteId, !remoteId.isEmpty {
+                startRemoteVolumeRamp(
+                    deviceId: remoteId,
+                    from: rampStart,
+                    to: clamped,
+                )
+            }
+            return
+        }
+
+        cancelVolumeRamp()
         let percent = Int((clamped * 100).rounded())
-        let isLocalSoloist = (targetId == SoloistEngine.shared.readyDeviceId || targetId == "soloist-pending")
         if isLocalSoloist {
             SoloistEngine.shared.setVolume(percent, force: force)
-            if !isSleepFade {
-                SmartAudioDeviceManager.shared.recordVolumeIfApplicable(clamped, immediate: !isUserDraggingVolume)
-            }
         }
-        if let remoteId = effectiveVolumeDevice?.id ?? player.activeDeviceId, !remoteId.isEmpty {
+        if let remoteId, !remoteId.isEmpty {
             if !remoteSync && isLocalSoloist {
                 return
             }
@@ -258,10 +341,163 @@ final class PlaybackViewModel {
         let currentTarget = sliderVolume
         let stepped = min(1, max(0, currentTarget + delta))
         guard stepped != currentTarget else { return }
-        let now = CACurrentMediaTime()
-        let visualStart = volumeGlideEvent?.fraction(at: now) ?? currentTarget
-        emitVolumeGlide(from: visualStart, to: stepped)
+        let visualStart = volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? currentTarget
+        let targetId = effectiveVolumeDeviceId
+        let isRemote = activeSource == .spotify
+            && targetId != SoloistEngine.shared.readyDeviceId
+            && targetId != "soloist-pending"
+        let duration = Self.volumeRampDuration(for: abs(stepped - visualStart), isRemote: isRemote)
+        emitVolumeGlide(from: visualStart, to: stepped, duration: duration)
         setVolumeFromSlider(stepped)
+    }
+
+    private struct ActiveVolumeRamp {
+        let deviceId: String
+        var target: Double
+        var currentApplied: Double
+    }
+
+    private static let volumeRampThreshold: Double = 0.06
+    private static let soloistRampStepMs: UInt64 = 22
+    private static let remoteRampMinSpacing: TimeInterval = 0.085
+    private static let remoteRampBudget: TimeInterval = 0.65
+
+    private static func volumeRampDuration(for delta: Double, isRemote: Bool) -> TimeInterval {
+        if isRemote {
+            return remoteRampEstimatedDuration(for: delta)
+        }
+        return min(0.42, max(0.16, 0.14 + delta * 0.32))
+    }
+
+    private static func remoteRampEstimatedDuration(for delta: Double) -> TimeInterval {
+        Double(remoteRampStepCount(for: delta)) * remoteRampMinSpacing
+    }
+
+    private static func remoteRampStepCount(for delta: Double) -> Int {
+        if delta < 0.15 { return 2 }
+        if delta < 0.35 { return 3 }
+        if delta < 0.65 { return 4 }
+        return 5
+    }
+
+    private static func remoteRampPercents(from start: Double, to target: Double) -> [Int] {
+        let steps = remoteRampStepCount(for: abs(target - start))
+        let targetPercent = Int((target * 100).rounded())
+        var result: [Int] = []
+        result.reserveCapacity(steps)
+        for i in 1 ... steps {
+            let t = Double(i) / Double(steps)
+            let eased = t * t * (3.0 - 2.0 * t)
+            let pct = i == steps ? targetPercent : Int((start + (target - start) * eased) * 100.0 + 0.5)
+            let clampedPct = min(100, max(0, pct))
+            if result.last != clampedPct {
+                result.append(clampedPct)
+            }
+        }
+        return result
+    }
+
+    private var activeVolumeRamp: ActiveVolumeRamp?
+    private var volumeRampTask: Task<Void, Never>?
+
+    private func cancelVolumeRamp() {
+        volumeRampTask?.cancel()
+        volumeRampTask = nil
+        activeVolumeRamp = nil
+    }
+
+    private func startSoloistVolumeRamp(
+        deviceId: String,
+        remoteId: String?,
+        from start: Double,
+        to target: Double,
+        duration: TimeInterval,
+        force: Bool,
+    ) {
+        cancelVolumeRamp()
+        volumeSyncTask?.cancel()
+        activeVolumeRamp = ActiveVolumeRamp(deviceId: deviceId, target: target, currentApplied: start)
+        let startedAt = CACurrentMediaTime()
+
+        volumeRampTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, !Task.isCancelled {
+                    self.volumeRampTask = nil
+                    self.activeVolumeRamp = nil
+                }
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(Self.soloistRampStepMs))
+                guard !Task.isCancelled, let self else { return }
+                let liveTarget = self.activeVolumeRamp?.target ?? target
+                let elapsed = CACurrentMediaTime() - startedAt
+                let t = min(1.0, max(0.0, elapsed / duration))
+                let eased = t * t * (3.0 - 2.0 * t)
+                let current = start + (liveTarget - start) * eased
+                if t >= 1.0 {
+                    break
+                }
+                self.activeVolumeRamp?.currentApplied = current
+                SoloistEngine.shared.sendVolumeStep(Int((current * 100).rounded()))
+            }
+            guard !Task.isCancelled, let self else { return }
+            let finalTarget = self.activeVolumeRamp?.target ?? target
+            let finalPercent = Int((finalTarget * 100).rounded())
+            self.activeVolumeRamp?.currentApplied = finalTarget
+            SoloistEngine.shared.setVolume(finalPercent, force: force)
+            // Send a single cloud PUT after Soloist reaches the target so a cloud echo never snaps mid-ramp.
+            if let remoteId, !remoteId.isEmpty {
+                self.sendRemoteVolumeImmediately(deviceId: remoteId, volume: finalTarget)
+            }
+        }
+    }
+
+    private func startRemoteVolumeRamp(deviceId: String, from start: Double, to target: Double) {
+        cancelVolumeRamp()
+        volumeSyncTask?.cancel()
+        guard isInitialized, !deviceId.isEmpty, let fromSource = commandSource else { return }
+        let steps = Self.remoteRampPercents(from: start, to: target)
+        guard !steps.isEmpty else { return }
+
+        activeVolumeRamp = ActiveVolumeRamp(deviceId: deviceId, target: target, currentApplied: start)
+        let startedAt = CACurrentMediaTime()
+
+        volumeRampTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, !Task.isCancelled {
+                    self.volumeRampTask = nil
+                    self.activeVolumeRamp = nil
+                }
+            }
+            var lastStepStarted: TimeInterval = 0
+            var lastSentPercent = Int((start * 100).rounded())
+            for (index, percent) in steps.enumerated() {
+                guard !Task.isCancelled, let self else { return }
+                let isLast = (index == steps.count - 1)
+                if !isLast, CACurrentMediaTime() - startedAt >= Self.remoteRampBudget {
+                    break
+                }
+                if index > 0 {
+                    let wait = Self.remoteRampMinSpacing - (CACurrentMediaTime() - lastStepStarted)
+                    if wait > 0.004 {
+                        try? await Task.sleep(for: .milliseconds(Int((wait * 1000).rounded())))
+                    }
+                    guard !Task.isCancelled else { return }
+                }
+                let liveFinal = Int(((self.activeVolumeRamp?.target ?? target) * 100).rounded())
+                let stepPercent = isLast ? liveFinal : percent
+                lastStepStarted = CACurrentMediaTime()
+                lastSentPercent = stepPercent
+                self.activeVolumeRamp?.currentApplied = Double(stepPercent) / 100.0
+                try? await SpclientAPI().setVolume(percent: stepPercent, from: fromSource, to: deviceId)
+                if isLast { return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            let finalPercent = min(100, max(0, Int(((self.activeVolumeRamp?.target ?? target) * 100).rounded())))
+            guard finalPercent != lastSentPercent else { return }
+            self.activeVolumeRamp?.currentApplied = Double(finalPercent) / 100.0
+            try? await SpclientAPI().setVolume(percent: finalPercent, from: fromSource, to: deviceId)
+        }
     }
 
     private var volumeGlideSeq: UInt64 = 0
@@ -1800,6 +2036,9 @@ final class PlaybackViewModel {
             for await (deviceId, _) in Observations({ (player.activeDeviceId, player.activeDevice?.volumePercent) }) {
                 guard let self else { break }
                 let nextVol = self.sliderVolume
+                if hasInitial, deviceId != lastDeviceId {
+                    self.cancelVolumeRamp()
+                }
                 if hasInitial,
                    deviceId != lastDeviceId,
                    !self.isUserDraggingVolume,
@@ -2174,6 +2413,7 @@ final class PlaybackViewModel {
     /// release), always sending the latest value at the end of a drag.
     private func sendRemoteVolumeImmediately(deviceId: String, volume: Double) {
         guard isInitialized, !deviceId.isEmpty, let from = commandSource else { return }
+        cancelVolumeRamp()
         let percent = Int((volume * 100).rounded())
         volumeSyncTask?.cancel()
         volumeSyncTask = Task {
