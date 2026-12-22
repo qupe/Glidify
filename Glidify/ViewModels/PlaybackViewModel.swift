@@ -1709,6 +1709,27 @@ final class PlaybackViewModel {
                 self?.handlePlaybackStateUpdate(state)
             }
         }
+        Task { [weak self, player] in
+            var lastDeviceId: String?
+            var lastVolume: Double?
+            var hasInitial = false
+            for await (deviceId, _) in Observations({ (player.activeDeviceId, player.activeDevice?.volumePercent) }) {
+                guard let self else { break }
+                let nextVol = self.sliderVolume
+                if hasInitial,
+                   deviceId != lastDeviceId,
+                   !self.isUserDraggingVolume,
+                   let prevVol = lastVolume,
+                   abs(nextVol - prevVol) > 0.005
+                {
+                    let visualStart = self.volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? prevVol
+                    self.emitVolumeGlide(from: visualStart, to: nextVol, duration: 0.28)
+                }
+                hasInitial = true
+                lastDeviceId = deviceId
+                lastVolume = nextVol
+            }
+        }
     }
 
     /// Takes a session the client brought up on its own as this model's, rather than

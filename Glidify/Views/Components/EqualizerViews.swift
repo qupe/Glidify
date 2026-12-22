@@ -57,10 +57,24 @@ private struct EQBandVector: VectorArithmetic, Equatable {
 
 struct EqualizerFullScreenInlineView: View {
     @Environment(WindowState.self) private var windowState
+    @Environment(PlayerModel.self) private var player
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Bindable var settings: AudioSettingsController
     let palette: [Color]
     let isPlaying: Bool
     let isVisible: Bool
+
+    /// True when playback is remote (another Spotify Connect device), where local CoreAudio FX
+    /// (Normalize, EQ, Pitch) cannot process the audio stream.
+    private var fxAvailable: Bool {
+        if let uri = playbackViewModel.currentTrack?.uri, LocalTrackURI.isLocal(uri) {
+            return true
+        }
+        if let activeId = player.activeDeviceId, !activeId.isEmpty {
+            return activeId == player.thisMacDeviceId
+        }
+        return true
+    }
 
     @State private var isSavingPreset = false
     @State private var saveBarExpand: CGFloat = 0
@@ -76,6 +90,10 @@ struct EqualizerFullScreenInlineView: View {
     @State private var eqActiveStopTask: Task<Void, Never>?
     @State private var bandAnimVersion = 0
     @FocusState private var presetNameFocused: Bool
+
+    private var effectiveEqActive: Bool {
+        settings.eqEnabled && fxAvailable
+    }
 
     private static let eqActiveAnimDuration: CFTimeInterval = 0.32
 
@@ -139,7 +157,7 @@ struct EqualizerFullScreenInlineView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { rootSize = $0 }
         .onAppear {
             saveBarExpand = isSavingPreset ? 1 : 0
-            let initialEqActive = settings.eqEnabled ? 1.0 : 0.0
+            let initialEqActive = effectiveEqActive ? 1.0 : 0.0
             eqActiveFrom = initialEqActive
             eqActiveTo = initialEqActive
             if isVisible {
@@ -151,7 +169,7 @@ struct EqualizerFullScreenInlineView: View {
             eqActiveStopTask = nil
             isAnimatingEqActive = false
         }
-        .onChange(of: settings.eqEnabled) { oldValue, newValue in
+        .onChange(of: effectiveEqActive) { oldValue, newValue in
             guard oldValue != newValue else { return }
             let now = CACurrentMediaTime()
             let from = isAnimatingEqActive ? currentEqActiveProgress(at: now) : (oldValue ? 1.0 : 0.0)
@@ -159,6 +177,11 @@ struct EqualizerFullScreenInlineView: View {
         }
         .onChange(of: isVisible) { _, visible in
             if !visible && isPresetMenuOpen {
+                closePresetMenu()
+            }
+        }
+        .onChange(of: fxAvailable) { _, available in
+            if !available && isPresetMenuOpen {
                 closePresetMenu()
             }
         }
@@ -172,22 +195,23 @@ struct EqualizerFullScreenInlineView: View {
 
     @ViewBuilder
     private func cardsStack(accentRGB: EQSRGB, accentColor: Color) -> some View {
+        let available = fxAvailable
         if #available(macOS 26.0, *) {
             // Single shared Liquid Glass backdrop pass across all 4 cards (spacing 0 keeps them distinct).
             GlassEffectContainer(spacing: 0) {
                 VStack(spacing: 12) {
-                    EQCrossfadeCard(settings: settings, accentColor: accentColor)
-                    normalizeCard(accentColor: accentColor)
-                    equalizerCard(accentRGB: accentRGB, accentColor: accentColor)
-                    EQPitchCard(settings: settings, accentRGB: accentRGB)
+                    EQCrossfadeCard(settings: settings, accentRGB: accentRGB)
+                    normalizeCard(accentRGB: accentRGB, isAvailable: available)
+                    equalizerCard(accentRGB: accentRGB, isAvailable: available)
+                    EQPitchCard(settings: settings, accentRGB: accentRGB, isAvailable: available)
                 }
             }
         } else {
             VStack(spacing: 12) {
-                EQCrossfadeCard(settings: settings, accentColor: accentColor)
-                normalizeCard(accentColor: accentColor)
-                equalizerCard(accentRGB: accentRGB, accentColor: accentColor)
-                EQPitchCard(settings: settings, accentRGB: accentRGB)
+                EQCrossfadeCard(settings: settings, accentRGB: accentRGB)
+                normalizeCard(accentRGB: accentRGB, isAvailable: available)
+                equalizerCard(accentRGB: accentRGB, isAvailable: available)
+                EQPitchCard(settings: settings, accentRGB: accentRGB, isAvailable: available)
             }
         }
     }
@@ -265,7 +289,7 @@ struct EqualizerFullScreenInlineView: View {
 
     // MARK: - Normalize Volume Card
 
-    private func normalizeCard(accentColor: Color) -> some View {
+    private func normalizeCard(accentRGB: EQSRGB, isAvailable: Bool) -> some View {
         EQGlassCard(verticalPadding: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -273,10 +297,11 @@ struct EqualizerFullScreenInlineView: View {
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.96))
                     Spacer()
-                    Toggle("", isOn: $settings.normalizeEnabled)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .tint(accentColor)
+                    EQSmoothNativeSwitch(
+                        isOn: $settings.normalizeEnabled,
+                        accentRGB: accentRGB,
+                        isAvailable: isAvailable,
+                    )
                 }
                 Text(String(localized: "eq.normalize_hint"))
                     .font(.system(size: 11))
@@ -287,13 +312,13 @@ struct EqualizerFullScreenInlineView: View {
 
     // MARK: - Equalizer Card
 
-    private func equalizerCard(accentRGB: EQSRGB, accentColor: Color) -> some View {
-        let eqActive = settings.eqEnabled
+    private func equalizerCard(accentRGB: EQSRGB, isAvailable: Bool) -> some View {
+        let eqActive = settings.eqEnabled && isAvailable
         let offFillRGB = EQSRGB(r: 1, g: 1, b: 1, a: 0.24)
         let gainOnRGB = EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92)
         return EQGlassCard(verticalPadding: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                // Header: Equalizer | Pure SwiftUI Preset Pill | Native Toggle
+                // Header: Equalizer | Pure SwiftUI Preset Pill | Native Switch with Smooth Tint Fade
                 HStack(spacing: 10) {
                     Text(String(localized: "eq.title"))
                         .font(.system(size: 15.5, weight: .semibold))
@@ -306,16 +331,22 @@ struct EqualizerFullScreenInlineView: View {
                         isOpen: isPresetMenuOpen,
                         action: { togglePresetMenu() },
                     )
+                    .saturation(isAvailable ? 1.0 : 0.0)
+                    .opacity(isAvailable ? 1.0 : 0.45)
+                    .allowsHitTesting(isAvailable)
+                    .disabled(!isAvailable)
+                    .animation(.easeInOut(duration: 0.22), value: isAvailable)
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named("eqRoot"))
                     } action: { rect in
                         presetAnchorRect = rect
                     }
 
-                    Toggle("", isOn: $settings.eqEnabled)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .tint(accentColor)
+                    EQSmoothNativeSwitch(
+                        isOn: $settings.eqEnabled,
+                        accentRGB: accentRGB,
+                        isAvailable: isAvailable,
+                    )
                 }
                 .frame(height: 28)
 
@@ -397,7 +428,7 @@ struct EqualizerFullScreenInlineView: View {
                         .frame(height: 86)
 
                         EQSpectrumDotsRow(
-                            isPlaying: isPlaying && isVisible,
+                            isPlaying: isPlaying && isVisible && isAvailable,
                             enabledProgress: eqProgress,
                             accentRGB: accentRGB,
                         )
@@ -444,7 +475,7 @@ struct EqualizerFullScreenInlineView: View {
     }
 
     private func currentEqActiveProgress(at now: CFTimeInterval) -> Double {
-        guard isAnimatingEqActive else { return settings.eqEnabled ? 1.0 : 0.0 }
+        guard isAnimatingEqActive else { return eqActiveTo }
         let raw = (now - eqActiveStartTime) / max(Self.eqActiveAnimDuration, 0.05)
         if raw >= 1.0 { return eqActiveTo }
         let t = max(0.0, raw)
@@ -463,7 +494,7 @@ struct EqualizerFullScreenInlineView: View {
             try? await Task.sleep(for: .milliseconds(durationMs))
             guard !Task.isCancelled else { return }
             isAnimatingEqActive = false
-            let settled = settings.eqEnabled ? 1.0 : 0.0
+            let settled = effectiveEqActive ? 1.0 : 0.0
             eqActiveFrom = settled
             eqActiveTo = settled
         }
@@ -486,7 +517,7 @@ struct EqualizerFullScreenInlineView: View {
 
 private struct EQCrossfadeCard: View {
     @Bindable var settings: AudioSettingsController
-    let accentColor: Color
+    let accentRGB: EQSRGB
 
     @State private var crossfadeExpand: CGFloat = 0
     @State private var contentHeight: CGFloat = 82
@@ -499,12 +530,13 @@ private struct EQCrossfadeCard: View {
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.96))
                     Spacer()
-                    Toggle("", isOn: $settings.crossfadeEnabled)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .tint(accentColor)
+                    EQSmoothNativeSwitch(
+                        isOn: $settings.crossfadeEnabled,
+                        accentRGB: accentRGB,
+                    )
                 }
-                .frame(height: 24)
+                .frame(height: 26)
+                .geometryGroup()
 
                 Color.clear
                     .frame(height: max(0, contentHeight * crossfadeExpand))
@@ -556,13 +588,23 @@ private struct EQCrossfadeBody: View, Animatable {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
+                let durationSec = Int(settings.crossfadeDuration.rounded())
                 Text(String(localized: "eq.crossfade_duration"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.58))
-                Text(String(format: "%.0f s", settings.crossfadeDuration))
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.94))
-                    .contentTransition(.numericText())
+                // Separate number and unit slots so fast scrubbing never overlaps "s" with digits.
+                HStack(spacing: 0) {
+                    Text(verbatim: "\(durationSec)")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.94))
+                        .contentTransition(.numericText(value: Double(durationSec)))
+                    Text(verbatim: " s")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .contentTransition(.identity)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .animation(.easeOut(duration: 0.14), value: durationSec)
             }
             .opacity(p1)
             .offset(y: (1 - p1) * -6)
@@ -576,7 +618,6 @@ private struct EQCrossfadeBody: View, Animatable {
             )
             .tint(.white.opacity(0.88))
             .opacity(p2)
-            .scaleEffect(x: 0.985 + 0.015 * p2, y: 0.92 + 0.08 * p2, anchor: .top)
             .offset(y: (1 - p2) * -8)
 
             Text(String(localized: "eq.crossfade_hint"))
@@ -676,6 +717,7 @@ private struct EQGainRow: View {
                 in: -12 ... 12,
             )
             .tint(gainTintRGB.color)
+            .compositingGroup()
             .opacity(eqLerp(0.36, 1.0, p))
             .allowsHitTesting(eqActive)
             .focusable(false)
@@ -697,9 +739,28 @@ private struct EQGainRow: View {
 private struct EQPitchCard: View {
     @Bindable var settings: AudioSettingsController
     let accentRGB: EQSRGB
+    let isAvailable: Bool
+
+    @State private var availFrom: Double
+    @State private var availTo: Double
+    @State private var animStart: CFTimeInterval = 0
+    @State private var isAnimating = false
+    @State private var stopTask: Task<Void, Never>?
+
+    private static let animDuration: CFTimeInterval = 0.28
+    private static let offTintRGB = EQSRGB(r: 1, g: 1, b: 1, a: 0.24)
+
+    init(settings: AudioSettingsController, accentRGB: EQSRGB, isAvailable: Bool) {
+        self.settings = settings
+        self.accentRGB = accentRGB
+        self.isAvailable = isAvailable
+        let initial = isAvailable ? 1.0 : 0.0
+        self._availFrom = State(initialValue: initial)
+        self._availTo = State(initialValue: initial)
+    }
 
     var body: some View {
-        let pitchTint = EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92).color
+        let onTintRGB = EQSRGB(r: accentRGB.r, g: accentRGB.g, b: accentRGB.b, a: 0.92)
         return EQGlassCard(verticalPadding: 15) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
@@ -707,60 +768,212 @@ private struct EQPitchCard: View {
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.96))
                     Spacer()
-                    EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: abs(settings.pitchSemitones) > 0.05) {
+                    EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: isAvailable && abs(settings.pitchSemitones) > 0.05) {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                             settings.resetPitch()
                         }
                     }
-                    .opacity(abs(settings.pitchSemitones) > 0.05 ? 1 : 0)
-                    .allowsHitTesting(abs(settings.pitchSemitones) > 0.05)
+                    .opacity(isAvailable && abs(settings.pitchSemitones) > 0.05 ? 1 : 0)
+                    .allowsHitTesting(isAvailable && abs(settings.pitchSemitones) > 0.05)
+                    .animation(.easeInOut(duration: 0.20), value: abs(settings.pitchSemitones) > 0.05)
                 }
                 .frame(height: 26)
 
-                HStack(spacing: 12) {
-                    Image(systemName: "pianokeys")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.80))
-                        .frame(width: 20)
+                TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { _ in
+                    let p = currentProgress(at: CACurrentMediaTime())
+                    let pitchTint = eqLerpSRGB(Self.offTintRGB, onTintRGB, p).color
+                    let sliderOpacity = eqLerp(0.36, 1.0, p)
+                    let iconOpacity = eqLerp(0.36, 0.80, p)
+                    let badgeOpacity = eqLerp(0.45, 1.0, p)
 
-                    Slider(
-                        value: Binding(
-                            get: { settings.pitchSemitones },
-                            set: { settings.pitchSemitones = $0.rounded() },
-                        ),
-                        in: -12 ... 12,
-                    )
-                    .tint(pitchTint)
+                    HStack(spacing: 12) {
+                        Image(systemName: "pianokeys")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(iconOpacity))
+                            .frame(width: 20)
 
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
-                            settings.resetPitch()
+                        Slider(
+                            value: Binding(
+                                get: { settings.pitchSemitones },
+                                set: {
+                                    guard isAvailable else { return }
+                                    settings.pitchSemitones = $0.rounded()
+                                },
+                            ),
+                            in: -12 ... 12,
+                        )
+                        .tint(pitchTint)
+                        .compositingGroup()
+                        .opacity(sliderOpacity)
+                        .allowsHitTesting(isAvailable)
+                        .focusable(false)
+
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                settings.resetPitch()
+                            }
+                        } label: {
+                            let semitones = Int(settings.pitchSemitones.rounded())
+                            Text(semitones > 0 ? "+\(semitones)" : "\(semitones)")
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(semitones == 0 ? 0.80 : 0.98))
+                                .frame(width: 44, height: 26)
+                                .background(
+                                    Capsule()
+                                        .fill(.white.opacity(semitones == 0 ? 0.11 : 0.22))
+                                        .overlay(Capsule().strokeBorder(.white.opacity(semitones == 0 ? 0.14 : 0.28), lineWidth: 0.75)),
+                                )
+                                .contentTransition(.numericText())
                         }
-                    } label: {
-                        let p = Int(settings.pitchSemitones.rounded())
-                        Text(p > 0 ? "+\(p)" : "\(p)")
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(p == 0 ? 0.80 : 0.98))
-                            .frame(width: 44, height: 26)
-                            .background(
-                                Capsule()
-                                    .fill(.white.opacity(p == 0 ? 0.11 : 0.22))
-                                    .overlay(Capsule().strokeBorder(.white.opacity(p == 0 ? 0.14 : 0.28), lineWidth: 0.75)),
-                            )
-                            .contentTransition(.numericText())
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .focusEffectDisabled()
+                        .saturation(p)
+                        .opacity(badgeOpacity)
+                        .allowsHitTesting(isAvailable)
+                        .disabled(!isAvailable)
+                        .help("Click to reset pitch to 0")
                     }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .focusEffectDisabled()
-                    .help("Click to reset pitch to 0")
                 }
 
                 Text(String(localized: "eq.pitch_hint"))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.46))
             }
-            .animation(.easeInOut(duration: 0.20), value: abs(settings.pitchSemitones) > 0.05)
         }
+        .onDisappear {
+            stopTask?.cancel()
+            stopTask = nil
+            isAnimating = false
+        }
+        .onChange(of: isAvailable) { oldValue, newValue in
+            guard oldValue != newValue else { return }
+            let now = CACurrentMediaTime()
+            let from = isAnimating ? currentProgress(at: now) : (oldValue ? 1.0 : 0.0)
+            stopTask?.cancel()
+            availFrom = from
+            availTo = newValue ? 1.0 : 0.0
+            animStart = now
+            isAnimating = true
+            let ms = Int(Self.animDuration * 1000) + 40
+            stopTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(ms))
+                guard !Task.isCancelled else { return }
+                isAnimating = false
+                let settled = isAvailable ? 1.0 : 0.0
+                availFrom = settled
+                availTo = settled
+            }
+        }
+    }
+
+    private func currentProgress(at now: CFTimeInterval) -> Double {
+        guard isAnimating else { return availTo }
+        let raw = (now - animStart) / max(Self.animDuration, 0.05)
+        if raw >= 1.0 { return availTo }
+        let t = max(0.0, raw)
+        let eased = t < 0.5 ? 4.0 * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0
+        return eqLerp(availFrom, availTo, eased)
+    }
+}
+
+// MARK: - Native System Switch with Smooth Tint & Availability Animation (zero TimelineView conflicts)
+
+private struct EQSmoothNativeSwitch: View {
+    private struct Trigger: Equatable {
+        let isOn: Bool
+        let isAvailable: Bool
+    }
+
+    @Binding var isOn: Bool
+    let accentRGB: EQSRGB
+    var isAvailable: Bool = true
+
+    @State private var displayedOn: Bool
+    @State private var colorProgress: Double
+    @State private var availProgress: Double
+
+    init(isOn: Binding<Bool>, accentRGB: EQSRGB, isAvailable: Bool = true) {
+        self._isOn = isOn
+        self.accentRGB = accentRGB
+        self.isAvailable = isAvailable
+        let effectiveOn = isAvailable && isOn.wrappedValue
+        self._displayedOn = State(initialValue: effectiveOn)
+        self._colorProgress = State(initialValue: effectiveOn ? 1.0 : 0.0)
+        self._availProgress = State(initialValue: isAvailable ? 1.0 : 0.0)
+    }
+
+    private static let animDuration: TimeInterval = 0.28
+
+    var body: some View {
+        let trigger = Trigger(isOn: isOn, isAvailable: isAvailable)
+        EQAnimatableNativeSwitch(
+            displayedOn: Binding(
+                get: { displayedOn },
+                set: { newValue in
+                    guard isAvailable else { return }
+                    displayedOn = newValue
+                    isOn = newValue
+                },
+            ),
+            accentRGB: accentRGB,
+            isAvailable: isAvailable,
+            colorProgress: colorProgress,
+            availProgress: availProgress,
+        )
+        .onChange(of: trigger) { oldTrigger, newTrigger in
+            guard oldTrigger != newTrigger else { return }
+            let nextEffectiveOn = newTrigger.isAvailable && newTrigger.isOn
+            let nextColor = nextEffectiveOn ? 1.0 : 0.0
+            let nextAvail = newTrigger.isAvailable ? 1.0 : 0.0
+            if oldTrigger.isAvailable != newTrigger.isAvailable {
+                // Separate private @State writes from parent settings so nothing leaks to EQGainRow.
+                withAnimation(.easeInOut(duration: Self.animDuration)) {
+                    displayedOn = nextEffectiveOn
+                    colorProgress = nextColor
+                    availProgress = nextAvail
+                }
+            } else {
+                if displayedOn != nextEffectiveOn {
+                    displayedOn = nextEffectiveOn
+                }
+                withAnimation(.easeInOut(duration: Self.animDuration)) {
+                    colorProgress = nextColor
+                    availProgress = nextAvail
+                }
+            }
+        }
+    }
+}
+
+private struct EQAnimatableNativeSwitch: View, Animatable {
+    @Binding var displayedOn: Bool
+    let accentRGB: EQSRGB
+    let isAvailable: Bool
+    var colorProgress: Double
+    var availProgress: Double
+
+    private static let offTintRGB = EQSRGB(r: 1, g: 1, b: 1, a: 0.22)
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(colorProgress, availProgress) }
+        set {
+            colorProgress = newValue.first
+            availProgress = newValue.second
+        }
+    }
+
+    var body: some View {
+        let tint = eqLerpSRGB(Self.offTintRGB, accentRGB, colorProgress).color
+        Toggle("", isOn: $displayedOn)
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(tint)
+            .saturation(availProgress)
+            .opacity(eqLerp(0.45, 1.0, availProgress))
+            .allowsHitTesting(isAvailable)
+            .focusable(false)
+            .fixedSize()
     }
 }
 
@@ -1384,6 +1597,7 @@ private struct NestedPitchStyleBandSlider: View {
             },
         )
         .tint(state.tintColor)
+        .compositingGroup()
         .opacity(state.opacity)
         .focusable(false)
         .frame(width: 116, height: 28)

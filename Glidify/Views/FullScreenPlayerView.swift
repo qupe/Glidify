@@ -947,15 +947,7 @@ private struct FullScreenBottomRow: View {
 
                 Spacer()
 
-                if let device = player.activeDevice {
-                    Label(device.name, systemImage: "hifispeaker.2")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.10), in: .capsule)
-                }
+                FullScreenDeviceBadge(device: player.activeDevice)
             }
         }
         .onChange(of: playbackViewModel.volumeGlideEvent?.id, initial: true) { _, _ in
@@ -980,6 +972,54 @@ private struct FullScreenBottomRow: View {
         .onDisappear {
             volumeGlideClearTask?.cancel()
             isVolumeAnimating = false
+        }
+    }
+}
+
+// MARK: - Smooth Morphing Device Badge
+
+private struct FullScreenDeviceBadge: View {
+    let device: Device?
+
+    @State private var displayedDevice: Device?
+
+    init(device: Device?) {
+        self.device = device
+        self._displayedDevice = State(initialValue: device)
+    }
+
+    var body: some View {
+        Group {
+            if let displayedDevice {
+                HStack(spacing: 6) {
+                    Image(systemName: "hifispeaker.2")
+                        .font(.caption.weight(.medium))
+                    ZStack {
+                        Text(displayedDevice.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .id(displayedDevice.id)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+                }
+                .foregroundStyle(.white.opacity(0.78))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.white.opacity(0.10), in: .capsule)
+                .clipShape(.capsule)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .onChange(of: device?.id) { _, _ in
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                displayedDevice = device
+            }
+        }
+        .onChange(of: device?.name) { _, _ in
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                displayedDevice = device
+            }
         }
     }
 }
