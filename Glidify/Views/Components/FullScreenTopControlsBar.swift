@@ -546,6 +546,9 @@ private final class CapsuleSymbolButton: NSView {
     private var isHovered = false
     private var isPressed = false
     private var isEnabled = true
+    private var lastSymbol: NSImage?
+    private var lastTint: NSColor = .white
+    private var lastRenderedScale: CGFloat = 0
     var onClick: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
 
@@ -592,16 +595,9 @@ private final class CapsuleSymbolButton: NSView {
         fillLayer.backgroundColor = fillColor.cgColor
         fillLayer.borderColor = borderColor.cgColor
         fillLayer.borderWidth = borderColor.alphaComponent > 0 ? 0.75 : 0
-        if let symbol {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
-            if let tinted = symbol.withSymbolConfiguration(cfg) {
-                var r = NSRect(origin: .zero, size: tinted.size)
-                iconLayer.contents = tinted.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? tinted
-            }
-        } else {
-            iconLayer.contents = nil
-        }
+        lastSymbol = symbol
+        lastTint = tint
+        updateIconContents(scale: window?.backingScaleFactor ?? 2.0)
         if !isEnabled {
             isHovered = false
             isPressed = false
@@ -609,6 +605,39 @@ private final class CapsuleSymbolButton: NSView {
             applyIconScale()
         }
         CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let scale = window?.backingScaleFactor ?? 2.0
+        if abs(scale - lastRenderedScale) > 0.01 {
+            updateIconContents(scale: scale)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateIconContents(scale: window?.backingScaleFactor ?? 2.0)
+    }
+
+    private func updateIconContents(scale: CGFloat) {
+        let prev = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prev) }
+        lastRenderedScale = scale
+        iconLayer.contentsScale = scale
+        if let symbol = lastSymbol {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [lastTint]))
+            if let tinted = symbol.withSymbolConfiguration(cfg) {
+                var r = NSRect(origin: .zero, size: tinted.size)
+                iconLayer.contents = tinted.cgImage(forProposedRect: &r, context: nil, hints: [
+                    .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
+                ]) ?? tinted
+            }
+        } else {
+            iconLayer.contents = nil
+        }
     }
 
     override func layout() {
@@ -623,7 +652,11 @@ private final class CapsuleSymbolButton: NSView {
         hoverLayer.cornerRadius = r
         iconLayer.bounds = bounds
         iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        iconLayer.contentsScale = scale
+        if abs(scale - lastRenderedScale) > 0.01 {
+            updateIconContents(scale: scale)
+        } else {
+            iconLayer.contentsScale = scale
+        }
         CATransaction.commit()
     }
 

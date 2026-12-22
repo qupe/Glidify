@@ -265,6 +265,19 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
         shell.onCommitLibraryWidth = { [weak coordinator = context.coordinator] w in
             coordinator?.parent.onCommitLibraryWidth(w)
         }
+        let initialPrompt = isFilteringFavorites
+            ? String(localized: "favorites.filter_prompt")
+            : String(localized: "search.prompt")
+        shell.searchPillView.update(text: searchText, prompt: initialPrompt, scale: uiScale)
+        shell.searchPillView.onTextChanged = { [weak coordinator = context.coordinator] newValue in
+            guard let coordinator else { return }
+            if coordinator.parent.searchText != newValue {
+                coordinator.parent.searchText = newValue
+            }
+        }
+        shell.searchPillView.onSubmit = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onSubmitSearch()
+        }
         context.coordinator.shell = shell
         context.coordinator.shellState = shellState
         context.coordinator.installPersistentHosts(in: shell, state: shellState)
@@ -429,6 +442,10 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             }
         }
 
+        let nextPrompt = isFilteringFavorites
+            ? String(localized: "favorites.filter_prompt")
+            : String(localized: "search.prompt")
+        shell.searchPillView.update(text: searchText, prompt: nextPrompt, scale: uiScale)
         shell.uiScale = uiScale
         shell.userWantsSidebar = userWantsSidebar
         shell.userWantsInspector = userWantsInspector
@@ -861,13 +878,6 @@ struct AppKitPanelShellRepresentable: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 TrackTableRowCellPool.schedulePrewarm(targetCount: 48)
             }
-            shell.searchHost.rootView = inject(
-                AppKitFloatingSearchView(
-                    state: state,
-                    searchText: searchBinding,
-                    onSubmit: onSubmit,
-                ),
-            )
             shell.actionsHost.rootView = inject(
                 AppKitFloatingActionsView(
                     state: state,
@@ -1331,24 +1341,441 @@ private struct AppKitInspectorPaneView: View {
     }
 }
 
-private struct AppKitFloatingSearchView: View {
-    let state: AppKitPanelShellState
-    @Binding var searchText: String
-    let onSubmit: () -> Void
+/// Pure-AppKit Liquid Glass capsule backing the global top-bar search field so panel-slide
+/// width transitions run synchronously inside `CADisplayLink`'s `CATransaction` with zero
+/// SwiftUI layout lag or macOS 27 `SDFLayer` offset glitches.
+@MainActor
+final class AppKitTopBarSearchPillView: NSView, NSTextFieldDelegate {
+    var onTextChanged: ((String) -> Void)?
+    var onSubmit: (() -> Void)?
 
-    var body: some View {
-        let prompt = state.isFilteringFavorites
-            ? String(localized: "favorites.filter_prompt")
-            : String(localized: "search.prompt")
-        TopBarSearchPill(
-            text: $searchText,
-            prompt: prompt,
-            scale: state.uiScale,
-            onSubmit: onSubmit,
+    private let bleed = AppKitPanelMetrics.floatingBleed
+    private let pillView = NSView()
+    private let glassView: NSView
+    private let contentView = NSView()
+    private let borderLayer = CALayer()
+    private let iconView = NSImageView()
+    private let placeholderField = NSTextField(labelWithString: "")
+    private let textField = GlidifyToolbarSearchTextField()
+    private let clearButton = NSButton()
+    private var trackingArea: NSTrackingArea?
+
+    private var uiScale: CGFloat = 1.0
+    private var currentPrompt = ""
+    private var isHovered = false
+    private var isFocused = false
+    private var appliedScale: CGFloat = 1.0
+    private var hasText = false
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.wantsLayer = true
+            glassView = glass
+        } else {
+            let vev = NSVisualEffectView()
+            vev.material = .hudWindow
+            vev.blendingMode = .withinWindow
+            vev.state = .active
+            vev.wantsLayer = true
+            vev.layer?.masksToBounds = true
+            glassView = vev
+        }
+        super.init(frame: frameRect)
+
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+
+        pillView.wantsLayer = true
+        pillView.layer?.backgroundColor = NSColor.clear.cgColor
+        pillView.layer?.masksToBounds = false
+        pillView.setAccessibilityRole(.group)
+        addSubview(pillView)
+
+        pillView.addSubview(glassView)
+
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView.layer?.masksToBounds = true
+        pillView.addSubview(contentView)
+
+        borderLayer.backgroundColor = NSColor.clear.cgColor
+        borderLayer.borderWidth = 1
+        borderLayer.borderColor = NSColor.clear.cgColor
+        borderLayer.cornerCurve = .continuous
+        pillView.layer?.addSublayer(borderLayer)
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.wantsLayer = true
+        contentView.addSubview(iconView)
+
+        placeholderField.isEditable = false
+        placeholderField.isSelectable = false
+        placeholderField.isBordered = false
+        placeholderField.drawsBackground = false
+        placeholderField.lineBreakMode = .byTruncatingTail
+        placeholderField.usesSingleLineMode = true
+        placeholderField.maximumNumberOfLines = 1
+        placeholderField.wantsLayer = true
+        placeholderField.alphaValue = 0.78
+        contentView.addSubview(placeholderField)
+
+        textField.isBordered = false
+        textField.isBezeled = false
+        textField.drawsBackground = false
+        textField.focusRingType = .none
+        textField.lineBreakMode = .byTruncatingHead
+        textField.usesSingleLineMode = true
+        textField.textColor = .labelColor
+        textField.delegate = self
+        textField.onFocusChange = { [weak self] focused in
+            self?.setFocused(focused)
+        }
+        contentView.addSubview(textField)
+
+        clearButton.isBordered = false
+        clearButton.imagePosition = .imageOnly
+        clearButton.wantsLayer = true
+        clearButton.target = self
+        clearButton.action = #selector(clearClicked)
+        clearButton.contentTintColor = .secondaryLabelColor
+        clearButton.alphaValue = 0
+        clearButton.isHidden = true
+        clearButton.setAccessibilityLabel("Clear")
+        contentView.addSubview(clearButton)
+
+        applyFontsAndSymbols()
+        updateVisualState(animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutPill()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutPill()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil,
         )
-        .frame(width: state.resolvedSearchWidth)
-        .padding(AppKitPanelMetrics.floatingBleed)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        isHovered = true
+        updateVisualState(animated: true)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        isHovered = false
+        updateVisualState(animated: true)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = pillView.convert(event.locationInWindow, from: nil)
+        guard pillView.bounds.contains(local) else {
+            super.mouseDown(with: event)
+            return
+        }
+        if !clearButton.isHidden, clearButton.frame.contains(clearButton.superview?.convert(event.locationInWindow, from: nil) ?? .zero) {
+            clearClicked()
+            return
+        }
+        window?.makeFirstResponder(textField)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateVisualState(animated: false)
+    }
+
+    func update(text: String, prompt: String, scale: CGFloat) {
+        let scaleChanged = abs(uiScale - scale) > 0.001
+        if scaleChanged {
+            uiScale = scale
+            applyFontsAndSymbols()
+        }
+        if currentPrompt != prompt {
+            currentPrompt = prompt
+            placeholderField.stringValue = prompt
+            textField.setAccessibilityLabel(prompt)
+        }
+        if textField.stringValue != text {
+            textField.stringValue = text
+            let nextHasText = !text.isEmpty
+            if nextHasText != hasText {
+                hasText = nextHasText
+                updateTextPresence(animated: true)
+            }
+        }
+        if scaleChanged {
+            layoutPill()
+        }
+    }
+
+    func layoutPill() {
+        let insetBounds = bounds.insetBy(dx: bleed, dy: bleed)
+        guard insetBounds.width > 1, insetBounds.height > 1 else { return }
+
+        let prevDisable = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prevDisable) }
+
+        if appliedScale != 1.0, let layer = pillView.layer {
+            layer.transform = CATransform3DIdentity
+            pillView.frame = insetBounds
+            layer.transform = centeredScaleTransform(appliedScale, size: insetBounds.size)
+        } else {
+            pillView.frame = insetBounds
+        }
+
+        let w = insetBounds.width
+        let h = insetBounds.height
+        let r = h * 0.5
+        glassView.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+            g.cornerRadius = r
+        } else {
+            glassView.layer?.cornerRadius = r
+            glassView.layer?.cornerCurve = .continuous
+        }
+        contentView.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        borderLayer.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        borderLayer.cornerRadius = r
+
+        let s = uiScale
+        let padX = 11 * s
+        let iconBox = 16 * s
+        let gap = 7 * s
+        let clearSize = 18 * s
+        let iconY = (h - iconBox) * 0.5
+        iconView.frame = NSRect(x: padX, y: iconY, width: iconBox, height: iconBox)
+
+        let trailingReserve = hasText ? (clearSize + gap) : 0
+        let fieldX = padX + iconBox + gap
+        let fieldW = max(12, w - fieldX - padX - trailingReserve)
+        let font = textField.font ?? .systemFont(ofSize: 13 * s)
+        let lineH = ceil(font.ascender - font.descender + font.leading) + 2
+        let fieldY = ((h - lineH) * 0.5).rounded()
+        textField.frame = NSRect(x: fieldX, y: fieldY, width: fieldW, height: lineH)
+
+        let phOffset: CGFloat = isFocused ? 2 * s : 0
+        placeholderField.frame = NSRect(x: fieldX + phOffset, y: fieldY, width: max(12, fieldW - phOffset), height: lineH)
+        clearButton.frame = NSRect(x: w - padX - clearSize, y: (h - clearSize) * 0.5, width: clearSize, height: clearSize)
+    }
+
+    private func applyFontsAndSymbols() {
+        let s = uiScale
+        let font = NSFont.systemFont(ofSize: 13 * s)
+        textField.font = font
+        placeholderField.font = font
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13 * s, weight: .medium)
+        iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        let clearCfg = NSImage.SymbolConfiguration(pointSize: 13 * s, weight: .regular)
+        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(clearCfg)
+    }
+
+    private func setFocused(_ focused: Bool) {
+        if focused, let editor = textField.currentEditor() as? NSTextView {
+            editor.insertionPointColor = .labelColor
+        }
+        guard isFocused != focused else { return }
+        isFocused = focused
+        updateVisualState(animated: true)
+    }
+
+    private func updateVisualState(animated: Bool) {
+        let targetScale: CGFloat = isFocused ? 1.018 : (isHovered ? 1.008 : 1.0)
+        let borderAlpha: CGFloat = isFocused ? 0.22 : (isHovered ? 0.10 : 0.0)
+        let borderColor = resolvedBorderColor(alpha: borderAlpha)
+        let iconColor: NSColor = isFocused ? NSColor.labelColor.withAlphaComponent(0.68) : .secondaryLabelColor
+        let phAlpha: CGFloat = hasText ? 0 : (isFocused ? 0.50 : 0.78)
+        let phOffset: CGFloat = isFocused ? 2 * uiScale : 0
+
+        iconView.contentTintColor = iconColor
+
+        if !animated {
+            let prev = CATransaction.disableActions()
+            CATransaction.setDisableActions(true)
+            borderLayer.borderColor = borderColor
+            if let layer = pillView.layer {
+                layer.transform = targetScale == 1.0 ? CATransform3DIdentity : centeredScaleTransform(targetScale, size: pillView.bounds.size)
+            }
+            appliedScale = targetScale
+            placeholderField.alphaValue = phAlpha
+            placeholderField.frame.origin.x = textField.frame.minX + phOffset
+            CATransaction.setDisableActions(prev)
+            return
+        }
+
+        if let layer = pillView.layer, abs(targetScale - appliedScale) > 0.0005 {
+            let startTransform = layer.presentation()?.transform ?? layer.transform
+            let endTransform = targetScale == 1.0 ? CATransform3DIdentity : centeredScaleTransform(targetScale, size: pillView.bounds.size)
+            layer.removeAnimation(forKey: "pillScale")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = endTransform
+            CATransaction.commit()
+
+            let spring = CASpringAnimation(keyPath: "transform")
+            spring.mass = 1.0
+            spring.stiffness = isFocused ? 460 : 380
+            spring.damping = isFocused ? 36 : 34
+            spring.fromValue = NSValue(caTransform3D: startTransform)
+            spring.toValue = NSValue(caTransform3D: endTransform)
+            spring.duration = spring.settlingDuration
+            layer.add(spring, forKey: "pillScale")
+            appliedScale = targetScale
+        }
+
+        let startBorder = borderLayer.presentation()?.borderColor ?? borderLayer.borderColor ?? NSColor.clear.cgColor
+        borderLayer.removeAnimation(forKey: "borderColor")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderLayer.borderColor = borderColor
+        CATransaction.commit()
+        let borderAnim = CABasicAnimation(keyPath: "borderColor")
+        borderAnim.fromValue = startBorder
+        borderAnim.toValue = borderColor
+        borderAnim.duration = 0.18
+        borderAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        borderLayer.add(borderAnim, forKey: "borderColor")
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            placeholderField.animator().alphaValue = phAlpha
+            placeholderField.animator().frame.origin.x = textField.frame.minX + phOffset
+        }
+    }
+
+    private func updateTextPresence(animated: Bool) {
+        let phAlpha: CGFloat = hasText ? 0 : (isFocused ? 0.50 : 0.78)
+        let s = uiScale
+        let padX = 11 * s
+        let iconBox = 16 * s
+        let gap = 7 * s
+        let clearSize = 18 * s
+        let w = max(1, pillView.bounds.width)
+        let trailingReserve = hasText ? (clearSize + gap) : 0
+        let fieldX = padX + iconBox + gap
+        let fieldW = max(12, w - fieldX - padX - trailingReserve)
+        textField.frame.size.width = fieldW
+
+        if hasText {
+            clearButton.isHidden = false
+        }
+        if !animated {
+            placeholderField.alphaValue = phAlpha
+            clearButton.alphaValue = hasText ? 1 : 0
+            clearButton.isHidden = !hasText
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            placeholderField.animator().alphaValue = phAlpha
+            clearButton.animator().alphaValue = hasText ? 1 : 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.hasText else { return }
+                self.clearButton.isHidden = true
+            }
+        })
+    }
+
+    private func resolvedBorderColor(alpha: CGFloat) -> CGColor {
+        guard alpha > 0.001 else { return NSColor.clear.cgColor }
+        var resolved: CGColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+        }
+        return resolved
+    }
+
+    private func centeredScaleTransform(_ scale: CGFloat, size: CGSize) -> CATransform3D {
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+        var t = CATransform3DMakeTranslation(cx, cy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    @objc private func clearClicked() {
+        textField.stringValue = ""
+        hasText = false
+        updateTextPresence(animated: true)
+        onTextChanged?("")
+    }
+
+    // MARK: - NSTextFieldDelegate
+
+    func controlTextDidBeginEditing(_ obj: Notification) {
+        if let field = obj.object as? NSTextField,
+           let editor = field.currentEditor() as? NSTextView
+        {
+            editor.insertionPointColor = .labelColor
+        }
+        setFocused(true)
+    }
+
+    func controlTextDidEndEditing(_: Notification) {
+        setFocused(false)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        let value = field.stringValue
+        let nextHasText = !value.isEmpty
+        if nextHasText != hasText {
+            hasText = nextHasText
+            updateTextPresence(animated: true)
+        }
+        onTextChanged?(value)
+    }
+
+    func control(_: NSControl, textView _: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            let value = textField.stringValue
+            onTextChanged?(value)
+            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                onSubmit?()
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if !textField.stringValue.isEmpty {
+                clearClicked()
+            } else {
+                window?.makeFirstResponder(nil)
+                setFocused(false)
+            }
+            return true
+        }
+        return false
     }
 }
 
@@ -1463,7 +1890,7 @@ final class AppKitPanelShellView: NSView {
     let sidebarDivider = AppKitResizeDividerView()
     let inspectorHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     var nowPlayingBarView = NSView()
-    let searchHost = TrailingPassThroughHostingView(rootView: AnyView(EmptyView()))
+    let searchPillView = AppKitTopBarSearchPillView()
     let actionsHost = TrailingPassThroughHostingView(rootView: AnyView(EmptyView()))
     let compactNavHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
     let toggleButtonHost = ProfiledHostingView(rootView: AnyView(EmptyView()))
@@ -1539,6 +1966,10 @@ final class AppKitPanelShellView: NSView {
     private var reflowSidebarW: CGFloat = 0
     private var reflowDivW: CGFloat = 0
     private var reflowInspTotalW: CGFloat = 0
+    private var reflowClosedSearchW: CGFloat = 0
+    private var reflowOpenSearchW: CGFloat = 0
+    private var reflowSearchY: CGFloat = 5
+    private var reflowSearchH: CGFloat = 34
     private var reflowTargetSidebarFrame: NSRect = .zero
     private var reflowTargetSidebarDivFrame: NSRect = .zero
     private var reflowTargetLibraryDrawerFrame: NSRect = .zero
@@ -1546,6 +1977,7 @@ final class AppKitPanelShellView: NSView {
     private var reflowTargetBarFrame: NSRect = .zero
     private var reflowTargetToggleFrame: NSRect = .zero
     private var reflowTargetActionsFrame: NSRect = .zero
+    private var reflowTargetSearchFrame: NSRect = .zero
     private var reflowGeneration: UInt64 = 0
 
     override var isFlipped: Bool { true }
@@ -1580,7 +2012,7 @@ final class AppKitPanelShellView: NSView {
             (nativeStartpageHost, "start"), (nativeFavoritesHost, "fav"), (nativeQueueHost, "queue"),
             (nativeAlbumHost, "album"), (nativePlaylistHost, "playlist"), (nativeArtistHost, "artist"),
             (libraryHost, "library"), (sidebarHost, "sidebar"), (inspectorHost, "inspector"),
-            (searchHost, "search"), (actionsHost, "actions"), (compactNavHost, "compactNav"),
+            (actionsHost, "actions"), (compactNavHost, "compactNav"),
             (toggleButtonHost, "toggle"),
         ]
         for (h, n) in profileNames { h.profileName = n }
@@ -1598,7 +2030,6 @@ final class AppKitPanelShellView: NSView {
             libraryHost,
             sidebarHost,
             inspectorHost,
-            searchHost,
             actionsHost,
             compactNavHost,
             toggleButtonHost,
@@ -1616,7 +2047,6 @@ final class AppKitPanelShellView: NSView {
         sidebarHost.safeAreaRegions = []
         libraryHost.safeAreaRegions = []
         inspectorHost.safeAreaRegions = []
-        searchHost.safeAreaRegions = []
         actionsHost.safeAreaRegions = []
         compactNavHost.safeAreaRegions = []
         toggleButtonHost.safeAreaRegions = []
@@ -1646,7 +2076,6 @@ final class AppKitPanelShellView: NSView {
         libraryHost.layer?.masksToBounds = true
         sidebarHost.layer?.masksToBounds = true
         inspectorHost.layer?.masksToBounds = true
-        searchHost.layer?.masksToBounds = false
         actionsHost.layer?.masksToBounds = false
         compactNavHost.layer?.masksToBounds = false
         toggleButtonHost.layer?.masksToBounds = false
@@ -1674,7 +2103,7 @@ final class AppKitPanelShellView: NSView {
         addSubview(sidebarDivider)
         addSubview(inspectorHost)
         addSubview(nowPlayingBarView)
-        addSubview(searchHost)
+        addSubview(searchPillView)
         addSubview(actionsHost)
         addSubview(toggleButtonHost)
 
@@ -1737,7 +2166,7 @@ final class AppKitPanelShellView: NSView {
         let oldFrame = nowPlayingBarView.frame
         nowPlayingBarView.removeFromSuperview()
         bar.frame = oldFrame
-        addSubview(bar, positioned: .below, relativeTo: searchHost)
+        addSubview(bar, positioned: .below, relativeTo: searchPillView)
         nowPlayingBarView = bar
     }
 
@@ -2129,6 +2558,11 @@ final class AppKitPanelShellView: NSView {
         }
     }
 
+    private func alignToPixel(_ value: CGFloat) -> CGFloat {
+        let scale = window?.backingScaleFactor ?? 2.0
+        return (value * scale).rounded() / scale
+    }
+
     private func stopContentReflow() {
         contentDisplayLink?.invalidate()
         contentDisplayLink = nil
@@ -2137,27 +2571,12 @@ final class AppKitPanelShellView: NSView {
         if lastReflowReservedW != nil || lastReflowSearchW != nil {
             lastReflowReservedW = nil
             lastReflowSearchW = nil
-            scheduleTopBarUpdate(reserved: nil, searchW: currentClampedSearchW, compactTop: lastTopBarCompact)
+            scheduleTopBarUpdate(reserved: isInspectorPresented ? nil : currentClampedSearchW, searchW: currentClampedSearchW, compactTop: lastTopBarCompact)
         }
         if AppRenderLifecycle.shared.isPanelReflowing || pendingReflowFlag == true {
             scheduleReflowFlag(false)
         }
         nativeStartpageView?.endPanelReflow()
-    }
-
-    private func pushReflowTopBarWidths(rightX: CGFloat) {
-        let closedSearchW = currentClampedSearchW ?? ((inspectorTier == .regular ? 226 : 268) * uiScale)
-        let openSearchW = max(260 * uiScale, resolvedInspectorWidth() - 24 * uiScale)
-        let p = reflowInspTotalW > 1 ? min(1, max(0, (bounds.width - rightX) / reflowInspTotalW)) : (isInspectorPresented ? 1 : 0)
-        let reservedW = closedSearchW * (1 - p)
-        let searchW = closedSearchW + (openSearchW - closedSearchW) * p
-        let reservedChanged = lastReflowReservedW.map { abs($0 - reservedW) > 0.25 } ?? true
-        let searchChanged = lastReflowSearchW.map { abs($0 - searchW) > 0.25 } ?? true
-        if reservedChanged || searchChanged {
-            lastReflowReservedW = reservedW
-            lastReflowSearchW = searchW
-            scheduleTopBarUpdate(reserved: reservedW, searchW: searchW, compactTop: lastTopBarCompact)
-        }
     }
 
     private func stepContentReflow(_: CADisplayLink) {
@@ -2189,6 +2608,7 @@ final class AppKitPanelShellView: NSView {
             applyFrame(libraryDrawerView, reflowTargetLibraryDrawerFrame)
             applyFrame(inspectorHost, reflowTargetInspectorFrame)
             applyFrame(nowPlayingBarView, reflowTargetBarFrame)
+            applyFrame(searchPillView, reflowTargetSearchFrame)
             applyFrame(actionsHost, reflowTargetActionsFrame)
             applyFrame(toggleButtonHost, reflowTargetToggleFrame)
             applyBackdropFrame(reflowTargetBackdropFrame)
@@ -2215,8 +2635,8 @@ final class AppKitPanelShellView: NSView {
             }
             syncContentVisibility()
         } else {
-            let groupX = left.current.rounded()
-            let rightX = right.current.rounded()
+            let groupX = alignToPixel(left.current)
+            let rightX = alignToPixel(right.current)
             let groupW = max(120, rightX - groupX)
             let barRegionW = max(240, groupW)
             let barHostW = reflowTargetBarFrame.width
@@ -2232,22 +2652,38 @@ final class AppKitPanelShellView: NSView {
             }
             applyFrame(inspectorHost, NSRect(x: rightX, y: 0, width: reflowInspTotalW, height: H))
             applyBackdropFrame(NSRect(x: groupX, y: 0, width: groupW, height: 315))
-            applyFrame(nowPlayingBarView, NSRect(x: groupX + (barRegionW - barHostW) * 0.5, y: H - barHostH, width: barHostW, height: barHostH))
-            let inspProgress = reflowInspTotalW > 1 ? min(1, max(0, (bounds.width - rightX) / reflowInspTotalW)) : (isInspectorPresented ? 1 : 0)
-            let closedSearchW = currentClampedSearchW ?? ((inspectorTier == .regular ? 226 : 268) * uiScale)
-            let reservedSearchW = closedSearchW * (1 - inspProgress)
-            let actionsGapW = (10 * uiScale) * (1 - inspProgress)
-            let liveActionsTrailingX = rightX - 12 * uiScale - reservedSearchW - actionsGapW
+            applyFrame(nowPlayingBarView, NSRect(x: alignToPixel(groupX + (barRegionW - barHostW) * 0.5), y: H - barHostH, width: barHostW, height: barHostH))
+
+            // Keep raw spring overshoot intact (no hard [0, 1] clamp) so actionsHost and
+            // searchPillView settle without a velocity kink, in the exact same CATransaction.
+            let s = uiScale
+            let bleed = AppKitPanelMetrics.floatingBleed
+            let rawP = reflowInspTotalW > 1 ? (bounds.width - rightX) / reflowInspTotalW : (isInspectorPresented ? 1 : 0)
+            let inspProgress = min(1.06, max(-0.06, rawP))
+            let searchW = alignToPixel(max(110 * s, reflowClosedSearchW + (reflowOpenSearchW - reflowClosedSearchW) * inspProgress))
+            let searchX = alignToPixel(bounds.width - 12 * s - searchW)
+            applyFrame(
+                searchPillView,
+                NSRect(
+                    x: searchX - bleed,
+                    y: reflowSearchY - bleed,
+                    width: searchW + bleed * 2,
+                    height: reflowSearchH + bleed * 2,
+                ),
+            )
+
+            let reservedSearchW = reflowClosedSearchW * (1 - inspProgress)
+            let actionsGapW = (10 * s) * (1 - inspProgress)
+            let liveActionsTrailingX = alignToPixel(rightX - 12 * s - reservedSearchW - actionsGapW)
             applyFrame(
                 actionsHost,
                 NSRect(
-                    x: liveActionsTrailingX - reflowTargetActionsFrame.width + AppKitPanelMetrics.floatingBleed,
+                    x: liveActionsTrailingX - reflowTargetActionsFrame.width + bleed,
                     y: reflowTargetActionsFrame.minY,
                     width: reflowTargetActionsFrame.width,
                     height: reflowTargetActionsFrame.height,
                 ),
             )
-            pushReflowTopBarWidths(rightX: rightX)
 
             if reflowContentIsThreeColumn {
                 let tcFrame = NSRect(x: groupX + reflowLibraryTotalW, y: 0, width: max(120, groupW - reflowLibraryTotalW), height: H)
@@ -2348,7 +2784,16 @@ final class AppKitPanelShellView: NSView {
         CATransaction.commit()
 
         if rightMoved {
-            pushReflowTopBarWidths(rightX: curRight)
+            // Update DetailTopBar's trailing truncation reservation once per toggle (never per frame)
+            // so Tahoe's .safeAreaBar never re-layouts 60-120x/s during the panel slide.
+            if !isInspectorPresented {
+                lastReflowReservedW = reflowClosedSearchW
+                lastReflowSearchW = reflowClosedSearchW
+                scheduleTopBarUpdate(reserved: reflowClosedSearchW, searchW: reflowClosedSearchW, compactTop: lastTopBarCompact)
+            } else {
+                lastReflowReservedW = 0
+                lastReflowSearchW = reflowOpenSearchW
+            }
         }
         if !isThreeColumn && activeNativeTwoColView === nativeStartpageHost {
             nativeStartpageView?.beginPanelReflow(targetWidth: targetTwoColFrame.width)
@@ -2566,16 +3011,16 @@ final class AppKitPanelShellView: NSView {
             let reservedOverride: CGFloat? = isInspectorPresented ? nil : searchOverride
             scheduleTopBarUpdate(reserved: reservedOverride, searchW: searchOverride, compactTop: compactTop)
         }
-        let maxSearchW = max(430 * s, searchW)
         let searchH = 34 * s
         let searchY = max(5, (barH - searchH) * 0.5)
+        let alignedSearchW = alignToPixel(searchW)
+        let searchX = alignToPixel(W - 12 * s - alignedSearchW)
         let searchFrame = NSRect(
-            x: W - 12 * s - maxSearchW - bleed,
+            x: searchX - bleed,
             y: searchY - bleed,
-            width: maxSearchW + bleed * 2,
+            width: alignedSearchW + bleed * 2,
             height: searchH + bleed * 2,
         )
-        searchHost.activeTrailingWidth = searchW + bleed * 2
 
         let actionsTrailingX = isInspectorPresented
             ? (W - inspTotalW - 12 * s)
@@ -2620,7 +3065,7 @@ final class AppKitPanelShellView: NSView {
             lastLayoutThreeColumn = isThreeColumn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarView, searchHost, actionsHost, compactNavHost, toggleButtonHost] {
+            for v: NSView in [sidebarHost, sidebarDivider, libraryDrawerView, libraryHost, libraryDivider, inspectorHost, twoColHost, threeColHost, nowPlayingBarView, searchPillView, actionsHost, compactNavHost, toggleButtonHost] {
                 if v.layer?.animationKeys()?.isEmpty == false {
                     v.layer?.removeAnimation(forKey: "panelPos")
                     v.layer?.removeAnimation(forKey: "panelAlpha")
@@ -2689,7 +3134,7 @@ final class AppKitPanelShellView: NSView {
             }
 
             applyFrame(nowPlayingBarView, barFrame)
-            applyFrame(searchHost, searchFrame)
+            applyFrame(searchPillView, searchFrame)
             applyFrame(actionsHost, actionsFrame)
             if compactNavHost.isHidden != isSidebarVisible { compactNavHost.isHidden = isSidebarVisible }
             if !isSidebarVisible {
@@ -2787,11 +3232,13 @@ final class AppKitPanelShellView: NSView {
         } else {
             animateSpringPosition(toggleButtonHost, toFrame: toggleFrame, spec: .sidebar)
         }
-        if searchHost.frame != searchFrame {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            searchHost.frame = searchFrame
-            CATransaction.commit()
+        if switchedPane {
+            if searchPillView.frame != searchFrame {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                applyFrame(searchPillView, searchFrame)
+                CATransaction.commit()
+            }
         }
         animateCompactNav(
             compactNavHost,
@@ -2927,6 +3374,20 @@ final class AppKitPanelShellView: NSView {
             reflowSidebarW = sidebarW
             reflowDivW = divW
             reflowInspTotalW = inspTotalW
+            let closedPaneW = isThreeColumn
+                ? max(120, W - sidebarEndX - libraryTotalW)
+                : max(120, W - sidebarEndX)
+            let closedBaseSearchW = (inspectorTier == .regular ? 226 : 268) * s
+            let closedLeadingOccupied: CGFloat = isSidebarVisible ? 14 * s : ((isThreeColumn ? 0 : 80) + 218 * s)
+            let closedSortExtra: CGFloat = isThreeColumn ? (compactTop ? 42 * s : 132 * s) : 0
+            let closedActionsEst: CGFloat = isThreeColumn ? 196 * s : 118 * s
+            reflowClosedSearchW = max(110 * s, min(closedBaseSearchW, closedPaneW - closedLeadingOccupied - closedSortExtra - closedActionsEst - 28 * s))
+            let openBaseSearchW = max(260 * s, resolvedInspectorWidth() - 24 * s)
+            let openActionsMin: CGFloat = (isThreeColumn ? 176 : 108) * s
+            let openLeadingMin: CGFloat = isSidebarVisible ? 14 * s : ((isThreeColumn ? 0 : 80) + 218 * s)
+            reflowOpenSearchW = max(120 * s, min(openBaseSearchW, W - openLeadingMin - openActionsMin - 24 * s))
+            reflowSearchY = searchY
+            reflowSearchH = searchH
             reflowTargetSidebarFrame = sidebarFrame
             reflowTargetSidebarDivFrame = sidebarDivFrame
             reflowTargetLibraryDrawerFrame = libraryDrawerFrame
@@ -2934,6 +3395,7 @@ final class AppKitPanelShellView: NSView {
             reflowTargetBarFrame = barFrame
             reflowTargetToggleFrame = toggleFrame
             reflowTargetActionsFrame = actionsFrame
+            reflowTargetSearchFrame = searchFrame
 
             startContentReflow(
                 targetLeft: sidebarEndX,

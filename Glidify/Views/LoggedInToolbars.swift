@@ -873,7 +873,13 @@ struct TopBarSearchPill: View {
         .frame(height: 34 * scale)
         .tint(Color.primary)
         .contentShape(.capsule)
-        .glassEffect(.regular, in: .capsule)
+        .background {
+            // Keep Liquid Glass in a sibling background layer so macOS 27 SDFLayer never offsets
+            // icons or text during width changes.
+            Capsule()
+                .fill(.clear)
+                .glassEffect(.regular, in: .capsule)
+        }
         .overlay {
             Capsule()
                 .strokeBorder(Color.primary.opacity(isFocused ? 0.22 : (isHovered ? 0.10 : 0.0)), lineWidth: 1)

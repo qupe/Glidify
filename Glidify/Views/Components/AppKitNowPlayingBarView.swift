@@ -1665,6 +1665,11 @@ private final class DockIconButton: NSView {
     private var accentColor: NSColor = .controlAccentColor
     private var lastSymKey = ""
     private var lastSymbolID: ObjectIdentifier?
+    private var lastSymbol: NSImage?
+    private var lastPointSize: CGFloat = 0
+    private var lastWeight: NSFont.Weight = .regular
+    private var lastTint: NSColor = .labelColor
+    private var lastRenderedScale: CGFloat = 0
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
 
@@ -1690,14 +1695,38 @@ private final class DockIconButton: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let scale = window?.backingScaleFactor ?? 2.0
+        if lastPointSize > 0, abs(scale - lastRenderedScale) > 0.01 {
+            refreshSymbolForCurrentScale()
+        }
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        iconLayer.contentsScale = window?.backingScaleFactor ?? 2.0
-        lastSymKey = ""
+        refreshSymbolForCurrentScale()
+    }
+
+    private func refreshSymbolForCurrentScale() {
+        guard lastPointSize > 0 else {
+            iconLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+            lastSymKey = ""
+            return
+        }
+        renderSymbol(
+            symbol: lastSymbol,
+            pointSize: lastPointSize,
+            weight: lastWeight,
+            tint: lastTint,
+            scale: window?.backingScaleFactor ?? 2.0,
+            animateSymbolTransition: false,
+        )
     }
 
     override func layout() {
         super.layout()
+        let scale = window?.backingScaleFactor ?? 2.0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         scaleLayer.bounds = bounds
@@ -1705,6 +1734,9 @@ private final class DockIconButton: NSView {
         bgLayer.frame = scaleLayer.bounds
         bgLayer.cornerRadius = min(bounds.width, bounds.height) * 0.5
         iconLayer.frame = scaleLayer.bounds
+        if lastPointSize > 0, abs(scale - lastRenderedScale) > 0.01 {
+            refreshSymbolForCurrentScale()
+        }
         scaleLayer.transform = targetTransform()
         CATransaction.commit()
     }
@@ -1733,7 +1765,36 @@ private final class DockIconButton: NSView {
         self.isActive = isActive
         self.accentColor = accentColor
         isControlEnabled = isEnabled
-        let scale = window?.backingScaleFactor ?? 2.0
+        lastSymbol = symbol
+        lastPointSize = pointSize
+        lastWeight = weight
+        lastTint = tint
+        renderSymbol(
+            symbol: symbol,
+            pointSize: pointSize,
+            weight: weight,
+            tint: tint,
+            scale: window?.backingScaleFactor ?? 2.0,
+            animateSymbolTransition: animateSymbolTransition,
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.opacity = isEnabled ? 1.0 : 0.35
+        if !isHovered && !isPressed {
+            bgLayer.backgroundColor = (isActive ? accentColor.withAlphaComponent(0.14) : .clear).cgColor
+            scaleLayer.transform = CATransform3DIdentity
+        }
+        CATransaction.commit()
+    }
+
+    private func renderSymbol(
+        symbol: NSImage?,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        tint: NSColor,
+        scale: CGFloat,
+        animateSymbolTransition: Bool,
+    ) {
         let tintRGB = tint.usingColorSpace(.sRGB) ?? tint
         let tintHex = String(
             format: "%02x%02x%02x%02x",
@@ -1744,57 +1805,53 @@ private final class DockIconButton: NSView {
         )
         let symbolID = symbol.map(ObjectIdentifier.init)
         let symbolChanged = animateSymbolTransition && lastSymbolID != nil && lastSymbolID != symbolID
-        let key = "\(symbolID.map(String.init(describing:)) ?? "nil")-\(Int((pointSize * 2).rounded()))-\(weight.rawValue)-\(tintHex)-\(Int(scale))"
-        if key != lastSymKey {
-            lastSymKey = key
-            lastSymbolID = symbolID
-            iconLayer.contentsScale = scale
-            if symbolChanged {
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.16
-                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                iconLayer.add(fade, forKey: "symbolFade")
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    let pop = CASpringAnimation(keyPath: "transform.scale")
-                    pop.fromValue = 0.72
-                    pop.toValue = 1.0
-                    pop.mass = 1.0
-                    pop.stiffness = 480
-                    pop.damping = 28
-                    pop.duration = pop.settlingDuration
-                    iconLayer.add(pop, forKey: "symbolPop")
-                }
-            }
-            if let hit = Self.cgImageCache[key] {
-                iconLayer.contents = hit
-            } else if let symbol {
-                let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-                    .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
-                if let img = symbol.withSymbolConfiguration(cfg) {
-                    var proposed = NSRect(origin: .zero, size: img.size)
-                    let cg = img.cgImage(forProposedRect: &proposed, context: nil, hints: [
-                        .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
-                    ])
-                    if let cg {
-                        Self.cgImageCache[key] = cg
-                        iconLayer.contents = cg
-                    } else {
-                        iconLayer.contents = img
-                    }
-                }
-            } else {
-                iconLayer.contents = nil
-            }
-        }
-        CATransaction.begin()
+        let key = "\(symbolID.map(String.init(describing:)) ?? "nil")-\(Int((pointSize * 2).rounded()))-\(weight.rawValue)-\(tintHex)-\(Int((scale * 100).rounded()))"
+        guard key != lastSymKey else { return }
+        lastSymKey = key
+        lastSymbolID = symbolID
+        lastRenderedScale = scale
+
+        let prev = CATransaction.disableActions()
         CATransaction.setDisableActions(true)
-        iconLayer.opacity = isEnabled ? 1.0 : 0.35
-        if !isHovered && !isPressed {
-            bgLayer.backgroundColor = (isActive ? accentColor.withAlphaComponent(0.14) : .clear).cgColor
-            scaleLayer.transform = CATransform3DIdentity
+        defer { CATransaction.setDisableActions(prev) }
+        iconLayer.contentsScale = scale
+        if symbolChanged {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            iconLayer.add(fade, forKey: "symbolFade")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let pop = CASpringAnimation(keyPath: "transform.scale")
+                pop.fromValue = 0.72
+                pop.toValue = 1.0
+                pop.mass = 1.0
+                pop.stiffness = 480
+                pop.damping = 28
+                pop.duration = pop.settlingDuration
+                iconLayer.add(pop, forKey: "symbolPop")
+            }
         }
-        CATransaction.commit()
+        if let hit = Self.cgImageCache[key] {
+            iconLayer.contents = hit
+        } else if let symbol {
+            let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+            if let img = symbol.withSymbolConfiguration(cfg) {
+                var proposed = NSRect(origin: .zero, size: img.size)
+                let cg = img.cgImage(forProposedRect: &proposed, context: nil, hints: [
+                    .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
+                ])
+                if let cg {
+                    Self.cgImageCache[key] = cg
+                    iconLayer.contents = cg
+                } else {
+                    iconLayer.contents = img
+                }
+            }
+        } else {
+            iconLayer.contents = nil
+        }
     }
 
     override func updateTrackingAreas() {
@@ -1921,6 +1978,7 @@ private final class DockArtworkButton: NSView {
     private let overlayIconLayer = CALayer()
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
+    private var lastOverlayScale: CGFloat = 0
     var onClick: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -1949,20 +2007,43 @@ private final class DockArtworkButton: NSView {
         artLayer.addSublayer(overlayLayer)
 
         overlayIconLayer.contentsGravity = .center
-        overlayIconLayer.contentsScale = 2.0
+        overlayLayer.addSublayer(overlayIconLayer)
+        refreshOverlayIcon(scale: 2.0)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let s = window?.backingScaleFactor ?? 2.0
+        if abs(s - lastOverlayScale) > 0.01 {
+            refreshOverlayIcon(scale: s)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        refreshOverlayIcon(scale: window?.backingScaleFactor ?? 2.0)
+    }
+
+    private func refreshOverlayIcon(scale: CGFloat) {
+        let prev = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(prev) }
+        lastOverlayScale = scale
+        overlayIconLayer.contentsScale = scale
         let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
             .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
         if let img = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(cfg)
         {
             var r = NSRect(origin: .zero, size: img.size)
-            overlayIconLayer.contents = img.cgImage(forProposedRect: &r, context: nil, hints: nil) ?? img
+            overlayIconLayer.contents = img.cgImage(forProposedRect: &r, context: nil, hints: [
+                .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
+            ]) ?? img
         }
-        overlayLayer.addSublayer(overlayIconLayer)
-    }
-
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
     }
 
     override func layout() {
@@ -1977,7 +2058,11 @@ private final class DockArtworkButton: NSView {
         imageLayer.position = CGPoint(x: artLayer.bounds.midX, y: artLayer.bounds.midY)
         overlayLayer.frame = artLayer.bounds
         overlayIconLayer.frame = overlayLayer.bounds
-        overlayIconLayer.contentsScale = s
+        if abs(s - lastOverlayScale) > 0.01 {
+            refreshOverlayIcon(scale: s)
+        } else {
+            overlayIconLayer.contentsScale = s
+        }
         artLayer.transform = targetTransform()
         CATransaction.commit()
     }
