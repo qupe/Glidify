@@ -26,6 +26,7 @@ struct FullScreenPlayerView: View {
     @State private var activeMode: FullScreenPlayerMode = .lyrics
     @State private var lastNonTimerMode: FullScreenPlayerMode = .lyrics
     @State private var didInitializeMode = false
+    @State private var mountedModes: Set<FullScreenPlayerMode> = []
 
     private let lyricsStore = LyricsStore.shared
     private let lyricsPrefs = LyricsPreferences.shared
@@ -111,61 +112,83 @@ struct FullScreenPlayerView: View {
                     .allowsHitTesting(!((isSleepTimerMode || isEqualizerMode) && !isWideEnoughForSplit))
 
                     if isWideEnoughForSplit {
-                        ZStack {
-                            if hasLyricsForTrack {
-                                SyncedLyricsView(track: track, fontScale: lyricsFontScale)
-                                    .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
-                                    .opacity(lyricsVisible ? 1 : 0)
-                                    .offset(x: lyricsVisible ? 0 : 20)
-                                    .allowsHitTesting(lyricsVisible)
-                            }
-
-                            EqualizerFullScreenInlineView(
-                                settings: audioSettings,
-                                palette: activePalette,
-                                isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
-                                isVisible: isEqualizerMode && isWideEnoughForSplit,
-                            )
-                            .frame(width: rightPaneMaxWidth, height: geometry.size.height)
-                            .opacity(isEqualizerMode ? 1 : 0)
-                            .offset(x: isEqualizerMode ? 0 : 20)
-                            .allowsHitTesting(isEqualizerMode)
-
-                            SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
-                                selectMode(lastNonTimerMode)
-                            }
-                            .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
-                            .opacity(isSleepTimerMode ? 1 : 0)
-                            .offset(x: isSleepTimerMode ? 0 : 20)
-                            .allowsHitTesting(isSleepTimerMode)
-                        }
-                        .frame(width: rightPaneMaxWidth, height: geometry.size.height)
-                        // Pin content at its final width while revealing the slot so lyrics/panels never re-wrap or clip mid-slide.
-                        .frame(width: showRightPane ? rightPaneMaxWidth : 0, height: geometry.size.height, alignment: .leading)
-                        .clipped()
+                        // Reserve slot width inside HStack while hosting the actual NSScrollView/panes
+                        // in a constant-width trailing overlay so lyrics never get clipped mid-transition.
+                        Color.clear
+                            .frame(width: showRightPane ? rightPaneMaxWidth : 0, height: 1)
+                            .allowsHitTesting(false)
                     }
                 }
                 .padding(.horizontal, showRightPane ? outerPadding : 40)
                 .frame(width: geometry.size.width, height: geometry.size.height)
 
-                if !isWideEnoughForSplit {
-                    EqualizerFullScreenInlineView(
-                        settings: audioSettings,
-                        palette: activePalette,
-                        isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
-                        isVisible: isEqualizerMode && !isWideEnoughForSplit,
-                    )
-                    .frame(maxWidth: min(geometry.size.width - 48, 480), maxHeight: geometry.size.height)
-                    .opacity(isEqualizerMode ? 1 : 0)
-                    .scaleEffect(isEqualizerMode ? 1.0 : 0.97)
-                    .allowsHitTesting(isEqualizerMode)
+                if isWideEnoughForSplit {
+                    let splitArtSize = min(max(min(geometry.size.width * 0.28, geometry.size.height * 0.46) * min(s, 1.15), 220), 540)
+                    let splitContentW = (splitArtSize + 40) + columnSpacing + rightPaneMaxWidth
+                    let centeredRightPad = outerPadding + max(0, (geometry.size.width - outerPadding * 2 - splitContentW) * 0.5)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        ZStack {
+                            if hasLyricsForTrack {
+                                SyncedLyricsView(track: track, fontScale: lyricsFontScale)
+                                    .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
+                                    .opacity(lyricsVisible ? 1 : 0)
+                                    .offset(x: lyricsVisible ? 0 : 28)
+                                    .allowsHitTesting(lyricsVisible)
+                            }
 
-                    SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
-                        selectMode(lastNonTimerMode)
+                            if mountedModes.contains(.equalizer) || isEqualizerMode {
+                                EqualizerFullScreenInlineView(
+                                    settings: audioSettings,
+                                    palette: activePalette,
+                                    isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
+                                    isVisible: isEqualizerMode && isWideEnoughForSplit,
+                                )
+                                .frame(width: rightPaneMaxWidth, height: geometry.size.height)
+                                .opacity(isEqualizerMode ? 1 : 0)
+                                .offset(x: isEqualizerMode ? 0 : 28)
+                                .allowsHitTesting(isEqualizerMode)
+                            }
+
+                            if mountedModes.contains(.sleepTimer) || isSleepTimerMode {
+                                SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
+                                    selectMode(lastNonTimerMode)
+                                }
+                                .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
+                                .opacity(isSleepTimerMode ? 1 : 0)
+                                .offset(x: isSleepTimerMode ? 0 : 28)
+                                .allowsHitTesting(isSleepTimerMode)
+                            }
+                        }
+                        .frame(width: rightPaneMaxWidth, height: geometry.size.height)
+                        .padding(.trailing, centeredRightPad)
                     }
-                    .opacity(isSleepTimerMode ? 1 : 0)
-                    .scaleEffect(isSleepTimerMode ? 1.0 : 0.97)
-                    .allowsHitTesting(isSleepTimerMode)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .allowsHitTesting(showRightPane)
+                }
+
+                if !isWideEnoughForSplit {
+                    if mountedModes.contains(.equalizer) || isEqualizerMode {
+                        EqualizerFullScreenInlineView(
+                            settings: audioSettings,
+                            palette: activePalette,
+                            isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
+                            isVisible: isEqualizerMode && !isWideEnoughForSplit,
+                        )
+                        .frame(maxWidth: min(geometry.size.width - 48, 480), maxHeight: geometry.size.height)
+                        .opacity(isEqualizerMode ? 1 : 0)
+                        .scaleEffect(isEqualizerMode ? 1.0 : 0.97)
+                        .allowsHitTesting(isEqualizerMode)
+                    }
+
+                    if mountedModes.contains(.sleepTimer) || isSleepTimerMode {
+                        SleepTimerFullScreenInlineView(sleepTimer: sleepTimer) {
+                            selectMode(lastNonTimerMode)
+                        }
+                        .opacity(isSleepTimerMode ? 1 : 0)
+                        .scaleEffect(isSleepTimerMode ? 1.0 : 0.97)
+                        .allowsHitTesting(isSleepTimerMode)
+                    }
                 }
             }
             .animation(.spring(response: 0.38, dampingFraction: 0.86), value: effectiveMode)
@@ -192,6 +215,19 @@ struct FullScreenPlayerView: View {
                 let initial: FullScreenPlayerMode = showLyrics ? .lyrics : .artwork
                 activeMode = initial
                 lastNonTimerMode = initial
+                mountedModes.insert(initial)
+            }
+        }
+        .task {
+            // Pre-warm EQ and Sleep Timer right after the fullscreen fade-in settles so first
+            // open never pays their layout cost and first tab switch avoids NSHostingView creation.
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            if !mountedModes.contains(.equalizer) {
+                mountedModes.insert(.equalizer)
+            }
+            if !mountedModes.contains(.sleepTimer) {
+                mountedModes.insert(.sleepTimer)
             }
         }
         .task(id: track?.images) {
@@ -220,6 +256,7 @@ struct FullScreenPlayerView: View {
 
     private func selectMode(_ mode: FullScreenPlayerMode) {
         if mode == .lyrics && !hasLyricsForTrack { return }
+        mountedModes.insert(mode)
         if mode != .sleepTimer && mode != .equalizer {
             lastNonTimerMode = mode
             showLyrics = (mode == .lyrics)

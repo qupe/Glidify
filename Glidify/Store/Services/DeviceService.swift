@@ -20,9 +20,12 @@ import Foundation
 final class DeviceService {
     private let player: PlayerModel
 
-    /// The transfer currently in flight, if any. Transfers are chained onto it so no two
-    /// ever overlap — see `transferPlayback(to:)`.
+    /// The transfer HTTP call currently in flight, if any. Only the POST itself is chained so
+    /// the UI never waits seconds on cluster confirmation; retries run silently in `confirmTask`.
     private var transferTask: Task<Bool, Never>?
+    private var confirmTask: Task<Void, Never>?
+    /// Bumped on every new user tap so an in-flight background retry exits immediately.
+    private var transferGeneration: UInt64 = 0
 
     init(player: PlayerModel = .shared) {
         self.player = player
@@ -30,19 +33,26 @@ final class DeviceService {
 
     // MARK: - Playback Transfer
 
-    /// Transfers playback to `device` over connect-state, and answers whether Spotify took it.
-    ///
-    /// Every speaker row launches its own task, so two taps can call this concurrently.
-    /// Each attempt optimistically marks its target active and undoes that if the transfer
-    /// is refused, which is only sound while no other attempt is in flight: overlapping
-    /// ones capture each other's optimistic values as the state to restore. Chaining onto
-    /// the previous transfer keeps that from arising at all, and the later tap — the user's
-    /// actual intent — still wins, because it runs last.
+    private enum ConfirmationResult {
+        case confirmed
+        case rejectedByCluster
+        case unconfirmed
+        case superseded
+    }
+
+    /// Transfers playback to `device` over connect-state and returns right after Spotify accepts
+    /// the HTTP request (~0.3-0.5s) so popovers never stall. Confirmation and one automatic retry
+    /// continue silently in the background in case a remote client drops the first request.
     func transferPlayback(to device: Device) async -> Bool {
+        transferGeneration &+= 1
+        let myGen = transferGeneration
+        confirmTask?.cancel()
+        confirmTask = nil
         let previous = transferTask
         let task = Task { @MainActor in
             _ = await previous?.value
-            return await performTransfer(to: device)
+            guard self.transferGeneration == myGen else { return false }
+            return await self.performTransfer(to: device, generation: myGen)
         }
         transferTask = task
         defer {
@@ -53,36 +63,142 @@ final class DeviceService {
         return await task.value
     }
 
-    private func performTransfer(to device: Device) async -> Bool {
-        // Optimistically mark the target device as active for immediate UI feedback,
-        // remembering the previous one so a rejected transfer can be undone
+    private func performTransfer(to device: Device, generation myGen: UInt64) async -> Bool {
         let previousActiveDeviceId = player.activeDeviceId
         let revisionBeforeTransfer = player.clusterRevision
         player.setActiveDevice(device.id)
 
-        // One way for every device, this Mac's too: it is Soloist (`PlayerModel.thisMacDeviceId`),
-        // listed like any other, while the session's own device is hidden and plays nothing.
         let accepted = await transfer(to: device.id)
+        guard transferGeneration == myGen else { return accepted }
 
-        // The transfer can fail: no session to send it from yet, or connect-state refusing
-        // the command. Roll the optimistic update back rather than leaving the UI showing a
-        // device that never became active, and report the failure to the caller.
-        guard accepted else {
-            debugLog("DeviceService", "Transfer to \(device.name) was rejected")
-            // Only undo the guess this call made. Serializing transfers rules out a
-            // competing tap, but not the cluster: another client can activate a device
-            // while this transfer is awaited, and that fact outranks restoring what was
-            // true before the tap — including when it names the very device asked for,
-            // which the active id alone cannot distinguish from the optimistic update.
-            if player.clusterRevision == revisionBeforeTransfer {
-                player.setActiveDevice(previousActiveDeviceId)
-            }
-            return false
+        if accepted {
+            startBackgroundConfirmation(
+                device: device,
+                previousActiveDeviceId: previousActiveDeviceId,
+                revisionBeforeTransfer: revisionBeforeTransfer,
+                generation: myGen,
+            )
+            return true
         }
 
-        // Nothing to schedule: the transfer changes the cluster, and the cluster pushes the
-        // new device list and active device back on its own.
-        return true
+        // HTTP rejected outright — retry once right away before rolling back.
+        debugLog("DeviceService", "Transfer to \(device.name) rejected by HTTP, retrying once")
+        try? await Task.sleep(for: .milliseconds(250))
+        guard transferGeneration == myGen,
+              player.devices.contains(where: { $0.id == device.id })
+        else { return false }
+
+        player.setActiveDevice(device.id)
+        let retryAccepted = await transfer(to: device.id)
+        guard transferGeneration == myGen else { return retryAccepted }
+
+        if retryAccepted {
+            startBackgroundConfirmation(
+                device: device,
+                previousActiveDeviceId: previousActiveDeviceId,
+                revisionBeforeTransfer: player.clusterRevision,
+                generation: myGen,
+            )
+            return true
+        }
+
+        if player.clusterRevision == revisionBeforeTransfer, player.activeDeviceId == device.id {
+            player.setActiveDevice(previousActiveDeviceId)
+        }
+        return false
+    }
+
+    private func startBackgroundConfirmation(
+        device: Device,
+        previousActiveDeviceId: String?,
+        revisionBeforeTransfer: Int,
+        generation myGen: UInt64,
+    ) {
+        confirmTask?.cancel()
+        confirmTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var lastKnownRealActiveId = previousActiveDeviceId
+            // Wait long enough (4.5s) before retrying so healthy transfers are never interrupted
+            // or delayed by a redundant second POST while the remote client is waking up.
+            let outcome = await self.waitForClusterConfirmation(
+                deviceId: device.id,
+                afterRevision: revisionBeforeTransfer,
+                timeoutSeconds: 4.5,
+                generation: myGen,
+                onClusterActiveId: { lastKnownRealActiveId = $0 },
+            )
+            switch outcome {
+            case .confirmed:
+                debugLog("DeviceService", "Transfer to \(device.name) confirmed by cluster")
+                return
+            case .superseded:
+                return
+            case .rejectedByCluster, .unconfirmed:
+                guard self.transferGeneration == myGen,
+                      self.player.devices.contains(where: { $0.id == device.id })
+                else { return }
+                debugLog("DeviceService", "Transfer to \(device.name) unconfirmed after 4.5s, retrying silently")
+                let revBeforeRetry = self.player.clusterRevision
+                self.player.setActiveDevice(device.id)
+                let retryOK = await self.transfer(to: device.id)
+                guard self.transferGeneration == myGen else { return }
+                if retryOK {
+                    let retryOutcome = await self.waitForClusterConfirmation(
+                        deviceId: device.id,
+                        afterRevision: revBeforeRetry,
+                        timeoutSeconds: 3.5,
+                        generation: myGen,
+                        onClusterActiveId: { lastKnownRealActiveId = $0 },
+                    )
+                    if retryOutcome == .confirmed || retryOutcome == .superseded {
+                        return
+                    }
+                }
+                guard self.transferGeneration == myGen else { return }
+                let restoreId = self.player.clusterRevision > revisionBeforeTransfer ? lastKnownRealActiveId : previousActiveDeviceId
+                if self.player.activeDeviceId == device.id {
+                    self.player.setActiveDevice(restoreId)
+                }
+            }
+        }
+    }
+
+    private func waitForClusterConfirmation(
+        deviceId: String,
+        afterRevision: Int,
+        timeoutSeconds: Double,
+        generation myGen: UInt64,
+        onClusterActiveId: (String?) -> Void,
+    ) async -> ConfirmationResult {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var lastSeenRev = afterRevision
+        var sawDifferentClusterActive = false
+        while Date() < deadline {
+            if transferGeneration != myGen {
+                return .superseded
+            }
+            let curRev = player.clusterRevision
+            if curRev > lastSeenRev {
+                lastSeenRev = curRev
+                let active = player.activeDeviceId
+                if active == deviceId {
+                    return .confirmed
+                }
+                // Keep waiting until deadline rather than aborting and restarting the handshake
+                // on a stale heartbeat that was already in flight before the remote device took over.
+                sawDifferentClusterActive = true
+                onClusterActiveId(active)
+                player.setActiveDevice(deviceId)
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        if transferGeneration != myGen {
+            return .superseded
+        }
+        if player.activeDeviceId == deviceId && player.clusterRevision > afterRevision && !sawDifferentClusterActive {
+            return .confirmed
+        }
+        return sawDifferentClusterActive ? .rejectedByCluster : .unconfirmed
     }
 
     /// Hands playback to a Connect device, Soloist included, from whichever device holds it.

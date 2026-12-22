@@ -81,6 +81,7 @@ struct SyncedLyricsView: View {
                         dualAnimStartHeight = enabled ? 1.0 : 0.0
                         dualAnimStartOpacity = enabled ? 1.0 : 0.0
                         dualSettledEnabled = enabled
+                        syncActiveIndex(for: lyrics)
                         triggerDualSubtitlesIfNeeded(lyrics)
                     }
                     .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
@@ -438,15 +439,24 @@ struct SyncedLyricsView: View {
                         pauseAutoScrollTemporarily()
                     }
                 }
-                .onChange(of: activeIndex) { _, newIndex in
+                .onChange(of: activeIndex, initial: true) { oldIndex, newIndex in
                     guard lyrics.isSynced, !isManualScrolling, let newIndex,
                           newIndex < lyrics.lines.count
                     else { return }
                     let lineId = lyrics.lines[newIndex].id
                     guard lineId != lastScrolledLineId else { return }
+                    let isInitialJump = (oldIndex == nil || lastScrolledLineId == nil)
                     lastScrolledLineId = lineId
-                    withAnimation(.easeInOut(duration: 0.42)) {
-                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                    if isInitialJump {
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        }
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.42)) {
+                            proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        }
                     }
                 }
                 .onChange(of: revealState.heightFraction) { _, newValue in
@@ -480,7 +490,10 @@ struct SyncedLyricsView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
 
-                    if isManualScrolling && lyrics.isSynced {
+                    if lyrics.isSynced {
+                        // Keep Sync button mounted at its fixed natural height (zero layout/glass resize)
+                        // so neither the first scroll nor clicking Sync stalls on Liquid Glass allocation.
+                        let showSync = isManualScrolling
                         LyricsGlassActionButton(
                             titleKey: "lyrics.sync_button",
                             systemImage: "arrow.up.and.down.text.horizontal",
@@ -494,7 +507,10 @@ struct SyncedLyricsView: View {
                                 }
                             }
                         }
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .opacity(showSync ? 1 : 0)
+                        .scaleEffect(showSync ? 1 : 0.96)
+                        .allowsHitTesting(showSync)
+                        .accessibilityHidden(!showSync)
                     }
 
                     if let lineText = activeInsightLine {
@@ -753,8 +769,10 @@ private struct VitrineLyricLineRow: View, Equatable {
                                 words: line.words,
                                 fontSize: fontSize,
                                 isRtl: line.isRtl,
-                                inactiveOpacity: inactiveOpacity,
                             )
+                            .equatable()
+                            .opacity(inactiveOpacity)
+                            .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
                             .allowsHitTesting(false)
                         }
                     } else {
@@ -1527,11 +1545,18 @@ private struct ActiveBreakDotsLine: View {
     }
 }
 
-private struct StaticKaraokeWordFlow: View {
+private struct StaticKaraokeWordFlow: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.fontSize == rhs.fontSize
+            && lhs.isRtl == rhs.isRtl
+            && lhs.words.count == rhs.words.count
+            && lhs.words.first?.id == rhs.words.first?.id
+            && lhs.words.last?.id == rhs.words.last?.id
+    }
+
     let words: [TimedLyricWord]
     let fontSize: CGFloat
     let isRtl: Bool
-    let inactiveOpacity: Double
 
     var body: some View {
         let joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
@@ -1548,8 +1573,6 @@ private struct StaticKaraokeWordFlow: View {
             }
         }
         .foregroundStyle(.white)
-        .opacity(inactiveOpacity)
-        .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
     }
 }
 

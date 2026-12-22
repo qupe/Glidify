@@ -1625,9 +1625,9 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
                     isBadgeActive: isActive,
                     keywords: "device speaker output устройств колонк вывод \(device.type.lowercased())",
                     restoreFocusOnAction: true,
-                ) { [player] in
+                ) { [session] in
                     Task {
-                        _ = await DeviceService(player: player).transferPlayback(to: device)
+                        _ = await session.deviceService.transferPlayback(to: device)
                     }
                 }
             }
