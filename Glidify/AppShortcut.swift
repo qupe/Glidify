@@ -217,6 +217,8 @@ enum AppShortcut: String, CaseIterable, Identifiable {
     case inspector
     case miniPlayer
     case fullScreenPlayer
+    case floatingLyrics
+    case floatingLyricsClickThrough
     case back
     case forward
     case home
@@ -248,6 +250,8 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .inspector: "inspector.title"
         case .miniPlayer: "mini_player.menu"
         case .fullScreenPlayer: "full_screen_player.menu"
+        case .floatingLyrics: "floating_lyrics.menu"
+        case .floatingLyricsClickThrough: "floating_lyrics.click_through"
         case .back: "nav.back"
         case .forward: "nav.forward"
         case .home: "nav.startpage"
@@ -274,6 +278,8 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .inspector: String(localized: "inspector.title")
         case .miniPlayer: String(localized: "mini_player.menu")
         case .fullScreenPlayer: String(localized: "full_screen_player.menu")
+        case .floatingLyrics: String(localized: "floating_lyrics.menu")
+        case .floatingLyricsClickThrough: String(localized: "floating_lyrics.click_through")
         case .back: String(localized: "nav.back")
         case .forward: String(localized: "nav.forward")
         case .home: String(localized: "nav.startpage")
@@ -300,6 +306,8 @@ enum AppShortcut: String, CaseIterable, Identifiable {
         case .inspector: ShortcutBinding(keyCode: UInt16(kVK_ANSI_I), character: "i", modifiers: [.option, .command])
         case .miniPlayer: ShortcutBinding(keyCode: UInt16(kVK_ANSI_M), character: "m", modifiers: [.option, .command])
         case .fullScreenPlayer: ShortcutBinding(keyCode: UInt16(kVK_ANSI_F), character: "f", modifiers: [.shift, .command])
+        case .floatingLyrics: ShortcutBinding(keyCode: UInt16(kVK_ANSI_L), character: "l", modifiers: [.option, .command])
+        case .floatingLyricsClickThrough: ShortcutBinding(keyCode: UInt16(kVK_ANSI_L), character: "l", modifiers: [.shift, .option, .command])
         case .back: ShortcutBinding(keyCode: UInt16(kVK_ANSI_LeftBracket), character: "[", modifiers: .command)
         case .forward: ShortcutBinding(keyCode: UInt16(kVK_ANSI_RightBracket), character: "]", modifiers: .command)
         case .home: ShortcutBinding(keyCode: UInt16(kVK_ANSI_0), character: "0", modifiers: .command)
@@ -424,6 +432,8 @@ final class AppShortcutStore {
 
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
+    private var dynamicClickThroughHotKey: EventHotKeyRef?
+    private static let dynamicClickThroughHotKeyId: UInt32 = 100
     private var isStarted = false
 
     private init() {
@@ -609,6 +619,7 @@ final class AppShortcutStore {
 
     private func reregisterGlobalHotKeys() {
         unregisterAllHotKeys()
+        setFloatingLyricsHotKeyActive(FloatingLyricsController.shared.isVisible)
         guard isStarted, isGlobalEnabled, !isRecording, !GlidifyApp.hostsUnitTests else { return }
         installCarbonHandlerIfNeeded()
 
@@ -630,7 +641,35 @@ final class AppShortcutStore {
         }
     }
 
+    /// Registers the Floating Lyrics click-through toggle hotkey system-wide only while the
+    /// floating pill is open so `⇧⌥⌘L` works from any app (even when locked & unfocused).
+    func setFloatingLyricsHotKeyActive(_ active: Bool) {
+        if let ref = dynamicClickThroughHotKey {
+            UnregisterEventHotKey(ref)
+            dynamicClickThroughHotKey = nil
+        }
+        guard active, !isRecording, !GlidifyApp.hostsUnitTests else { return }
+        installCarbonHandlerIfNeeded()
+        let binding = self.binding(for: .floatingLyricsClickThrough)
+        var ref: EventHotKeyRef?
+        let hkID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.dynamicClickThroughHotKeyId)
+        if RegisterEventHotKey(
+            UInt32(binding.keyCode),
+            binding.carbonModifiers,
+            hkID,
+            GetApplicationEventTarget(),
+            0,
+            &ref,
+        ) == noErr, let ref {
+            dynamicClickThroughHotKey = ref
+        }
+    }
+
     private func performGlobalAction(hotKeyId: UInt32) {
+        if hotKeyId == Self.dynamicClickThroughHotKeyId {
+            FloatingLyricsController.shared.toggleClickThrough()
+            return
+        }
         guard let action = GlobalShortcutAction.allCases.first(where: { $0.hotKeyId == hotKeyId }) else { return }
         let playback = PlaybackViewModel.shared
         switch action {

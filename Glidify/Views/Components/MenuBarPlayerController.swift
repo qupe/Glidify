@@ -798,18 +798,44 @@ private struct MenuBarPopoverView: View {
     }
 
     private var headerUtilityButtons: some View {
-        Button(action: onOpenMainWindow) {
-            Image(systemName: "arrow.up.forward.square")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(hoveredControl == "open" ? 1.0 : 0.62))
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(.white.opacity(hoveredControl == "open" ? 0.14 : 0)))
+        HStack(spacing: 4) {
+            if FloatingLyricsController.shared.isVisible {
+                let locked = FloatingLyricsController.shared.isClickThrough
+                Button {
+                    FloatingLyricsController.shared.toggleClickThrough()
+                } label: {
+                    Image(systemName: locked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(locked ? .white : .white.opacity(hoveredControl == "lyrics-lock" ? 1.0 : 0.62))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            Circle().fill(
+                                locked
+                                    ? .white.opacity(hoveredControl == "lyrics-lock" ? 0.28 : 0.18)
+                                    : .white.opacity(hoveredControl == "lyrics-lock" ? 0.14 : 0),
+                            ),
+                        )
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .onHover { hoveredControl = $0 ? "lyrics-lock" : (hoveredControl == "lyrics-lock" ? nil : hoveredControl) }
+                .help("floating_lyrics.click_through")
+            }
+
+            Button(action: onOpenMainWindow) {
+                Image(systemName: "arrow.up.forward.square")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(hoveredControl == "open" ? 1.0 : 0.62))
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(.white.opacity(hoveredControl == "open" ? 0.14 : 0)))
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .focusEffectDisabled()
+            .onHover { hoveredControl = $0 ? "open" : (hoveredControl == "open" ? nil : hoveredControl) }
+            .help("Glidify")
         }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .focusEffectDisabled()
-        .onHover { hoveredControl = $0 ? "open" : (hoveredControl == "open" ? nil : hoveredControl) }
-        .help("Glidify")
     }
 
     private func artworkCard(size: CGFloat, cornerRadius: CGFloat, shadowRadius: CGFloat) -> some View {

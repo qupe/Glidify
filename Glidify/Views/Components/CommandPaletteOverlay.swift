@@ -1526,6 +1526,40 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         )
         cmds.append(
             PaletteEntry(
+                id: "cmd-floating-lyrics",
+                section: section,
+                icon: "captions.bubble",
+                artworkURL: nil,
+                title: String(localized: "floating_lyrics.menu"),
+                subtitle: nil,
+                badge: AppShortcut.floatingLyrics.glyphs,
+                isBadgeActive: FloatingLyricsController.shared.isVisible,
+                keywords: "floating lyrics pill overlay always on top плавающий текст строка поверх субтитр",
+                restoreFocusOnAction: true,
+            ) {
+                FloatingLyricsController.shared.toggle()
+            },
+        )
+        if FloatingLyricsController.shared.isVisible {
+            cmds.append(
+                PaletteEntry(
+                    id: "cmd-floating-lyrics-lock",
+                    section: section,
+                    icon: FloatingLyricsController.shared.isClickThrough ? "lock.open" : "lock",
+                    artworkURL: nil,
+                    title: String(localized: "floating_lyrics.click_through"),
+                    subtitle: String(localized: "floating_lyrics.menu"),
+                    badge: AppShortcut.floatingLyricsClickThrough.glyphs,
+                    isBadgeActive: FloatingLyricsController.shared.isClickThrough,
+                    keywords: "floating lyrics click through lock unlock прозрачн клик сквозь замок",
+                    restoreFocusOnAction: true,
+                ) {
+                    FloatingLyricsController.shared.toggleClickThrough()
+                },
+            )
+        }
+        cmds.append(
+            PaletteEntry(
                 id: "cmd-sleep-30",
                 section: section,
                 icon: "moon",

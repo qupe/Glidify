@@ -1521,7 +1521,7 @@ private struct WordBreakdownPanel: View {
 
 /// Active-line wrapper that owns the `TimelineView` and `PlaybackViewModel` dependency so
 /// inactive rows never subscribe to playback state or allocate timers.
-private struct ActiveKaraokeWordLine: View {
+struct ActiveKaraokeWordLine: View {
     let words: [TimedLyricWord]
     let fontSize: CGFloat
     let isRtl: Bool
@@ -1544,7 +1544,7 @@ private struct ActiveKaraokeWordLine: View {
     }
 }
 
-private struct ActiveBreakDotsLine: View {
+struct ActiveBreakDotsLine: View {
     let startMs: Int
     let endMs: Int
     let fontSize: CGFloat
@@ -1566,7 +1566,7 @@ private struct ActiveBreakDotsLine: View {
     }
 }
 
-private struct StaticKaraokeWordFlow: View, Equatable {
+struct StaticKaraokeWordFlow: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.fontSize == rhs.fontSize
             && lhs.isRtl == rhs.isRtl
@@ -1806,7 +1806,7 @@ private struct WordWrapLayout: Layout {
 
 // MARK: - Vitrine Instrumental Dots
 
-private struct VitrineBreakDots: View {
+struct VitrineBreakDots: View {
     let isActive: Bool
     let positionMs: Int
     let startMs: Int

@@ -102,6 +102,11 @@
 "full_screen_player.exit" = "Vollbild-Player beenden";
 "full_screen_player.native_fullscreen" = "Mac-Vollbild umschalten";
 "full_screen_player.lyrics" = "Liedtext";
+"floating_lyrics.menu" = "Schwebender Liedtext";
+"floating_lyrics.click_through" = "Durchklick-Modus";
+"floating_lyrics.click_through_hint" = "Durchklick aktiv — ⇧⌥⌘L, Menüleiste oder ⌘K";
+"floating_lyrics.reset_position" = "Position zurücksetzen";
+"floating_lyrics.close" = "Schließen";
 "sleep_timer.title" = "Sleep-Timer";
 "sleep_timer.minutes %lld" = "%lld Minuten";
 "sleep_timer.end_of_track" = "Nach diesem Titel";

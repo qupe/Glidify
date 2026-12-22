@@ -1224,6 +1224,9 @@ final class AppKitNowPlayingBarView: NSView {
             sleepItem.submenu = sleepTimer.buildAppKitMenu()
             menu.addItem(sleepItem)
 
+            menu.addItem(.separator())
+            addPlayerModeMenuItems(to: menu)
+
             isMoreMenuOpen = true
             refreshAll()
             LiquidGlassMenu.present(
@@ -1337,6 +1340,9 @@ final class AppKitNowPlayingBarView: NSView {
         sleepItem.submenu = sleepTimer.buildAppKitMenu()
         menu.addItem(sleepItem)
 
+        menu.addItem(.separator())
+        addPlayerModeMenuItems(to: menu)
+
         isMoreMenuOpen = true
         refreshAll()
         LiquidGlassMenu.present(
@@ -1351,6 +1357,27 @@ final class AppKitNowPlayingBarView: NSView {
             self?.refreshAll()
             self?.restoreHoverUnderCursor()
         }
+    }
+
+    private func addPlayerModeMenuItems(to menu: NSMenu) {
+        let isMini = windowState.isMiniPlayerMode
+        let miniTitle = isMini ? String(localized: "mini_player.restore") : String(localized: "mini_player.menu")
+        let miniItem = ClosureMenuItem(title: miniTitle) { [weak self] in
+            self?.windowState.toggleMiniPlayerMode()
+        }
+        miniItem.image = NSImage(systemSymbolName: isMini ? "pip.exit" : "pip.enter", accessibilityDescription: nil)
+        menu.addItem(miniItem)
+
+        let floatingVisible = FloatingLyricsController.shared.isVisible
+        let floatingItem = ClosureMenuItem(title: String(localized: "floating_lyrics.menu")) {
+            FloatingLyricsController.shared.toggle()
+        }
+        floatingItem.state = floatingVisible ? .on : .off
+        floatingItem.image = NSImage(
+            systemSymbolName: floatingVisible ? "captions.bubble.fill" : "captions.bubble",
+            accessibilityDescription: nil,
+        )
+        menu.addItem(floatingItem)
     }
 
     private func presentDevicesMenu() {

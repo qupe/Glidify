@@ -305,6 +305,27 @@ struct GlidifyCommands: Commands {
             )
                 .keyboardShortcut(AppShortcut.inspector)
                 .disabled(navigationCoordinator == nil || windowState.isMiniPlayerMode || windowState.isFullScreenPlayer)
+
+            Divider()
+
+            Toggle(
+                "floating_lyrics.menu",
+                isOn: Binding(
+                    get: { FloatingLyricsController.shared.isVisible },
+                    set: { _ in FloatingLyricsController.shared.toggle() },
+                ),
+            )
+                .keyboardShortcut(AppShortcut.floatingLyrics)
+
+            Toggle(
+                "floating_lyrics.click_through",
+                isOn: Binding(
+                    get: { FloatingLyricsController.shared.isClickThrough },
+                    set: { FloatingLyricsController.shared.setClickThrough($0) },
+                ),
+            )
+                .keyboardShortcut(AppShortcut.floatingLyricsClickThrough)
+                .disabled(!FloatingLyricsController.shared.isVisible)
         }
 
         // Playback menu
