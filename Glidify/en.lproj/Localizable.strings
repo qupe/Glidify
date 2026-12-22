@@ -283,6 +283,12 @@
 "preferences.accent.blue" = "Blue";
 "preferences.accent.purple" = "Purple";
 "preferences.accent.amber" = "Amber";
+"preferences.bar_tint" = "Player Bar Tint";
+"preferences.bar_tint.standard" = "Standard";
+"preferences.bar_tint.horizon" = "Gradient";
+"preferences.bar_tint.aura" = "Aura";
+"preferences.bar_tint.liquid_glass" = "Glass";
+"preferences.bar_tint.prism" = "Prism";
 "preferences.scale" = "Interface Scale";
 "preferences.scale.reset" = "Reset";
 "preferences.startpage.section" = "Startpage";

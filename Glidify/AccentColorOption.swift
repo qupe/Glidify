@@ -75,3 +75,42 @@ final class AccentColorState {
         option = raw.flatMap(AccentColorOption.init(rawValue:)) ?? .white
     }
 }
+
+enum NowPlayingBarTintStyle: String, CaseIterable, Identifiable {
+    case standard
+    case horizon
+    case aura
+    case liquidGlass
+    case prism
+
+    static let storageKey = "nowPlayingBarTintStyle"
+
+    var id: Self { self }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .standard: "preferences.bar_tint.standard"
+        case .horizon: "preferences.bar_tint.horizon"
+        case .aura: "preferences.bar_tint.aura"
+        case .liquidGlass: "preferences.bar_tint.liquid_glass"
+        case .prism: "preferences.bar_tint.prism"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class NowPlayingBarAppearanceState {
+    static let shared = NowPlayingBarAppearanceState()
+
+    var tintStyle: NowPlayingBarTintStyle {
+        didSet {
+            UserDefaults.standard.set(tintStyle.rawValue, forKey: NowPlayingBarTintStyle.storageKey)
+        }
+    }
+
+    private init() {
+        let raw = UserDefaults.standard.string(forKey: NowPlayingBarTintStyle.storageKey)
+        tintStyle = raw.flatMap(NowPlayingBarTintStyle.init(rawValue:)) ?? .liquidGlass
+    }
+}

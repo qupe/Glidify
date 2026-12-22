@@ -46,7 +46,29 @@ final class AppKitNowPlayingBarView: NSView {
     private let pillShadowView = FlippedView()
     private var glassBackground: NSView!
     private let contentView = FlippedView()
-    private let artworkTintLayer = CAGradientLayer()
+    private let artworkHorizonLayer = CAGradientLayer()
+    private let artworkAuraLayer = CAGradientLayer()
+    private let secondaryAuraLayer = CAGradientLayer()
+    private let artworkGlassSheenLayer = CAGradientLayer()
+    private let prismContainerLayer = CALayer()
+    private let prismPoolA = CAGradientLayer()
+    private let prismPoolB = CAGradientLayer()
+    private let prismPoolC = CAGradientLayer()
+    private let prismRibbonLayer = CAGradientLayer()
+    private let prismRibbonMask = CAShapeLayer()
+    private var isPrismAnimating = false
+    private let artworkRimLayer = CAShapeLayer()
+    private let artworkRimMask = CAGradientLayer()
+    private var currentTintPalette: [NSColor] = [.clear, .clear, .clear]
+    private var lastTintStyle: NowPlayingBarTintStyle?
+    private var lastTintIsDark: Bool?
+    private var glassTintAnimActive = false
+    private var glassTintStartTime: CFTimeInterval = 0
+    private var glassTintDuration: CFTimeInterval = 0.55
+    private var glassTintFrom: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) = (0, 0, 0, 0)
+    private var glassTintTo: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) = (0, 0, 0, 0)
+    private var glassTintCurrent: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) = (0, 0, 0, 0)
+    private var glassTintClearToNil = true
     private static var artworkTintPaletteCache: [String: [NSColor]] = [:]
     private static var artworkTintPaletteOrder: [String] = []
 
@@ -207,13 +229,69 @@ final class AppKitNowPlayingBarView: NSView {
         contentView.wantsLayer = true
         contentView.layer?.backgroundColor = NSColor.clear.cgColor
         contentView.layer?.masksToBounds = true
-        artworkTintLayer.type = .axial
-        artworkTintLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
-        artworkTintLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
-        artworkTintLayer.locations = [0.0, 0.36, 1.0]
+
         let clear = NSColor.clear.cgColor
-        artworkTintLayer.colors = [clear, clear, clear]
-        contentView.layer?.addSublayer(artworkTintLayer)
+        artworkHorizonLayer.type = .axial
+        artworkHorizonLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        artworkHorizonLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        artworkHorizonLayer.locations = [0.0, 0.36, 1.0]
+        artworkHorizonLayer.colors = [clear, clear, clear]
+        contentView.layer?.addSublayer(artworkHorizonLayer)
+
+        artworkAuraLayer.type = .radial
+        artworkAuraLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        artworkAuraLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        artworkAuraLayer.locations = [0.0, 0.48, 1.0]
+        artworkAuraLayer.colors = [clear, clear, clear]
+        contentView.layer?.addSublayer(artworkAuraLayer)
+
+        secondaryAuraLayer.type = .radial
+        secondaryAuraLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        secondaryAuraLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        secondaryAuraLayer.locations = [0.0, 0.55, 1.0]
+        secondaryAuraLayer.colors = [clear, clear, clear]
+        contentView.layer?.addSublayer(secondaryAuraLayer)
+
+        artworkGlassSheenLayer.type = .axial
+        artworkGlassSheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        artworkGlassSheenLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        artworkGlassSheenLayer.locations = [0.0, 0.52, 1.0]
+        artworkGlassSheenLayer.colors = [clear, clear, clear]
+        contentView.layer?.addSublayer(artworkGlassSheenLayer)
+
+        prismContainerLayer.masksToBounds = true
+        for pool in [prismPoolA, prismPoolB, prismPoolC] {
+            pool.type = .radial
+            pool.startPoint = CGPoint(x: 0.5, y: 0.5)
+            pool.endPoint = CGPoint(x: 1.0, y: 1.0)
+            pool.locations = [0.0, 0.52, 1.0]
+            pool.colors = [clear, clear, clear]
+            prismContainerLayer.addSublayer(pool)
+        }
+        contentView.layer?.addSublayer(prismContainerLayer)
+
+        prismRibbonLayer.type = .axial
+        prismRibbonLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        prismRibbonLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        prismRibbonLayer.locations = [0.0, 0.24, 0.52, 0.78, 1.0]
+        prismRibbonLayer.colors = [clear, clear, clear, clear, clear]
+        prismRibbonMask.fillColor = nil
+        prismRibbonMask.strokeColor = NSColor.white.cgColor
+        prismRibbonMask.lineWidth = 1.6
+        prismRibbonLayer.mask = prismRibbonMask
+        contentView.layer?.addSublayer(prismRibbonLayer)
+
+        artworkRimLayer.fillColor = nil
+        artworkRimLayer.lineWidth = 1.25
+        artworkRimLayer.strokeColor = clear
+        artworkRimMask.type = .axial
+        artworkRimMask.startPoint = CGPoint(x: 0.0, y: 0.5)
+        artworkRimMask.endPoint = CGPoint(x: 1.0, y: 0.5)
+        artworkRimMask.locations = [0.0, 0.34, 0.72, 1.0]
+        artworkRimMask.colors = [clear, clear, clear, clear]
+        artworkRimLayer.mask = artworkRimMask
+        contentView.layer?.addSublayer(artworkRimLayer)
+
         pillShadowView.addSubview(contentView)
 
         setupControls()
@@ -541,9 +619,39 @@ final class AppKitNowPlayingBarView: NSView {
         if contentView.frame != localBounds {
             contentView.frame = localBounds
         }
-        if artworkTintLayer.frame != localBounds {
-            artworkTintLayer.frame = localBounds
+        if artworkHorizonLayer.frame != localBounds {
+            artworkHorizonLayer.frame = localBounds
         }
+        if artworkGlassSheenLayer.frame != localBounds {
+            artworkGlassSheenLayer.frame = localBounds
+        }
+        if prismContainerLayer.frame != localBounds {
+            prismContainerLayer.frame = localBounds
+        }
+        if prismRibbonLayer.frame != localBounds {
+            prismRibbonLayer.frame = localBounds
+        }
+        prismRibbonMask.frame = localBounds
+        let prismPath = CGPath(roundedRect: localBounds.insetBy(dx: 0.8, dy: 0.8), cornerWidth: max(0, cornerR - 0.8), cornerHeight: max(0, cornerR - 0.8), transform: nil)
+        prismRibbonMask.path = prismPath
+        // Trim prism ribbon strictly along the top chamfered rim so it glints like colored light on glass.
+        prismRibbonMask.strokeStart = 0.0
+        prismRibbonMask.strokeEnd = 1.0
+        let pAW = max(290, pillW * 0.42)
+        let pAH = pillH * 2.5
+        prismPoolA.bounds = CGRect(x: 0, y: 0, width: pAW, height: pAH)
+        prismPoolA.position = CGPoint(x: pillW * 0.26, y: pillH * 0.44)
+
+        let pBW = max(310, pillW * 0.46)
+        let pBH = pillH * 2.4
+        prismPoolB.bounds = CGRect(x: 0, y: 0, width: pBW, height: pBH)
+        prismPoolB.position = CGPoint(x: pillW * 0.56, y: pillH * 0.62)
+
+        let pCW = max(260, pillW * 0.38)
+        let pCH = pillH * 2.3
+        prismPoolC.bounds = CGRect(x: 0, y: 0, width: pCW, height: pCH)
+        prismPoolC.position = CGPoint(x: pillW * 0.84, y: pillH * 0.38)
+        updatePrismMotion(isPlaying: playbackViewModel.isPlaying, pillW: pillW, pillH: pillH)
         if abs(lastCornerRadius - cornerR) > 0.25 {
             lastCornerRadius = cornerR
             if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
@@ -638,6 +746,28 @@ final class AppKitNowPlayingBarView: NSView {
         let artFrame = NSRect(x: artLead, y: (centerH - artSz) * 0.5, width: artSz, height: artSz)
         if artButton.frame != artFrame { artButton.frame = artFrame }
 
+        // Variant 2 geometry: primary radial bloom locked behind the album cover + trailing counterweight + rim sheen.
+        let artCenterX = cgFrame.minX + artFrame.midX
+        let primaryW = max(320, pillW * 0.44)
+        let primaryH = pillH * 2.4
+        artworkAuraLayer.frame = CGRect(x: artCenterX - primaryW * 0.5, y: midY - primaryH * 0.5, width: primaryW, height: primaryH)
+
+        let secondaryW = max(280, pillW * 0.38)
+        let secondaryH = pillH * 2.2
+        secondaryAuraLayer.frame = CGRect(x: pillW * 0.80 - secondaryW * 0.5, y: midY * 1.15 - secondaryH * 0.5, width: secondaryW, height: secondaryH)
+
+        artworkRimLayer.frame = localBounds
+        artworkRimMask.frame = localBounds
+        let rimPath = CGPath(roundedRect: localBounds.insetBy(dx: 0.65, dy: 0.65), cornerWidth: cornerR - 0.65, cornerHeight: cornerR - 0.65, transform: nil)
+        artworkRimLayer.path = rimPath
+        let peakFrac = max(0.16, min(0.60, Double(artCenterX / max(1, pillW))))
+        artworkRimMask.locations = [
+            0.0,
+            NSNumber(value: peakFrac),
+            NSNumber(value: min(0.92, peakFrac + 0.38)),
+            1.0,
+        ]
+
         let textX = artFrame.maxX + (compactLayout ? 8 : 12) * s
         let textW = max(20, centerW - artLead - textX)
         let sliderH: CGFloat = 12
@@ -679,6 +809,12 @@ final class AppKitNowPlayingBarView: NSView {
         progressTimer?.invalidate()
         progressTimer = nil
         stopSliderDisplayLink()
+        stopPrismAnimations()
+        if glassTintAnimActive {
+            glassTintAnimActive = false
+            glassTintCurrent = glassTintTo
+            applyNativeGlassTintRGBA(glassTintClearToNil ? nil : glassTintTo)
+        }
         artworkTask?.cancel()
         metadataTask?.cancel()
         favoriteTask?.cancel()
@@ -717,6 +853,7 @@ final class AppKitNowPlayingBarView: NSView {
             _ = AppRenderLifecycle.shared.isPanelReflowing
             _ = UIScaleState.shared.scale
             _ = AccentColorState.shared.option
+            _ = NowPlayingBarAppearanceState.shared.tintStyle
             _ = NetworkMonitor.shared.isOnline
             _ = SleepTimerController.shared.mode
             _ = SleepTimerController.shared.remainingSeconds
@@ -741,6 +878,15 @@ final class AppKitNowPlayingBarView: NSView {
         let accent = NSColor(accentSwiftUI)
         seekSlider.setAccent(accentSwiftUI)
         volumeSlider.setAccent(accentSwiftUI)
+        let tintStyle = NowPlayingBarAppearanceState.shared.tintStyle
+        if let prevStyle = lastTintStyle, (prevStyle != tintStyle || lastTintIsDark != isDark) {
+            lastTintStyle = tintStyle
+            lastTintIsDark = isDark
+            applyArtworkTintColors(currentTintPalette, isDark: isDark, animated: true)
+        } else {
+            lastTintStyle = tintStyle
+            lastTintIsDark = isDark
+        }
         let hasPlayback = vm.currentTrackUri != nil
         let isPlaying = optimisticIsPlaying ?? vm.isPlaying
         if let opt = optimisticIsPlaying, opt == vm.isPlaying {
@@ -970,6 +1116,11 @@ final class AppKitNowPlayingBarView: NSView {
 
         updateProgressUI()
         restartProgressTimerIfNeeded()
+        updatePrismMotion(
+            isPlaying: isPlaying,
+            pillW: contentView.bounds.width,
+            pillH: contentView.bounds.height,
+        )
         if scaleChanged {
             needsLayout = true
         }
@@ -1073,9 +1224,9 @@ final class AppKitNowPlayingBarView: NSView {
         applyArtworkTintColors(palette, isDark: isDark, animated: animated)
     }
 
-    private static func tunedTintCGColor(_ color: NSColor, alpha: CGFloat, isDark: Bool) -> CGColor {
+    private static func tunedTintRGBA(_ color: NSColor, alpha: CGFloat, isDark: Bool, satBoost: CGFloat = 1.15) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
         guard color.alphaComponent > 0.01, let rgb = color.usingColorSpace(.sRGB) else {
-            return NSColor.clear.cgColor
+            return nil
         }
         var h: CGFloat = 0
         var s: CGFloat = 0
@@ -1083,39 +1234,307 @@ final class AppKitNowPlayingBarView: NSView {
         var a: CGFloat = 0
         rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
         if s < 0.08 {
-            return NSColor(srgbRed: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: isDark ? 0.08 : 0.05).cgColor
+            return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, isDark ? min(alpha, 0.12) : min(alpha, 0.08))
         }
-        let tunedSat = min(0.95, s * 1.15)
+        let tunedSat = min(0.95, s * satBoost)
         let tunedBri = isDark ? max(0.45, min(0.85, b)) : max(0.35, min(0.75, b))
-        return NSColor(hue: h, saturation: tunedSat, brightness: tunedBri, alpha: alpha).cgColor
+        let tuned = NSColor(hue: h, saturation: tunedSat, brightness: tunedBri, alpha: alpha).usingColorSpace(.sRGB) ?? rgb
+        return (tuned.redComponent, tuned.greenComponent, tuned.blueComponent, alpha)
+    }
+
+    private static func tunedTintCGColor(_ color: NSColor, alpha: CGFloat, isDark: Bool) -> CGColor {
+        guard let rgba = tunedTintRGBA(color, alpha: alpha, isDark: isDark) else {
+            return NSColor.clear.cgColor
+        }
+        return NSColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a).cgColor
+    }
+
+    private func applyNativeGlassTintRGBA(_ rgba: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)?) {
+        if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+            if let rgba, rgba.a > 0.002 {
+                g.tintColor = NSColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
+            } else {
+                g.tintColor = nil
+            }
+        }
     }
 
     private func applyArtworkTintColors(_ palette: [NSColor], isDark: Bool, animated: Bool) {
+        currentTintPalette = palette
+        let style = NowPlayingBarAppearanceState.shared.tintStyle
+        let hasColor = palette.contains(where: { $0.alphaComponent > 0.01 })
         let c0 = palette.first ?? .clear
         let c1 = palette.count > 1 ? palette[1] : c0
         let c2 = palette.count > 2 ? palette[2] : c1
-        // Peak the primary cover color behind the album art (~36% across the bar) and blend into secondary tones.
-        let target: [CGColor] = [
-            Self.tunedTintCGColor(c2, alpha: isDark ? 0.16 : 0.11, isDark: isDark),
-            Self.tunedTintCGColor(c0, alpha: isDark ? 0.28 : 0.20, isDark: isDark),
-            Self.tunedTintCGColor(c1, alpha: isDark ? 0.18 : 0.12, isDark: isDark),
-        ]
-        let fromColors = (artworkTintLayer.presentation()?.colors as? [CGColor]) ?? (artworkTintLayer.colors as? [CGColor]) ?? [
-            NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor,
-        ]
+        let clear = NSColor.clear.cgColor
+        let useNativeGlass: Bool
+        if #available(macOS 26.0, *) {
+            useNativeGlass = (glassBackground is NSGlassEffectView)
+        } else {
+            useNativeGlass = false
+        }
+
+        // Variant 1: horizontal 3-stop axial wash (.horizon), also macOS <26 fallback for .liquidGlass.
+        let horizonTarget: [CGColor] = if style == .horizon || (style == .liquidGlass && !useNativeGlass) {
+            [
+                Self.tunedTintCGColor(c2, alpha: isDark ? 0.16 : 0.11, isDark: isDark),
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.28 : 0.20, isDark: isDark),
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.18 : 0.12, isDark: isDark),
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+
+        // Variant 2: localized radial bloom behind artwork + trailing counterweight + colored rim (.aura).
+        let primaryTarget: [CGColor] = if style == .aura {
+            [
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.42 : 0.30, isDark: isDark),
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.16 : 0.11, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+        let secondaryTarget: [CGColor] = if style == .aura {
+            [
+                Self.tunedTintCGColor(c2, alpha: isDark ? 0.22 : 0.14, isDark: isDark),
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.08 : 0.05, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+        let rimStroke = (style == .aura && hasColor) ? Self.tunedTintCGColor(c0, alpha: 1.0, isDark: isDark) : clear
+        let rimMaskTarget: [CGColor] = if style == .aura && hasColor {
+            [
+                NSColor.white.withAlphaComponent(isDark ? 0.08 : 0.05).cgColor,
+                NSColor.white.withAlphaComponent(isDark ? 0.50 : 0.34).cgColor,
+                NSColor.white.withAlphaComponent(isDark ? 0.22 : 0.14).cgColor,
+                NSColor.white.withAlphaComponent(isDark ? 0.05 : 0.03).cgColor,
+            ]
+        } else {
+            [clear, clear, clear, clear]
+        }
+
+        // Variant 3: native macOS 26 NSGlassEffectView.tintColor + subtle vertical liquid sheen (.liquidGlass).
+        let sheenTarget: [CGColor] = if style == .liquidGlass && hasColor {
+            [
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.14 : 0.10, isDark: isDark),
+                clear,
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.09 : 0.06, isDark: isDark),
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+
+        // Variant 4: living 3-pool chromatic prism + iridescent top-edge ribbon (.prism).
+        let prismATarget: [CGColor] = if style == .prism && hasColor {
+            [
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.38 : 0.26, isDark: isDark),
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.12 : 0.08, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+        let prismBTarget: [CGColor] = if style == .prism && hasColor {
+            [
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.32 : 0.22, isDark: isDark),
+                Self.tunedTintCGColor(c2, alpha: isDark ? 0.12 : 0.08, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+        let prismCTarget: [CGColor] = if style == .prism && hasColor {
+            [
+                Self.tunedTintCGColor(c2, alpha: isDark ? 0.30 : 0.20, isDark: isDark),
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.10 : 0.07, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear]
+        }
+        let ribbonTarget: [CGColor] = if style == .prism && hasColor {
+            [
+                clear,
+                Self.tunedTintCGColor(c0, alpha: isDark ? 0.56 : 0.38, isDark: isDark),
+                Self.tunedTintCGColor(c1, alpha: isDark ? 0.48 : 0.32, isDark: isDark),
+                Self.tunedTintCGColor(c2, alpha: isDark ? 0.42 : 0.28, isDark: isDark),
+                clear,
+            ]
+        } else {
+            [clear, clear, clear, clear, clear]
+        }
+
+        let animateColors: (CAGradientLayer, [CGColor], String) -> Void = { layer, target, key in
+            let from = (layer.presentation()?.colors as? [CGColor]) ?? (layer.colors as? [CGColor]) ?? target.map { _ in clear }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: key)
+            layer.colors = target
+            CATransaction.commit()
+            if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let anim = CABasicAnimation(keyPath: "colors")
+                anim.fromValue = from
+                anim.toValue = target
+                anim.duration = 0.65
+                anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(anim, forKey: key)
+            }
+        }
+
+        animateColors(artworkHorizonLayer, horizonTarget, "artworkHorizonFade")
+        animateColors(artworkAuraLayer, primaryTarget, "artworkAuraFade")
+        animateColors(secondaryAuraLayer, secondaryTarget, "secondaryAuraFade")
+        animateColors(artworkGlassSheenLayer, sheenTarget, "artworkGlassSheenFade")
+        animateColors(prismPoolA, prismATarget, "prismAFade")
+        animateColors(prismPoolB, prismBTarget, "prismBFade")
+        animateColors(prismPoolC, prismCTarget, "prismCFade")
+        animateColors(prismRibbonLayer, ribbonTarget, "prismRibbonFade")
+        animateColors(artworkRimMask, rimMaskTarget, "artworkRimMaskFade")
+        updatePrismMotion(
+            isPlaying: playbackViewModel.isPlaying,
+            pillW: contentView.bounds.width,
+            pillH: contentView.bounds.height,
+        )
+
+        let fromStroke = artworkRimLayer.presentation()?.strokeColor ?? artworkRimLayer.strokeColor ?? clear
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        artworkTintLayer.removeAnimation(forKey: "artworkTintFade")
-        artworkTintLayer.colors = target
+        artworkRimLayer.removeAnimation(forKey: "artworkRimStrokeFade")
+        artworkRimLayer.strokeColor = rimStroke
         CATransaction.commit()
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let anim = CABasicAnimation(keyPath: "strokeColor")
+            anim.fromValue = fromStroke
+            anim.toValue = rimStroke
+            anim.duration = 0.65
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            artworkRimLayer.add(anim, forKey: "artworkRimStrokeFade")
+        }
 
-        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let anim = CABasicAnimation(keyPath: "colors")
-        anim.fromValue = fromColors
-        anim.toValue = target
-        anim.duration = 0.65
-        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        artworkTintLayer.add(anim, forKey: "artworkTintFade")
+        if useNativeGlass {
+            let targetRGBA: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)
+            let clearToNil: Bool
+            if style == .liquidGlass, hasColor,
+               let tuned = Self.tunedTintRGBA(c0, alpha: isDark ? 0.34 : 0.22, isDark: isDark, satBoost: 1.18)
+            {
+                targetRGBA = tuned
+                clearToNil = false
+            } else {
+                targetRGBA = (glassTintCurrent.r, glassTintCurrent.g, glassTintCurrent.b, 0.0)
+                clearToNil = true
+            }
+
+            if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, window != nil {
+                if glassTintCurrent.a <= 0.002, !clearToNil {
+                    glassTintFrom = (targetRGBA.r, targetRGBA.g, targetRGBA.b, 0.0)
+                } else {
+                    glassTintFrom = glassTintCurrent
+                }
+                glassTintTo = targetRGBA
+                glassTintClearToNil = clearToNil
+                glassTintStartTime = CACurrentMediaTime()
+                glassTintDuration = 0.55
+                glassTintAnimActive = true
+                startSeekRewindIfNeeded()
+            } else {
+                glassTintAnimActive = false
+                glassTintTo = targetRGBA
+                glassTintCurrent = targetRGBA
+                glassTintClearToNil = clearToNil
+                applyNativeGlassTintRGBA(clearToNil ? nil : targetRGBA)
+            }
+        }
+    }
+
+    private func updatePrismMotion(isPlaying: Bool, pillW: CGFloat, pillH: CGFloat) {
+        let shouldAnimate = NowPlayingBarAppearanceState.shared.tintStyle == .prism
+            && window != nil
+            && pillW > 60
+            && pillH > 20
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard shouldAnimate else {
+            stopPrismAnimations()
+            return
+        }
+        if isPlaying {
+            guard !isPrismAnimating else { return }
+            isPrismAnimating = true
+            let addDrift: (CAGradientLayer, CGFloat, CGFloat, CFTimeInterval) -> Void = { pool, dx, dy, duration in
+                let curX = pool.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0
+                let curY = pool.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
+                pool.removeAnimation(forKey: "prismDriftX")
+                pool.removeAnimation(forKey: "prismDriftY")
+                pool.removeAnimation(forKey: "prismSettleX")
+                pool.removeAnimation(forKey: "prismSettleY")
+                let ax = CABasicAnimation(keyPath: "transform.translation.x")
+                ax.fromValue = curX == 0 ? -dx : curX
+                ax.toValue = dx
+                ax.duration = duration
+                ax.autoreverses = true
+                ax.repeatCount = .infinity
+                ax.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pool.add(ax, forKey: "prismDriftX")
+
+                let ay = CABasicAnimation(keyPath: "transform.translation.y")
+                ay.fromValue = curY == 0 ? -dy : curY
+                ay.toValue = dy
+                ay.duration = duration * 0.73
+                ay.autoreverses = true
+                ay.repeatCount = .infinity
+                ay.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pool.add(ay, forKey: "prismDriftY")
+            }
+            addDrift(prismPoolA, max(28, pillW * 0.08), pillH * 0.16, 11.5)
+            addDrift(prismPoolB, max(36, pillW * 0.10), -pillH * 0.18, 13.8)
+            addDrift(prismPoolC, -max(26, pillW * 0.07), pillH * 0.15, 10.2)
+
+            prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
+            let ribbon = CABasicAnimation(keyPath: "locations")
+            ribbon.fromValue = [0.0, 0.18, 0.44, 0.72, 1.0]
+            ribbon.toValue = [0.0, 0.30, 0.60, 0.84, 1.0]
+            ribbon.duration = 9.0
+            ribbon.autoreverses = true
+            ribbon.repeatCount = .infinity
+            ribbon.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            prismRibbonLayer.add(ribbon, forKey: "prismRibbonBreath")
+        } else if isPrismAnimating {
+            // Gently settle back to rest on pause without freezing color transitions on paused skips.
+            isPrismAnimating = false
+            for pool in [prismPoolA, prismPoolB, prismPoolC] {
+                let curX = pool.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0
+                let curY = pool.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
+                pool.removeAnimation(forKey: "prismDriftX")
+                pool.removeAnimation(forKey: "prismDriftY")
+                let sx = CABasicAnimation(keyPath: "transform.translation.x")
+                sx.fromValue = curX
+                sx.toValue = 0
+                sx.duration = 0.8
+                sx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                pool.add(sx, forKey: "prismSettleX")
+
+                let sy = CABasicAnimation(keyPath: "transform.translation.y")
+                sy.fromValue = curY
+                sy.toValue = 0
+                sy.duration = 0.8
+                sy.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                pool.add(sy, forKey: "prismSettleY")
+            }
+            prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
+        }
+    }
+
+    private func stopPrismAnimations() {
+        isPrismAnimating = false
+        for pool in [prismPoolA, prismPoolB, prismPoolC] {
+            pool.removeAnimation(forKey: "prismDriftX")
+            pool.removeAnimation(forKey: "prismDriftY")
+            pool.removeAnimation(forKey: "prismSettleX")
+            pool.removeAnimation(forKey: "prismSettleY")
+        }
+        prismRibbonLayer.removeAnimation(forKey: "prismRibbonBreath")
     }
 
     private static func animateTrackTextSwap(on view: NSView) {
@@ -1137,7 +1556,7 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func startSeekRewindIfNeeded() {
-        guard (activeRewindEvent != nil || activeVolumeGlideEvent != nil), window != nil else {
+        guard (activeRewindEvent != nil || activeVolumeGlideEvent != nil || glassTintAnimActive), window != nil else {
             stopSliderDisplayLink()
             return
         }
@@ -1154,14 +1573,14 @@ final class AppKitNowPlayingBarView: NSView {
 
     private func stopSeekRewind() {
         activeRewindEvent = nil
-        if activeVolumeGlideEvent == nil {
+        if activeVolumeGlideEvent == nil && !glassTintAnimActive {
             stopSliderDisplayLink()
         }
     }
 
     private func stopVolumeGlide() {
         activeVolumeGlideEvent = nil
-        if activeRewindEvent == nil {
+        if activeRewindEvent == nil && !glassTintAnimActive {
             stopSliderDisplayLink()
         }
     }
@@ -1195,7 +1614,24 @@ final class AppKitNowPlayingBarView: NSView {
                 }
             }
         }
-        if activeRewindEvent == nil && activeVolumeGlideEvent == nil {
+        if glassTintAnimActive {
+            let rawT = min(1.0, max(0.0, (now - glassTintStartTime) / max(0.01, glassTintDuration)))
+            let eased = CGFloat(rawT * rawT * (3.0 - 2.0 * rawT))
+            let cur = (
+                r: glassTintFrom.r + (glassTintTo.r - glassTintFrom.r) * eased,
+                g: glassTintFrom.g + (glassTintTo.g - glassTintFrom.g) * eased,
+                b: glassTintFrom.b + (glassTintTo.b - glassTintFrom.b) * eased,
+                a: glassTintFrom.a + (glassTintTo.a - glassTintFrom.a) * eased,
+            )
+            glassTintCurrent = cur
+            if rawT >= 1.0 {
+                glassTintAnimActive = false
+                applyNativeGlassTintRGBA(glassTintClearToNil ? nil : glassTintTo)
+            } else {
+                applyNativeGlassTintRGBA(cur)
+            }
+        }
+        if activeRewindEvent == nil && activeVolumeGlideEvent == nil && !glassTintAnimActive {
             stopSliderDisplayLink()
         }
     }

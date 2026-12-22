@@ -14,7 +14,7 @@ struct PreferencesView: View {
         TabView {
             Tab("preferences.general", systemImage: "gearshape") {
                 GeneralSettingsView()
-                    .settingsPage(height: 730)
+                    .settingsPage(height: 775)
             }
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
@@ -64,6 +64,7 @@ private struct GeneralSettingsView: View {
     @AppStorage(MenuBarPlayerLayoutMode.storageKey) private var menuBarLayoutRaw = MenuBarPlayerLayoutMode.compact.rawValue
     @AppStorage(MenuBarPlayerBackdropStyle.storageKey) private var menuBarBackdropRaw = MenuBarPlayerBackdropStyle.gradient.rawValue
     @State private var accentState = AccentColorState.shared
+    @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
     private let startpagePrefs = StartpagePreferences.shared
     private let debugPrefs = DebugHUDPreferences.shared
@@ -116,6 +117,13 @@ private struct GeneralSettingsView: View {
                     }
                 }
             }
+
+            Picker("preferences.bar_tint", selection: Bindable(barAppearanceState).tintStyle) {
+                ForEach(NowPlayingBarTintStyle.allCases) { style in
+                    Text(style.titleKey).tag(style)
+                }
+            }
+            .pickerStyle(.segmented)
 
             LabeledContent("preferences.scale") {
                 VStack(alignment: .trailing, spacing: 8) {

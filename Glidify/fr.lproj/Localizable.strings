@@ -283,6 +283,12 @@
 "preferences.accent.blue" = "Bleu";
 "preferences.accent.purple" = "Violet";
 "preferences.accent.amber" = "Ambre";
+"preferences.bar_tint" = "Teinte de la barre";
+"preferences.bar_tint.standard" = "Standard";
+"preferences.bar_tint.horizon" = "Dégradé";
+"preferences.bar_tint.aura" = "Aura";
+"preferences.bar_tint.liquid_glass" = "Verre";
+"preferences.bar_tint.prism" = "Prisme";
 "preferences.scale" = "Échelle de l'interface";
 "preferences.scale.reset" = "Réinitialiser";
 "preferences.startpage.section" = "Accueil";
