@@ -240,6 +240,8 @@ public actor SpircController {
         // A hidden device is one no device list offers as a speaker, as Spotify's own apps do
         // not: an idle web player, or a session registered as one that cannot play, as this
         // one does.
+        // Sort deterministically because `cluster.devices` is a dictionary; otherwise every
+        // cluster push (e.g. starting playback) reorders rows in Speakers and the Connect popover.
         let devices = cluster.devices.filter { !$0.value.capabilities.hidden }.map { deviceId, deviceInfoProto in
             ClusterState.ConnectedDevice(
                 id: deviceId,
@@ -249,6 +251,9 @@ public actor SpircController {
                 volume: deviceInfoProto.volume,
                 disableVolume: deviceInfoProto.capabilities.disableVolume,
             )
+        }.sorted { lhs, rhs in
+            let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
 
         clusterStateSubject.send(ClusterState(

@@ -77,11 +77,14 @@ struct SoloistEventTests {
 
 @MainActor
 struct SoloistTargetTests {
-    /// Soloist plays for this Mac, so it takes a play even while a phone plays.
-    @Test func `a ready Soloist is where plays go`() {
+    /// An active Connect device keeps plays instead of letting Soloist steal playback.
+    /// Soloist is used only when no device is active.
+    @Test func `an active Connect device keeps plays over a ready Soloist`() {
         let model = PlaybackViewModel.shared
-        #expect(model.playbackDevice(activeDeviceId: "phone", soloistIsSetUp: true, soloistReadyId: "soloist") == "soloist")
+        #expect(model.playbackDevice(activeDeviceId: "phone", soloistIsSetUp: true, soloistReadyId: "soloist") == "phone")
+        #expect(model.playbackDevice(activeDeviceId: "soloist", soloistIsSetUp: true, soloistReadyId: "soloist") == "soloist")
         #expect(model.playbackDevice(activeDeviceId: nil, soloistIsSetUp: true, soloistReadyId: "soloist") == "soloist")
+        #expect(model.playbackDevice(activeDeviceId: "", soloistIsSetUp: true, soloistReadyId: "soloist") == "soloist")
     }
 
     /// Set up but not ready, with nothing else to play on, says so.

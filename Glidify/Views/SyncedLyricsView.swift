@@ -47,6 +47,7 @@ struct SyncedLyricsView: View {
     @State private var dualLockedAnchorY: CGFloat = 0.36
     @State private var lastDualScrollHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
     @State private var deferredTranslateTask: Task<Void, Never>?
+    @State private var scrollActivity = LyricsScrollActivity()
 
     private var trackId: String? {
         track?.id
@@ -65,9 +66,10 @@ struct SyncedLyricsView: View {
             case .idle, .loading:
                 loadingState
             case let .loaded(lyrics):
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRenderActive || dualAnimStart == nil)) { context in
+                let dualRows = buildDualRows(for: lyrics)
+                TimelineView(.animation(minimumInterval: nil, paused: !isRenderActive || dualAnimStart == nil)) { context in
                     let revealState = currentDualRevealState(at: context.date)
-                    lyricsScrollView(lyrics, revealState: revealState)
+                    lyricsScrollView(lyrics, dualRows: dualRows, revealState: revealState)
                         .onChange(of: context.date) { _, newDate in
                             finalizeDualAnimIfCompleted(at: newDate)
                         }
@@ -82,15 +84,11 @@ struct SyncedLyricsView: View {
                         triggerDualSubtitlesIfNeeded(lyrics)
                     }
                     .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
-                        animateDualReveal(enabled: enabled)
                         deferredTranslateTask?.cancel()
                         if enabled {
-                            deferredTranslateTask = Task {
-                                try? await Task.sleep(for: .milliseconds(48))
-                                guard !Task.isCancelled else { return }
-                                triggerDualSubtitlesIfNeeded(lyrics)
-                            }
+                            triggerDualSubtitlesIfNeeded(lyrics)
                         }
+                        animateDualReveal(enabled: enabled)
                     }
                     .onChange(of: trackId) { _, _ in
                         triggerDualSubtitlesIfNeeded(lyrics)
@@ -213,6 +211,7 @@ struct SyncedLyricsView: View {
         dualAnimOpening = enabled
         dualAnimStartHeight = current.heightFraction
         dualAnimStartOpacity = current.textOpacity
+        lastDualScrollHeight = current.heightFraction
         dualAnimDuration = enabled ? 0.44 : 0.42
         dualAnimStart = now
     }
@@ -270,13 +269,35 @@ struct SyncedLyricsView: View {
         }
     }
 
+    private struct DualRowSnapshot {
+        let subtitle: String?
+        let showSkeleton: Bool
+    }
+
+    private func buildDualRows(for lyrics: TrackLyrics) -> [DualRowSnapshot] {
+        // Keep rows alive while `dualSettledEnabled` is still true on frame 0 of closing
+        // (before `onChange` sets `dualAnimStart`), preventing a 1-frame collapse/re-expand jump.
+        guard lyricsPrefs.dualSubtitlesEnabled || dualSettledEnabled || dualAnimStart != nil else { return [] }
+        let currentTrackId = track?.id
+        return lyrics.lines.map { line in
+            guard !line.isInstrumental else {
+                return DualRowSnapshot(subtitle: nil, showSkeleton: false)
+            }
+            let subtitle = translationStore.translation(forLineText: line.rawText, trackId: currentTrackId)
+            let showSkeleton = subtitle == nil
+                && translationStore.shouldShowDualSkeleton(for: line.rawText, trackId: currentTrackId)
+            return DualRowSnapshot(subtitle: subtitle, showSkeleton: showSkeleton)
+        }
+    }
+
     // MARK: - Synced Scroll View
 
     @ViewBuilder
-    private func lyricsScrollView(_ lyrics: TrackLyrics, revealState: DualRevealState) -> some View {
+    private func lyricsScrollView(_ lyrics: TrackLyrics, dualRows: [DualRowSnapshot], revealState: DualRevealState) -> some View {
         let dualEnabled = lyricsPrefs.dualSubtitlesEnabled
         let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
         let subtitleLineHeight = Self.cachedSubtitleLineHeight(fontSize: subtitleFontSize)
+        let isPlaybackAnimating = isRenderActive && playbackViewModel.isPlaying
 
         ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -286,20 +307,16 @@ struct SyncedLyricsView: View {
 
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             let isLineActive = lyrics.isSynced && index == activeIndex
-                            let showSlot = revealState.isVisible
-                            let subtitle = showSlot
-                                ? translationStore.translation(forLineText: line.rawText, trackId: track?.id)
-                                : nil
-                            let showDualSkeleton = showSlot
-                                && subtitle == nil
-                                && !line.isInstrumental
-                                && translationStore.shouldShowDualSkeleton(for: line.rawText, trackId: track?.id)
+                            let dualRow = index < dualRows.count ? dualRows[index] : nil
+                            let subtitle = revealState.isVisible ? dualRow?.subtitle : nil
+                            let showDualSkeleton = revealState.isVisible && (dualRow?.showSkeleton ?? false)
                             let effectiveReveal = (!line.isInstrumental && (subtitle?.isEmpty == false || showDualSkeleton))
                                 ? revealState
                                 : .hidden
                             VitrineLyricLineRow(
                                 line: line,
                                 isActive: isLineActive,
+                                isPlaybackAnimating: isLineActive && isPlaybackAnimating,
                                 distance: activeIndex.map { min(abs(index - $0), 3) } ?? 0,
                                 isSynced: lyrics.isSynced,
                                 isManualScrolling: isManualScrolling,
@@ -311,6 +328,7 @@ struct SyncedLyricsView: View {
                                 dualSubtitleText: subtitle,
                                 showsDualSkeleton: showDualSkeleton,
                                 dualRevealState: effectiveReveal,
+                                scrollActivity: scrollActivity,
                                 onTap: {
                                     if lyrics.isSynced {
                                         if index == activeIndex, !line.isInstrumental {
@@ -345,7 +363,9 @@ struct SyncedLyricsView: View {
                         Spacer().frame(height: compact ? 36 : 150)
                     }
 
-                    if lyrics.lines.count <= 40 {
+                    // Keep typical songs eager so ultra-fast scroll avoids LazyVStack row
+                    // creation/word-measurement churn; keep LazyVStack only for very long lyrics.
+                    if lyrics.lines.count <= 150 {
                         VStack(
                             alignment: lyrics.isRtlLanguage ? .trailing : .leading,
                             spacing: compact ? 13 : 22,
@@ -412,7 +432,9 @@ struct SyncedLyricsView: View {
                 )
                 .accessibilityIdentifier("scroll.lyrics")
                 .onScrollPhaseChange { _, newPhase in
-                    if newPhase == .interacting || newPhase == .decelerating {
+                    let isActivelyScrolling = (newPhase == .interacting || newPhase == .decelerating)
+                    scrollActivity.setActivelyScrolling(isActivelyScrolling)
+                    if isActivelyScrolling {
                         pauseAutoScrollTemporarily()
                     }
                 }
@@ -428,10 +450,10 @@ struct SyncedLyricsView: View {
                     }
                 }
                 .onChange(of: revealState.heightFraction) { _, newValue in
-                    guard lyrics.isSynced, !isManualScrolling, let activeIndex,
-                          activeIndex < lyrics.lines.count
+                    guard lyrics.isSynced, !isManualScrolling, dualAnimStart != nil,
+                          let activeIndex, activeIndex < lyrics.lines.count
                     else { return }
-                    if abs(newValue - lastDualScrollHeight) < 0.015, newValue > 0.001, newValue < 0.999 {
+                    if abs(newValue - lastDualScrollHeight) < 0.0005, newValue > 0.001, newValue < 0.999 {
                         return
                     }
                     lastDualScrollHeight = newValue
@@ -446,26 +468,23 @@ struct SyncedLyricsView: View {
 
                 VStack(spacing: 10) {
                     if dualEnabled, let pairToInstall = translationStore.applePackNeedsDownloadPair {
-                        Button {
+                        LyricsGlassActionButton(
+                            titleKey: "lyrics.offline_download",
+                            systemImage: "arrow.down.circle",
+                        ) {
                             offlineDownloadConfig = TranslationSession.Configuration(
                                 source: Locale.Language(identifier: pairToInstall.source),
                                 target: Locale.Language(identifier: pairToInstall.target),
                             )
-                        } label: {
-                            Label("lyrics.offline_download", systemImage: "arrow.down.circle")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
                         }
-                        .buttonStyle(.plain)
-                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
 
                     if isManualScrolling && lyrics.isSynced {
-                        Button {
+                        LyricsGlassActionButton(
+                            titleKey: "lyrics.sync_button",
+                            systemImage: "arrow.up.and.down.text.horizontal",
+                        ) {
                             isManualScrolling = false
                             resumeTask?.cancel()
                             if let activeIndex, activeIndex < lyrics.lines.count {
@@ -474,17 +493,8 @@ struct SyncedLyricsView: View {
                                     proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                                 }
                             }
-                        } label: {
-                            Label("lyrics.sync_button", systemImage: "arrow.up.and.down.text.horizontal")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 9)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
                         }
-                        .buttonStyle(.plain)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
 
                     if let lineText = activeInsightLine {
@@ -536,7 +546,9 @@ struct SyncedLyricsView: View {
     }
 
     private func pauseAutoScrollTemporarily() {
-        isManualScrolling = true
+        if !isManualScrolling {
+            isManualScrolling = true
+        }
         resumeTask?.cancel()
         resumeTask = Task {
             try? await Task.sleep(for: .seconds(4))
@@ -565,12 +577,88 @@ struct SyncedLyricsView: View {
     }
 }
 
+// MARK: - Liquid Glass Floating Pill Button
+
+/// Matches the Shuffle / In Library capsule buttons (`NSGlassEffectView.regular`, clear tint,
+/// subtle white hover wash and gentle scale response).
+private struct LyricsGlassActionButton: View {
+    let titleKey: LocalizedStringKey
+    let systemImage: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(titleKey)
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(.white.opacity(0.95))
+            .padding(.horizontal, 15)
+            .frame(height: 30)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(LyricsGlassActionButtonStyle(isHovered: isHovered))
+        .onHover { isHovered = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isHovered)
+    }
+}
+
+private struct LyricsGlassActionButtonStyle: ButtonStyle {
+    let isHovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .overlay(
+                Capsule()
+                    .fill(.white.opacity(configuration.isPressed ? 0.14 : (isHovered ? 0.08 : 0.0)))
+                    .allowsHitTesting(false),
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : (isHovered ? 1.03 : 1.0))
+            .animation(.spring(response: 0.16, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
 // MARK: - Vitrine Line Row
+
+private final class LyricsScrollActivity {
+    private(set) var isActivelyScrolling = false
+    private var hoveredLineId: String?
+    private var clearHoveredCallback: (() -> Void)?
+
+    func setActivelyScrolling(_ active: Bool) {
+        isActivelyScrolling = active
+        if active, let clear = clearHoveredCallback {
+            hoveredLineId = nil
+            clearHoveredCallback = nil
+            clear()
+        }
+    }
+
+    func setHovered(lineId: String, clear: @escaping () -> Void) {
+        if let prevId = hoveredLineId, prevId != lineId, let prevClear = clearHoveredCallback {
+            prevClear()
+        }
+        hoveredLineId = lineId
+        clearHoveredCallback = clear
+    }
+
+    func clearIfMatching(lineId: String) {
+        guard hoveredLineId == lineId else { return }
+        hoveredLineId = nil
+        clearHoveredCallback = nil
+    }
+}
 
 private struct VitrineLyricLineRow: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line.id == rhs.line.id
             && lhs.isActive == rhs.isActive
+            && lhs.isPlaybackAnimating == rhs.isPlaybackAnimating
             && lhs.distance == rhs.distance
             && lhs.isSynced == rhs.isSynced
             && lhs.isManualScrolling == rhs.isManualScrolling
@@ -585,6 +673,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     }
     let line: TimedLyricLine
     let isActive: Bool
+    let isPlaybackAnimating: Bool
     let distance: Int
     let isSynced: Bool
     let isManualScrolling: Bool
@@ -596,15 +685,9 @@ private struct VitrineLyricLineRow: View, Equatable {
     let dualSubtitleText: String?
     let showsDualSkeleton: Bool
     let dualRevealState: DualRevealState
+    let scrollActivity: LyricsScrollActivity
     let onTap: () -> Void
     let onRequestInsight: () -> Void
-
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
-    @Environment(WindowState.self) private var windowState
-
-    private var isRenderActive: Bool {
-        AppRenderLifecycle.shared.isWindowVisible && !AppRenderLifecycle.shared.isPanelReflowing && (!compact || (windowState.isInspectorPresented && !windowState.isFullScreenPlayer))
-    }
 
     @State private var isHovering = false
 
@@ -634,15 +717,13 @@ private struct VitrineLyricLineRow: View, Equatable {
                 Group {
                     if line.isInstrumental {
                         if isActive {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playbackViewModel.isPlaying || !isRenderActive)) { _ in
-                                VitrineBreakDots(
-                                    isActive: true,
-                                    positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
-                                    startMs: line.startTimeMs,
-                                    endMs: line.endTimeMs,
-                                    fontSize: fontSize,
-                                )
-                            }
+                            ActiveBreakDotsLine(
+                                startMs: line.startTimeMs,
+                                endMs: line.endTimeMs,
+                                fontSize: fontSize,
+                                offsetMs: offsetMs,
+                                isPlaybackAnimating: isPlaybackAnimating,
+                            )
                             .padding(.vertical, compact ? 4 : 8)
                             .allowsHitTesting(false)
                         } else {
@@ -656,23 +737,32 @@ private struct VitrineLyricLineRow: View, Equatable {
                             .padding(.vertical, compact ? 4 : 8)
                         }
                     } else if !line.words.isEmpty && isSynced {
-                        // Always use the exact same WordWrapLayout for active and inactive lines so
-                        // words never re-wrap and line height never jumps when focus moves.
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive || !playbackViewModel.isPlaying || !isRenderActive)) { _ in
-                            KaraokeWordFlow(
+                        // Both active and inactive paths use the exact same WordWrapLayout metrics
+                        // so words never re-wrap and line height never jumps when focus moves.
+                        if isActive {
+                            ActiveKaraokeWordLine(
                                 words: line.words,
-                                positionMs: isActive ? max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs) : line.startTimeMs,
                                 fontSize: fontSize,
                                 isRtl: line.isRtl,
-                                isActive: isActive,
-                                inactiveOpacity: isActive ? 1.0 : inactiveOpacity,
+                                offsetMs: offsetMs,
+                                isPlaybackAnimating: isPlaybackAnimating,
                             )
+                            .allowsHitTesting(false)
+                        } else {
+                            StaticKaraokeWordFlow(
+                                words: line.words,
+                                fontSize: fontSize,
+                                isRtl: line.isRtl,
+                                inactiveOpacity: inactiveOpacity,
+                            )
+                            .allowsHitTesting(false)
                         }
-                        .allowsHitTesting(false)
                     } else {
                         Text(line.rawText)
                             .font(.system(size: isSynced ? fontSize : unsyncedFontSize, weight: .bold))
-                            .foregroundStyle(.white.opacity(isActive ? 1.0 : inactiveOpacity))
+                            .foregroundStyle(.white)
+                            .opacity(isActive ? 1.0 : inactiveOpacity)
+                            .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
                             .multilineTextAlignment(line.isRtl ? .trailing : .leading)
                             .lineSpacing(2)
                     }
@@ -741,11 +831,19 @@ private struct VitrineLyricLineRow: View, Equatable {
             }
         }
         .onHover { hovering in
-            isHovering = hovering
+            if hovering {
+                guard !scrollActivity.isActivelyScrolling else { return }
+                scrollActivity.setHovered(lineId: line.id) {
+                    isHovering = false
+                }
+                if !isHovering { isHovering = true }
+            } else {
+                scrollActivity.clearIfMatching(lineId: line.id)
+                if isHovering { isHovering = false }
+            }
         }
         .animation(.easeOut(duration: 0.24), value: isActive)
         .animation(.easeOut(duration: 0.16), value: isHovering)
-        .animation(.easeOut(duration: 0.22), value: isManualScrolling)
     }
 }
 
@@ -1382,6 +1480,79 @@ private struct WordBreakdownPanel: View {
 
 // MARK: - Word-by-Word Flow & Sweep (Vitrine KaraokeLines)
 
+/// Active-line wrapper that owns the `TimelineView` and `PlaybackViewModel` dependency so
+/// inactive rows never subscribe to playback state or allocate timers.
+private struct ActiveKaraokeWordLine: View {
+    let words: [TimedLyricWord]
+    let fontSize: CGFloat
+    let isRtl: Bool
+    let offsetMs: Int
+    let isPlaybackAnimating: Bool
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { _ in
+            KaraokeWordFlow(
+                words: words,
+                positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
+                fontSize: fontSize,
+                isRtl: isRtl,
+                isActive: true,
+                inactiveOpacity: 1.0,
+            )
+        }
+    }
+}
+
+private struct ActiveBreakDotsLine: View {
+    let startMs: Int
+    let endMs: Int
+    let fontSize: CGFloat
+    let offsetMs: Int
+    let isPlaybackAnimating: Bool
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { _ in
+            VitrineBreakDots(
+                isActive: true,
+                positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
+                startMs: startMs,
+                endMs: endMs,
+                fontSize: fontSize,
+            )
+        }
+    }
+}
+
+private struct StaticKaraokeWordFlow: View {
+    let words: [TimedLyricWord]
+    let fontSize: CGFloat
+    let isRtl: Bool
+    let inactiveOpacity: Double
+
+    var body: some View {
+        let joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
+        WordWrapLayout(
+            spaceWidth: fontSize * 0.26,
+            lineSpacing: 2,
+            isRtl: isRtl,
+            joinedFlags: joinedFlags,
+            fontSize: fontSize,
+        ) {
+            ForEach(words) { word in
+                Text(word.text)
+                    .font(.system(size: fontSize, weight: .bold))
+            }
+        }
+        .foregroundStyle(.white)
+        .opacity(inactiveOpacity)
+        .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
+    }
+}
+
 private struct KaraokeWordFlow: View {
     let words: [TimedLyricWord]
     let positionMs: Int
@@ -1391,11 +1562,12 @@ private struct KaraokeWordFlow: View {
     let inactiveOpacity: Double
 
     var body: some View {
+        let joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
         WordWrapLayout(
             spaceWidth: fontSize * 0.26,
             lineSpacing: 2,
             isRtl: isRtl,
-            joinedFlags: words.map(\.joined),
+            joinedFlags: joinedFlags,
             fontSize: fontSize,
         ) {
             ForEach(words) { word in
@@ -1652,7 +1824,7 @@ private struct DualHeightScaleLayout: Layout {
         if fraction >= 0.999 {
             return natural
         }
-        return CGSize(width: natural.width, height: (natural.height * fraction).rounded(.toNearestOrAwayFromZero))
+        return CGSize(width: natural.width, height: (natural.height * fraction * 2.0).rounded() * 0.5)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {

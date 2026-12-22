@@ -508,11 +508,9 @@ final class PlaybackViewModel {
 
     /// The device a play goes to, or nil after saying why there is none.
     ///
-    /// Soloist plays for this Mac, so a ready Soloist takes every play, even while a phone is
-    /// active. Until it is ready, an active device serves the request, so a phone still plays
-    /// while Soloist starts. Only when neither exists is there anything to tell the user, and
-    /// what depends on whether Soloist is set up at all: the bar says it is not ready yet, or
-    /// the alert that opens Settings comes up.
+    /// Respects any active Connect device: if playback is already on another device (phone,
+    /// speaker, etc.), plays stay there instead of being pulled onto Glidify. Only when no
+    /// device is active does playback fall back to a ready Soloist for this Mac.
     ///
     /// The cluster is the only source of the active device, and it needs the dealer socket the
     /// session holds: with no session there are no devices, and a play has nowhere to go but a
@@ -522,11 +520,11 @@ final class PlaybackViewModel {
         soloistIsSetUp: Bool = SoloistEngine.isSetUp,
         soloistReadyId: String? = SoloistEngine.shared.readyDeviceId,
     ) -> String? {
+        if let activeDeviceId, !activeDeviceId.isEmpty {
+            return activeDeviceId
+        }
         if soloistIsSetUp, let soloistReadyId {
             return soloistReadyId
-        }
-        if let activeDeviceId {
-            return activeDeviceId
         }
         if soloistIsSetUp {
             errorMessage = String(localized: "soloist.not_ready")
@@ -631,6 +629,9 @@ final class PlaybackViewModel {
             resolvedDeviceId = await SoloistEngine.shared.waitUntilReady()
             guard playRequestGeneration == gen, !Task.isCancelled else { return }
             await ensureSessionReadyForPlayback()
+            if let nowActive = player.activeDeviceId, !nowActive.isEmpty {
+                resolvedDeviceId = nowActive
+            }
         }
 
         guard playRequestGeneration == gen, !Task.isCancelled else { return }
@@ -1142,6 +1143,12 @@ final class PlaybackViewModel {
                     guard let soloistId = await SoloistEngine.shared.waitUntilReady(), !Task.isCancelled else {
                         if !Task.isCancelled {
                             _ = playbackDevice(activeDeviceId: player.activeDeviceId)
+                        }
+                        return
+                    }
+                    if let nowActive = player.activeDeviceId, !nowActive.isEmpty {
+                        await MainActor.run {
+                            self.dispatchResumeCommand()
                         }
                         return
                     }

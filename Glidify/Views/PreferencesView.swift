@@ -1187,7 +1187,8 @@ private struct IntegrationsSettingsView: View {
 
 private struct DiscordRPCSettingsSection: View {
     private let discord = DiscordRPCService.shared
-    @State private var appIdInput = DiscordRPCService.shared.clientId
+    @State private var appIdInput = ""
+    @State private var isEditingAppId = false
 
     var body: some View {
         Section {
@@ -1198,13 +1199,24 @@ private struct DiscordRPCSettingsSection: View {
                     .foregroundStyle(statusColor)
             }
 
-            HStack(spacing: 8) {
-                TextField("discord.settings.app_id", text: $appIdInput)
-                    .textFieldStyle(.roundedBorder)
-                Button("playlist.edit_details.save") {
-                    discord.clientId = appIdInput
+            if !discord.clientId.isEmpty && !isEditingAppId {
+                LabeledContent("discord.settings.app_id") {
+                    HStack {
+                        Text("soloist.key_saved")
+                            .foregroundStyle(.secondary)
+                        Button("soloist.edit_key") {
+                            appIdInput = ""
+                            isEditingAppId = true
+                        }
+                        Button("action.remove", role: .destructive) {
+                            discord.clientId = ""
+                            appIdInput = ""
+                            isEditingAppId = false
+                        }
+                    }
                 }
-                .disabled(appIdInput.trimmingCharacters(in: .whitespacesAndNewlines) == discord.clientId)
+            } else {
+                SecureField("discord.settings.app_id", text: $appIdInput)
             }
 
             HStack {
@@ -1215,6 +1227,20 @@ private struct DiscordRPCSettingsSection: View {
                         discord.reconnect()
                     }
                     .controlSize(.small)
+                }
+                if discord.clientId.isEmpty || isEditingAppId {
+                    if isEditingAppId {
+                        Button("action.cancel") {
+                            appIdInput = ""
+                            isEditingAppId = false
+                        }
+                    }
+                    Button("playlist.edit_details.save") {
+                        discord.clientId = appIdInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        appIdInput = ""
+                        isEditingAppId = false
+                    }
+                    .disabled(appIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         } header: {
