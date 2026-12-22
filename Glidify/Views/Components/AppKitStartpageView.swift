@@ -2675,10 +2675,18 @@ private final class AppKitStartpageTrackRow: NSView {
     override func mouseUp(with event: NSEvent) {
         guard let track else { return }
         let local = convert(event.locationInWindow, from: nil)
-        if event.clickCount >= 2 {
+        if let artistId = track.artistId, artistHitRect.contains(local) {
+            if event.clickCount == 1 {
+                onOpenArtist?(artistId)
+            }
+            return
+        }
+        if SmartAudioPreferences.shared.playOnSingleClick {
+            if event.clickCount == 1 {
+                onPlay?(track)
+            }
+        } else if event.clickCount >= 2 {
             onPlay?(track)
-        } else if let artistId = track.artistId, artistHitRect.contains(local) {
-            onOpenArtist?(artistId)
         }
     }
 }

@@ -311,9 +311,49 @@ final class PlaybackViewModel {
     private var isConnectionReady = false
 
     /// Whether the displayed position runs on. It arrives over the session, from whichever
-    /// device plays, and holds while the session is down.
+    /// device plays, and holds while the session is down or while an optimistically started track
+    /// is still waiting for confirmation from the cluster.
     private var positionRuns: Bool {
-        isPlaying && isConnectionReady
+        isPlaying && isConnectionReady && pendingOptimisticTrackUri == nil
+    }
+
+    private var pendingOptimisticTrackUri: String?
+    private var pendingOptimisticSetAt: Double = 0
+    private var pendingOptimisticGeneration: UInt64 = 0
+
+    /// Reflects a user-initiated track switch immediately across the dock bar, FullScreen gradient,
+    /// active row, and menu bar while the Connect command is still in flight.
+    private func applyOptimisticTrackSwitch(trackUri: String, generation: UInt64) {
+        guard let trackId = SpotifyURI.trackId(from: trackUri), !trackId.isEmpty else { return }
+        let prevDur = Double(displayedDurationMs ?? trackDurationMs)
+        let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        let storedDurMs = (store?.tracks[trackId]?.durationMs).flatMap { $0 > 0 ? UInt32($0) : nil } ?? 0
+
+        pendingOptimisticTrackUri = trackUri
+        pendingOptimisticSetAt = Self.positionClockNow()
+        pendingOptimisticGeneration = generation
+        clearPendingSeek()
+        shown = ShownPlayback(
+            trackUri: trackUri,
+            trackId: trackId,
+            isPlaying: true,
+            durationMs: storedDurMs,
+            shuffle: shown?.shuffle ?? false,
+            repeatMode: shown?.repeatMode ?? .off,
+            canSkipNext: shown?.canSkipNext ?? true,
+            canShuffle: shown?.canShuffle ?? true,
+            canRepeat: shown?.canRepeat ?? true,
+        )
+        emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
+        anchorPosition(0, optimistic: true)
+        updateNowPlayingInfo()
+    }
+
+    private func withdrawOptimisticTrackSwitch(generation: UInt64? = nil) {
+        guard pendingOptimisticTrackUri != nil else { return }
+        if let generation, pendingOptimisticGeneration != generation { return }
+        pendingOptimisticTrackUri = nil
+        handlePlaybackStateUpdate(player.playback)
     }
 
     private var lastAlbumArtURL: String?
@@ -563,7 +603,18 @@ final class PlaybackViewModel {
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         // A track or a context alike: `ConnectCommand.Context` tells them apart.
         let directFallback = (trackIndex == nil && startingAtUri == nil) ? uri : startingAtUri
-        await start(.play(uri: uri, trackIndex: trackIndex, trackUri: startingAtUri), directFallbackUri: directFallback)
+        let optimisticTrackUri: String? = if let startingAtUri {
+            startingAtUri
+        } else if uri.hasPrefix("spotify:track:") {
+            uri
+        } else {
+            nil
+        }
+        await start(
+            .play(uri: uri, trackIndex: trackIndex, trackUri: startingAtUri),
+            directFallbackUri: directFallback,
+            optimisticTrackUri: optimisticTrackUri,
+        )
     }
 
     /// Plays a context shuffled, as the pages' Zufällig buttons do: shuffle on, then the context
@@ -623,7 +674,11 @@ final class PlaybackViewModel {
     /// Starts content on the device `playbackDevice` names, once the session is up. The
     /// cluster reports what it plays, and the bar and the queue follow it through the player
     /// model.
-    private func start(_ command: ConnectCommand, directFallbackUri: String? = nil) async {
+    private func start(
+        _ command: ConnectCommand,
+        directFallbackUri: String? = nil,
+        optimisticTrackUri: String? = nil,
+    ) async {
         if activeSource == .local {
             LocalAudioEngine.shared.stop()
             activeSource = .spotify
@@ -634,6 +689,9 @@ final class PlaybackViewModel {
         let gen = playRequestGeneration
         isLoading = true
         errorMessage = nil
+        if let optimisticTrackUri {
+            applyOptimisticTrackSwitch(trackUri: optimisticTrackUri, generation: gen)
+        }
         defer {
             if playRequestGeneration == gen {
                 isLoading = false
@@ -658,10 +716,12 @@ final class PlaybackViewModel {
 
         guard playRequestGeneration == gen, !Task.isCancelled else { return }
         guard let deviceId = resolvedDeviceId else {
+            withdrawOptimisticTrackSwitch(generation: gen)
             return
         }
         guard commandSource != nil else {
             errorMessage = String(localized: "error.player_not_initialized")
+            withdrawOptimisticTrackSwitch(generation: gen)
             return
         }
 
@@ -720,6 +780,7 @@ final class PlaybackViewModel {
         }
         if let lastError, !sentDirectWSFallback {
             errorMessage = lastError.localizedDescription
+            withdrawOptimisticTrackSwitch(generation: gen)
         }
     }
 
@@ -870,6 +931,7 @@ final class PlaybackViewModel {
         guard let promise, optimisticAnchorTime == promise else { return }
         debugLog("PlaybackViewModel", "Withdrawing the position a failed command promised")
         clearPendingSeek()
+        pendingOptimisticTrackUri = nil
         handlePlaybackStateUpdate(player.playback)
     }
 
@@ -880,6 +942,7 @@ final class PlaybackViewModel {
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
+        pendingOptimisticTrackUri = nil
         playRequestGeneration &+= 1
         isLoading = false
         errorMessage = nil
@@ -1060,9 +1123,9 @@ final class PlaybackViewModel {
                 resume()
             }
         case let .next(_, uri, uid):
-            skip(.skipNext(to: uri, uid: uid))
+            skip(.skipNext(to: uri, uid: uid), optimisticTrackUri: uri)
         case let .previous(_, uri):
-            skip(.play(uri: player.queue?.context ?? uri, trackUri: uri))
+            skip(.play(uri: player.queue?.context ?? uri, trackUri: uri), optimisticTrackUri: uri)
         }
     }
 
@@ -1112,14 +1175,22 @@ final class PlaybackViewModel {
 
     private func skip(
         _ command: ConnectCommand,
+        optimisticTrackUri: String? = nil,
         declined: @escaping (SpclientError) -> Void = { _ in },
     ) {
         guard sendTransportCommand(command, promisesPosition: true, declined: declined) else {
             return
         }
 
+        if let optimisticTrackUri {
+            playRequestGeneration &+= 1
+            applyOptimisticTrackSwitch(trackUri: optimisticTrackUri, generation: playRequestGeneration)
+            return
+        }
+
         let prevDur = Double(displayedDurationMs ?? trackDurationMs)
         let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        pendingOptimisticTrackUri = nil
         clearPendingSeek()
         emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
         anchorPosition(0, optimistic: true)
@@ -1171,6 +1242,7 @@ final class PlaybackViewModel {
     func pause() {
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
+        pendingOptimisticTrackUri = nil
         if activeSource == .local {
             LocalAudioEngine.shared.pause()
             updateNowPlayingPosition()
@@ -1831,6 +1903,22 @@ final class PlaybackViewModel {
         let prevTrackUri = currentTrackUri
         let prevDurationMs = Double(displayedDurationMs ?? trackDurationMs)
         let prevPositionMs = Double(interpolatedPositionMs)
+        if let pendingUri = pendingOptimisticTrackUri {
+            let age = max(0, Self.positionClockNow() - pendingOptimisticSetAt)
+            if state.trackUri == pendingUri {
+                if state.isPlaying || state.positionMs > 0 || age >= 2.0 {
+                    pendingOptimisticTrackUri = nil
+                } else {
+                    // Hold the optimistic "starting" state while the remote device is still buffering at 0:00.
+                    return
+                }
+            } else if age < 5.0 {
+                debugLog("PlaybackViewModel", "Ignoring stale track echo \(state.trackUri) while starting \(pendingUri) (age=\(String(format: "%.2f", age))s)")
+                return
+            } else {
+                pendingOptimisticTrackUri = nil
+            }
+        }
         let trackChanged = state.trackUri != prevTrackUri
         // Connect snapshots carry these as signed 64-bit integers, so do not let a malformed
         // one turn a narrowing conversion into a process trap.

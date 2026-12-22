@@ -523,6 +523,9 @@
 "preferences.audio.clear_volumes" = "Réinitialiser";
 "preferences.audio.current_output" = "Sortie active";
 "preferences.audio.footer" = "Met la lecture locale en pause lorsqu'un casque Bluetooth, USB ou filaire est débranché et restaure le dernier volume enregistré pour chaque sortie.";
+"preferences.playback.controls_section" = "Sélection des titres";
+"preferences.playback.play_single_click" = "Lire un titre en un seul clic";
+"preferences.playback.play_single_click_footer" = "Cmd-clic et Maj-clic permettent toujours de sélectionner plusieurs titres sans lancer la lecture.";
 "track.menu.selected_count %lld" = "%lld titres sélectionnés";
 "track.menu.add_n_to_queue %lld" = "Ajouter %lld titres à la file";
 "track.menu.add_n_to_favorites %lld" = "Ajouter %lld titres aux favoris";

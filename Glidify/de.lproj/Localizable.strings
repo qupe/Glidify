@@ -523,6 +523,9 @@
 "preferences.audio.clear_volumes" = "Zurücksetzen";
 "preferences.audio.current_output" = "Aktive Ausgabe";
 "preferences.audio.footer" = "Pausiert die lokale Wiedergabe beim Trennen von Bluetooth-, USB- oder kabelgebundenen 3,5-mm-Kopfhörern und stellt die zuletzt gespeicherte Lautstärke je Ausgabegerät wieder her.";
+"preferences.playback.controls_section" = "Titelauswahl";
+"preferences.playback.play_single_click" = "Titel per einfachem Klick abspielen";
+"preferences.playback.play_single_click_footer" = "Cmd-Klick und Umschalt-Klick wählen weiterhin mehrere Titel ohne Wiedergabe aus.";
 "track.menu.selected_count %lld" = "%lld Titel ausgewählt";
 "track.menu.add_n_to_queue %lld" = "%lld Titel zur Warteschlange hinzufügen";
 "track.menu.add_n_to_favorites %lld" = "%lld Titel zu Favoriten hinzufügen";

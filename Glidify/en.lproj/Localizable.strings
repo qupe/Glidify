@@ -523,6 +523,9 @@
 "preferences.audio.clear_volumes" = "Reset";
 "preferences.audio.current_output" = "Active Output";
 "preferences.audio.footer" = "Pauses local playback if Bluetooth, USB, or wired 3.5mm headphones disconnect, and restores the last volume level saved for each output device.";
+"preferences.playback.controls_section" = "Track Selection";
+"preferences.playback.play_single_click" = "Play track on single click";
+"preferences.playback.play_single_click_footer" = "Cmd-click and Shift-click continue to select multiple tracks without starting playback.";
 "track.menu.selected_count %lld" = "%lld tracks selected";
 "track.menu.add_n_to_queue %lld" = "Add %lld tracks to Queue";
 "track.menu.add_n_to_favorites %lld" = "Add %lld tracks to Favorites";

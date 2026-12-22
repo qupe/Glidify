@@ -19,7 +19,7 @@ struct PreferencesView: View {
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
                 PlaybackSettingsView()
-                    .settingsPage(height: 440)
+                    .settingsPage(height: 520)
             }
 
             Tab("preferences.lyrics", systemImage: "quote.bubble") {
@@ -268,9 +268,18 @@ private struct GeneralSettingsView: View {
 
 /// What plays on this Mac: Spotify's Soloist, the only player, and its key.
 private struct PlaybackSettingsView: View {
+    private let audioPrefs = SmartAudioPreferences.shared
+
     var body: some View {
         Form {
             SoloistSection()
+            Section {
+                Toggle("preferences.playback.play_single_click", isOn: Bindable(audioPrefs).playOnSingleClick)
+            } header: {
+                Text("preferences.playback.controls_section")
+            } footer: {
+                Text("preferences.playback.play_single_click_footer")
+            }
             SmartAudioSection()
         }
         .formStyle(.grouped)

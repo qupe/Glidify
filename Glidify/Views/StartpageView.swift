@@ -537,7 +537,7 @@ struct StartpageView: View {
             LazyVGrid(columns: columns, spacing: 2 * s) {
                 ForEach(tracks.enumerated(), id: \.element.id) { index, track in
                     TopTrackRow(rank: index + 1, track: track)
-                        .onTapGesture(count: 2) {
+                        .onTapGesture(count: SmartAudioPreferences.shared.playOnSingleClick ? 1 : 2) {
                             play(track)
                         }
                 }
@@ -550,6 +550,9 @@ struct StartpageView: View {
     /// The top tracks are no context Spotify can name, and Soloist plays nothing of a list sent
     /// without one (issue 242). One Spotify will not play starts nothing, as in every list.
     private func play(_ track: Track) {
+        if SmartAudioPreferences.shared.playOnSingleClick, (NSApp.currentEvent?.clickCount ?? 1) > 1 {
+            return
+        }
         if let message = track.unplayableMessage {
             playbackViewModel.errorMessage = message
             return

@@ -795,9 +795,16 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             }
 
             refreshRows(forIds: prevIds.symmetricDifference(selectedRowIds))
+
+            let hasSelectionModifier = !flags.intersection([.shift, .command, .option, .control]).isEmpty
+            let clickCount = NSApp.currentEvent?.clickCount ?? 1
+            if SmartAudioPreferences.shared.playOnSingleClick, !hasSelectionModifier, clickCount == 1 {
+                parent.onPlayRow(row)
+            }
         }
 
         @objc func handleDoubleClick() {
+            guard !SmartAudioPreferences.shared.playOnSingleClick else { return }
             guard let tableView else { return }
             let rowIdx = tableView.clickedRow
             guard rowIdx >= 0, let row = dataRow(at: rowIdx) else { return }

@@ -28,6 +28,7 @@ struct TrackRow: View {
     @State private var isTogglingFavorite = false
     @State private var showNewPlaylistDialog = false
     @State private var showPlaylistAddedSuccess = false
+    private let audioPrefs = SmartAudioPreferences.shared
 
     /// Favorite status from the store (single source of truth)
     private var isFavorited: Bool {
@@ -169,7 +170,7 @@ struct TrackRow: View {
                 onPlaylistAdded: showSuccessFeedback,
             )
         }
-        .onTapGesture(count: 2, perform: play)
+        .onTapGesture(count: audioPrefs.playOnSingleClick ? 1 : 2, perform: play)
         // Accessibility has no double-click, so Play is an action on the row, a group that keeps
         // its heart and menu reachable.
         .accessibilityElement(children: .contain)
@@ -188,6 +189,9 @@ struct TrackRow: View {
     /// Plays the row's track. One Spotify will not play starts nothing: played, it would only
     /// fail with the same message.
     private func play() {
+        if audioPrefs.playOnSingleClick, (NSApp.currentEvent?.clickCount ?? 1) > 1 {
+            return
+        }
         if let message = track.unplayableMessage {
             playbackViewModel.errorMessage = message
             return

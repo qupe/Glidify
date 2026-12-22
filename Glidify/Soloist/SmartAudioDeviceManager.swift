@@ -23,6 +23,14 @@ final class SmartAudioPreferences {
         static let autoPause = "audio.autoPauseOnDisconnect.v1"
         static let perOutputVolume = "audio.rememberPerOutputVolume.v1"
         static let savedVolumes = "audio.savedVolumesByUID.v1"
+        static let playOnSingleClick = "playback.playOnSingleClick.v1"
+    }
+
+    var playOnSingleClick: Bool {
+        didSet {
+            guard playOnSingleClick != oldValue else { return }
+            UserDefaults.standard.set(playOnSingleClick, forKey: Keys.playOnSingleClick)
+        }
     }
 
     var autoPauseOnDisconnect: Bool {
@@ -44,6 +52,7 @@ final class SmartAudioPreferences {
 
     private init() {
         let defaults = UserDefaults.standard
+        playOnSingleClick = defaults.object(forKey: Keys.playOnSingleClick) as? Bool ?? true
         autoPauseOnDisconnect = defaults.object(forKey: Keys.autoPause) as? Bool ?? true
         rememberPerOutputVolume = defaults.object(forKey: Keys.perOutputVolume) as? Bool ?? true
         if let data = defaults.data(forKey: Keys.savedVolumes),
