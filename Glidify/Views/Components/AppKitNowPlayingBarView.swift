@@ -46,6 +46,9 @@ final class AppKitNowPlayingBarView: NSView {
     private let pillShadowView = FlippedView()
     private var glassBackground: NSView!
     private let contentView = FlippedView()
+    private let artworkTintLayer = CAGradientLayer()
+    private static var artworkTintPaletteCache: [String: [NSColor]] = [:]
+    private static var artworkTintPaletteOrder: [String] = []
 
     // Left transport group
     private let transportGroup = FlippedView()
@@ -204,6 +207,13 @@ final class AppKitNowPlayingBarView: NSView {
         contentView.wantsLayer = true
         contentView.layer?.backgroundColor = NSColor.clear.cgColor
         contentView.layer?.masksToBounds = true
+        artworkTintLayer.type = .axial
+        artworkTintLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        artworkTintLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        artworkTintLayer.locations = [0.0, 0.36, 1.0]
+        let clear = NSColor.clear.cgColor
+        artworkTintLayer.colors = [clear, clear, clear]
+        contentView.layer?.addSublayer(artworkTintLayer)
         pillShadowView.addSubview(contentView)
 
         setupControls()
@@ -530,6 +540,9 @@ final class AppKitNowPlayingBarView: NSView {
         }
         if contentView.frame != localBounds {
             contentView.frame = localBounds
+        }
+        if artworkTintLayer.frame != localBounds {
+            artworkTintLayer.frame = localBounds
         }
         if abs(lastCornerRadius - cornerR) > 0.25 {
             lastCornerRadius = cornerR
@@ -980,16 +993,21 @@ final class AppKitNowPlayingBarView: NSView {
                 AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark),
                 animated: hadPrevious && isTrackChange,
             )
+            applyArtworkTintColors([.clear, .clear, .clear], isDark: isDark, animated: hadPrevious && isTrackChange)
             return
         }
         let maxPx = max(64, Int((size * scale).rounded()))
         if let hit = AppKitArtworkCache.cachedImage(for: url, maxPixelSize: maxPx) {
             artButton.setImage(hit, animated: hadPrevious && isTrackChange)
+            updateArtworkTint(urlString: urlString, images: track?.images, image: hit, scale: scale, isDark: isDark, animated: hadPrevious && isTrackChange)
             return
         }
         // Keep the previous track's artwork visible while decoding to avoid flashing a placeholder.
         if !hadPrevious {
             artButton.setImage(AppKitArtworkCache.placeholder(size: size, cornerRadius: 6, isDark: isDark), animated: false)
+        }
+        if let urlString, let cached = Self.cachedTintPalette(urlString: urlString, images: track?.images, scale: scale) {
+            applyArtworkTintColors(cached, isDark: isDark, animated: hadPrevious && isTrackChange)
         }
         artworkTask = Task { @MainActor [weak self] in
             guard let img = await AppKitArtworkCache.loadImage(for: url, maxPixelSize: maxPx),
@@ -998,7 +1016,106 @@ final class AppKitNowPlayingBarView: NSView {
                   self.currentArtworkKey == key
             else { return }
             self.artButton.setImage(img, animated: hadPrevious && isTrackChange)
+            self.updateArtworkTint(urlString: urlString, images: track?.images, image: img, scale: scale, isDark: isDark, animated: hadPrevious && isTrackChange)
         }
+    }
+
+    private static func cachedTintPalette(urlString: String, images: ImageSet?, scale: CGFloat) -> [NSColor]? {
+        if let hit = artworkTintPaletteCache[urlString] {
+            return hit
+        }
+        if let visual = CurrentTrackVisualCache.cachedVisual(for: images, scale: scale) {
+            let colors = visual.palette.prefix(3).map { NSColor($0) }
+            if !colors.isEmpty {
+                storeTintPalette(colors, for: urlString)
+                return colors
+            }
+        }
+        return nil
+    }
+
+    private static func storeTintPalette(_ colors: [NSColor], for key: String) {
+        if artworkTintPaletteCache[key] == nil {
+            artworkTintPaletteOrder.append(key)
+            if artworkTintPaletteOrder.count > 48 {
+                let evicted = artworkTintPaletteOrder.removeFirst()
+                artworkTintPaletteCache.removeValue(forKey: evicted)
+            }
+        }
+        artworkTintPaletteCache[key] = colors
+    }
+
+    private func updateArtworkTint(
+        urlString: String?,
+        images: ImageSet?,
+        image: NSImage,
+        scale: CGFloat,
+        isDark: Bool,
+        animated: Bool,
+    ) {
+        guard let urlString else {
+            applyArtworkTintColors([.clear, .clear, .clear], isDark: isDark, animated: animated)
+            return
+        }
+        if let cached = Self.cachedTintPalette(urlString: urlString, images: images, scale: scale) {
+            applyArtworkTintColors(cached, isDark: isDark, animated: animated)
+            return
+        }
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let extracted: [NSColor]
+        if let cg {
+            extracted = ArtworkColorExtractor.extractPalette(from: cg).prefix(3).map { NSColor($0) }
+        } else {
+            extracted = ArtworkColorExtractor.extractPalette(from: image).prefix(3).map { NSColor($0) }
+        }
+        let palette = extracted.isEmpty ? [.clear, .clear, .clear] : extracted
+        Self.storeTintPalette(palette, for: urlString)
+        applyArtworkTintColors(palette, isDark: isDark, animated: animated)
+    }
+
+    private static func tunedTintCGColor(_ color: NSColor, alpha: CGFloat, isDark: Bool) -> CGColor {
+        guard color.alphaComponent > 0.01, let rgb = color.usingColorSpace(.sRGB) else {
+            return NSColor.clear.cgColor
+        }
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if s < 0.08 {
+            return NSColor(srgbRed: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: isDark ? 0.08 : 0.05).cgColor
+        }
+        let tunedSat = min(0.95, s * 1.15)
+        let tunedBri = isDark ? max(0.45, min(0.85, b)) : max(0.35, min(0.75, b))
+        return NSColor(hue: h, saturation: tunedSat, brightness: tunedBri, alpha: alpha).cgColor
+    }
+
+    private func applyArtworkTintColors(_ palette: [NSColor], isDark: Bool, animated: Bool) {
+        let c0 = palette.first ?? .clear
+        let c1 = palette.count > 1 ? palette[1] : c0
+        let c2 = palette.count > 2 ? palette[2] : c1
+        // Peak the primary cover color behind the album art (~36% across the bar) and blend into secondary tones.
+        let target: [CGColor] = [
+            Self.tunedTintCGColor(c2, alpha: isDark ? 0.16 : 0.11, isDark: isDark),
+            Self.tunedTintCGColor(c0, alpha: isDark ? 0.28 : 0.20, isDark: isDark),
+            Self.tunedTintCGColor(c1, alpha: isDark ? 0.18 : 0.12, isDark: isDark),
+        ]
+        let fromColors = (artworkTintLayer.presentation()?.colors as? [CGColor]) ?? (artworkTintLayer.colors as? [CGColor]) ?? [
+            NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor,
+        ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkTintLayer.removeAnimation(forKey: "artworkTintFade")
+        artworkTintLayer.colors = target
+        CATransaction.commit()
+
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let anim = CABasicAnimation(keyPath: "colors")
+        anim.fromValue = fromColors
+        anim.toValue = target
+        anim.duration = 0.65
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        artworkTintLayer.add(anim, forKey: "artworkTintFade")
     }
 
     private static func animateTrackTextSwap(on view: NSView) {
