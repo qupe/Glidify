@@ -128,8 +128,7 @@ struct AlbumDetailView: View {
                     columns: [.number, .plays],
                     currentSection: .albums,
                     selectionId: albumId,
-                    // An album is read in its own order.
-                    sortable: false,
+                    sortable: true,
                     play: { row in
                         Task {
                             await playbackViewModel.play(uri: album.uri, trackIndex: row.number - 1, startingAtUri: row.track.uri)

@@ -36,11 +36,14 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
     var currentAlbumId: String? { albumId }
     private var isLoading = false
     private var failureMessage: String?
-    private var rows: [TrackTableRow] = []
+    private var rawRows: [TrackTableRow] = []
+    private var displayedRows: [TrackTableRow] = []
     private var rowsRevision = 0
     private var lastLoadedAlbumId: String?
     private var lastFavoriteHash = 0
     private var lastResolvedPaletteKey: String?
+    private var sortColumn: TrackTableSortColumn = .number
+    private var sortAscending = true
     private var loadTask: Task<Void, Never>?
     private var favoriteTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
@@ -105,6 +108,18 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             self?.navigationCoordinator.navigateToArtistSection(artistId: artistId)
         }
 
+        columnHeaderView.onSortClick = { [weak self] col in
+            guard let self else { return }
+            if self.sortColumn == col {
+                self.sortAscending.toggle()
+            } else {
+                self.sortColumn = col
+                self.sortAscending = true
+            }
+            self.recomputeSortedRows()
+            self.refresh(forceReload: true)
+        }
+
         let dummyRep = makeRepresentable(rows: [], rowsRevision: 0)
         let coord = AppKitTrackTableRepresentable.Coordinator(parent: dummyRep)
         coord.tableView = tableView
@@ -162,6 +177,8 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         lastLoadedAlbumId = nil
         failureMessage = nil
         lastResolvedPaletteKey = nil
+        sortColumn = .number
+        sortAscending = true
         loadTask?.cancel()
         favoriteTask?.cancel()
         paletteTask?.cancel()
@@ -197,7 +214,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
 
     func scrollToCurrentTrack() {
         guard let uri = playbackViewModel.currentTrackUri,
-              let idx = rows.firstIndex(where: { $0.track.uri == uri })
+              let idx = displayedRows.firstIndex(where: { $0.track.uri == uri })
         else { return }
         let rowRect = tableView.rect(ofRow: idx)
         tableView.scrollToVisible(rowRect)
@@ -242,10 +259,10 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         let colHeaderH = (28 * s).rounded()
         let hairline = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
         let rowStride = (48 * s).rounded() + 2
-        let tableH = CGFloat(rows.count) * rowStride
-        let showTable = !rows.isEmpty
-        let showSkeleton = rows.isEmpty && isLoading && failureMessage == nil
-        let showError = rows.isEmpty && failureMessage != nil
+        let tableH = CGFloat(displayedRows.count) * rowStride
+        let showTable = !displayedRows.isEmpty
+        let showSkeleton = displayedRows.isEmpty && isLoading && failureMessage == nil
+        let showError = displayedRows.isEmpty && failureMessage != nil
         var bodyH: CGFloat = 0
         var y = headerH
 
@@ -410,6 +427,36 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         }
     }
 
+    private func recomputeSortedRows() {
+        guard !(sortColumn == .number && sortAscending) else {
+            displayedRows = rawRows
+            return
+        }
+        displayedRows = rawRows.sorted { lhs, rhs in
+            let comparison: ComparisonResult = switch sortColumn {
+            case .number:
+                lhs.number == rhs.number ? .orderedSame : (lhs.number < rhs.number ? .orderedAscending : .orderedDescending)
+            case .title:
+                lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+            case .album:
+                lhs.album.localizedCaseInsensitiveCompare(rhs.album)
+            case .added:
+                lhs.addedSortKey == rhs.addedSortKey ? .orderedSame : (lhs.addedSortKey < rhs.addedSortKey ? .orderedAscending : .orderedDescending)
+            case .plays: {
+                let lp = lhs.track.playCount ?? -1
+                let rp = rhs.track.playCount ?? -1
+                return lp == rp ? .orderedSame : (lp < rp ? .orderedAscending : .orderedDescending)
+            }()
+            case .duration:
+                lhs.durationMs == rhs.durationMs ? .orderedSame : (lhs.durationMs < rhs.durationMs ? .orderedAscending : .orderedDescending)
+            }
+            if comparison == .orderedSame {
+                return lhs.number < rhs.number
+            }
+            return sortAscending ? comparison == .orderedAscending : comparison == .orderedDescending
+        }
+    }
+
     private func refresh(forceReload: Bool) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let colorScheme: ColorScheme = isDark ? .dark : .light
@@ -419,7 +466,8 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         let scale = UIScaleState.shared.scale
 
         guard let id = albumId, let album = session.store.albums[id] else {
-            rows = []
+            rawRows = []
+            displayedRows = []
             rowsRevision = 0
             headerView.isHidden = true
             if let coord = tableCoordinator {
@@ -479,9 +527,9 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         ))
         columnHeaderView.configure(
             columns: [.number, .plays],
-            sortable: false,
-            sortColumn: .number,
-            sortAscending: true,
+            sortable: true,
+            sortColumn: sortColumn,
+            sortAscending: sortAscending,
             scale: scale,
             isDark: isDark,
         )
@@ -498,13 +546,15 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             }
         }
 
-        let newRows = tracks.enumerated().map { idx, track in
+        let newRawRows = tracks.enumerated().map { idx, track in
             TrackTableRow(id: "\(idx)", number: idx + 1, track: track)
         }
         var hasher = Hasher()
         hasher.combine(id)
-        hasher.combine(newRows.count)
-        for r in newRows {
+        hasher.combine(newRawRows.count)
+        hasher.combine(sortColumn)
+        hasher.combine(sortAscending)
+        for r in newRawRows {
             hasher.combine(r.track.id)
             hasher.combine(r.track.playCount)
             hasher.combine(r.track.isPlayable)
@@ -525,12 +575,13 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
         }
 
         let oldCoordParent = tableCoordinator?.parent
-        rows = newRows
+        rawRows = newRawRows
+        recomputeSortedRows()
         rowsRevision = nextRev
         lastLoadedAlbumId = id
 
         if let coord = tableCoordinator {
-            let rep = makeRepresentable(rows: newRows, rowsRevision: nextRev, accentOption: accentOption, colorScheme: colorScheme)
+            let rep = makeRepresentable(rows: displayedRows, rowsRevision: nextRev, accentOption: accentOption, colorScheme: colorScheme)
             let contextChanged = coord.lastContextKey != "albums#\(id)"
             coord.lastContextKey = "albums#\(id)"
             coord.parent = rep
@@ -577,10 +628,10 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
             columns: [.number, .plays],
             currentSection: .albums,
             selectionId: albumId,
-            sortable: false,
-            sortColumn: .number,
-            sortAscending: true,
-            isInListOrder: true,
+            sortable: true,
+            sortColumn: sortColumn,
+            sortAscending: sortAscending,
+            isInListOrder: sortColumn == .number && sortAscending,
             currentRowId: nil,
             playingUri: playbackViewModel.currentTrackUri,
             isPlaybackActive: playbackViewModel.isPlaying,
@@ -626,7 +677,7 @@ final class AppKitAlbumPageView: NSView, AppKitScrollHostedPage {
 
     private func playAlbum(shuffled: Bool) {
         guard let id = albumId, let album = session.store.albums[id] else { return }
-        let uris = rows.map(\.track.uri)
+        let uris = rawRows.map(\.track.uri)
         Task {
             if shuffled {
                 await playbackViewModel.playShuffled(uri: album.uri, trackUris: uris)
