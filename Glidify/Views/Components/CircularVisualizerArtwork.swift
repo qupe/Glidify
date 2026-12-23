@@ -396,7 +396,7 @@ private struct CircularVisualizerBody: View, Animatable {
                     .offset(y: 12 * (1.0 - CGFloat(p)))
                     .allowsHitTesting(false)
 
-                CoverArtworkCrossfadeView(image: image, artKey: artKey)
+                CoverArtworkCrossfadeView(image: image, artKey: artKey, side: liveSize)
                     .frame(width: liveSize, height: liveSize)
                     .clipShape(shape)
                     .overlay {
@@ -419,6 +419,7 @@ private struct CircularVisualizerBody: View, Animatable {
 private struct CoverArtworkCrossfadeView: View {
     let image: Image?
     let artKey: String?
+    let side: CGFloat
 
     @State private var previousImage: Image?
     @State private var currentImage: Image?
@@ -434,6 +435,8 @@ private struct CoverArtworkCrossfadeView: View {
                 previousImage
                     .resizable()
                     .aspectRatio(contentMode: .fill)
+                    .frame(width: side, height: side)
+                    .clipped()
                     .transaction { $0.animation = nil }
             }
 
@@ -441,9 +444,12 @@ private struct CoverArtworkCrossfadeView: View {
                 currentImage
                     .resizable()
                     .aspectRatio(contentMode: .fill)
+                    .frame(width: side, height: side)
+                    .clipped()
                     .opacity(reveal)
             }
         }
+        .frame(width: side, height: side)
         .onAppear {
             if currentImage == nil, let image {
                 currentImage = image

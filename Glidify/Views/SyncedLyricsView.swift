@@ -59,76 +59,87 @@ struct SyncedLyricsView: View {
     var body: some View {
         let _ = PerfProbe.recordRender("SyncedLyricsView")
         let state = lyricsStore.state(for: trackId)
+        let transitionKey: String = switch state {
+        case .idle, .loading: "loading"
+        case .loaded: "loaded-\(trackId ?? "")"
+        case .unavailable: "unavailable-\(trackId ?? "")"
+        case .failed: "failed-\(trackId ?? "")"
+        }
 
-        Group {
-            switch state {
-            case .idle, .loading:
-                loadingState
-            case let .loaded(lyrics):
-                let dualRows = buildDualRows(for: lyrics)
-                TimelineView(.animation(minimumInterval: nil, paused: !isRenderActive || dualAnimStart == nil)) { context in
-                    let revealState = currentDualRevealState(at: context.date)
-                    lyricsScrollView(lyrics, dualRows: dualRows, revealState: revealState)
-                        .onChange(of: context.date) { _, newDate in
-                            finalizeDualAnimIfCompleted(at: newDate)
-                        }
-                }
-                    .onAppear {
-                        let enabled = lyricsPrefs.dualSubtitlesEnabled
-                        dualAnimStart = nil
-                        dualAnimOpening = enabled
-                        dualAnimStartHeight = enabled ? 1.0 : 0.0
-                        dualAnimStartOpacity = enabled ? 1.0 : 0.0
-                        dualSettledEnabled = enabled
-                        syncActiveIndex(for: lyrics)
-                        triggerDualSubtitlesIfNeeded(lyrics)
+        ZStack {
+            Group {
+                switch state {
+                case .idle, .loading:
+                    loadingState
+                case let .loaded(lyrics):
+                    let dualRows = buildDualRows(for: lyrics)
+                    TimelineView(.animation(minimumInterval: nil, paused: !isRenderActive || dualAnimStart == nil)) { context in
+                        let revealState = currentDualRevealState(at: context.date)
+                        lyricsScrollView(lyrics, dualRows: dualRows, revealState: revealState)
+                            .onChange(of: context.date) { _, newDate in
+                                finalizeDualAnimIfCompleted(at: newDate)
+                            }
                     }
-                    .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
-                        deferredTranslateTask?.cancel()
-                        if enabled {
+                        .onAppear {
+                            let enabled = lyricsPrefs.dualSubtitlesEnabled
+                            dualAnimStart = nil
+                            dualAnimOpening = enabled
+                            dualAnimStartHeight = enabled ? 1.0 : 0.0
+                            dualAnimStartOpacity = enabled ? 1.0 : 0.0
+                            dualSettledEnabled = enabled
+                            syncActiveIndex(for: lyrics)
                             triggerDualSubtitlesIfNeeded(lyrics)
                         }
-                        animateDualReveal(enabled: enabled)
-                    }
-                    .onChange(of: trackId) { _, _ in
-                        triggerDualSubtitlesIfNeeded(lyrics)
-                    }
-                    .onChange(of: lyricsPrefs.targetLanguageCode) { _, _ in
-                        if lyricsPrefs.dualSubtitlesEnabled {
+                        .onChange(of: lyricsPrefs.dualSubtitlesEnabled) { _, enabled in
+                            deferredTranslateTask?.cancel()
+                            if enabled {
+                                triggerDualSubtitlesIfNeeded(lyrics)
+                            }
+                            animateDualReveal(enabled: enabled)
+                        }
+                        .onChange(of: trackId) { _, _ in
                             triggerDualSubtitlesIfNeeded(lyrics)
                         }
-                    }
-            case .unavailable:
-                emptyState(
-                    symbol: "quote.bubble",
-                    title: String(localized: "lyrics.unavailable"),
-                )
-            case .failed:
-                VStack(spacing: 12) {
-                    emptyState(
-                        symbol: "wifi.exclamationmark",
-                        title: String(localized: "lyrics.load_failed"),
-                    )
-                    if let track {
-                        Button("common.try_again") {
-                            Task {
-                                await lyricsStore.loadIfNeeded(
-                                    trackId: track.id,
-                                    imageURL: track.images.variants.first?.url,
-                                    trackName: track.name,
-                                    artistName: track.artistName,
-                                    albumName: track.albumName,
-                                    durationMs: track.durationMs,
-                                    force: true,
-                                )
+                        .onChange(of: lyricsPrefs.targetLanguageCode) { _, _ in
+                            if lyricsPrefs.dualSubtitlesEnabled {
+                                triggerDualSubtitlesIfNeeded(lyrics)
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
+                case .unavailable:
+                    emptyState(
+                        symbol: "quote.bubble",
+                        title: String(localized: "lyrics.unavailable"),
+                    )
+                case .failed:
+                    VStack(spacing: 12) {
+                        emptyState(
+                            symbol: "wifi.exclamationmark",
+                            title: String(localized: "lyrics.load_failed"),
+                        )
+                        if let track {
+                            Button("common.try_again") {
+                                Task {
+                                    await lyricsStore.loadIfNeeded(
+                                        trackId: track.id,
+                                        imageURL: track.images.variants.first?.url,
+                                        trackName: track.name,
+                                        artistName: track.artistName,
+                                        albumName: track.albumName,
+                                        durationMs: track.durationMs,
+                                        force: true,
+                                    )
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                        }
                     }
                 }
             }
+            .id(transitionKey)
+            .transition(.opacity)
         }
+        .animation(.easeInOut(duration: 0.34), value: transitionKey)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .onAppear {

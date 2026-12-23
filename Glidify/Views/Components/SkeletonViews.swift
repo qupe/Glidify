@@ -704,21 +704,36 @@ struct LyricsSkeleton: View {
     private static let lineWidths: [CGFloat] = [260, 340, 210, 310, 285, 230, 325, 195]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 14 : 22) {
-            ForEach(0 ..< (compact ? 6 : 8), id: \.self) { index in
+        VStack(alignment: .leading, spacing: compact ? 18 : 30) {
+            ForEach(0 ..< (compact ? 7 : 8), id: \.self) { index in
                 let rawWidth = Self.lineWidths[index % Self.lineWidths.count]
-                let width = compact ? rawWidth * 0.56 : rawWidth
+                let width = compact ? rawWidth * 0.58 : rawWidth
                 SkeletonBone(
-                    cornerRadius: compact ? 7 : 10,
+                    cornerRadius: compact ? 6 : 9,
                     tint: .white.opacity(index == 1 ? 0.16 : 0.09),
                 )
-                .frame(width: width, height: compact ? 20 : 28)
-                .opacity(max(0.28, 1.0 - Double(index) * 0.09))
+                .frame(maxWidth: width, alignment: .leading)
+                .frame(height: compact ? 18 : 26)
+                .opacity(max(0.24, 1.0 - Double(index) * 0.10))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, compact ? 14 : 24)
-        .padding(.vertical, compact ? 16 : 36)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, compact ? 26 : 116)
+        .padding(.leading, compact ? 16 : 28)
+        .padding(.trailing, compact ? 64 : 82)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: compact ? 0.08 : 0.10),
+                    .init(color: .black, location: compact ? 0.80 : 0.78),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom,
+            ),
+        )
+        .clipped()
     }
 }
 

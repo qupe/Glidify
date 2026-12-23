@@ -121,10 +121,13 @@ struct FullScreenPlayerView: View {
             let lyricsFontScale = min(max(geometry.size.width / 1280, 1.0), 1.22) * s
 
             let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
+            let hasResolved = (resolvedImage != nil)
             let activeImage = resolvedImage ?? instant?.image ?? cachedArtImage
-            let activeArtKey = (resolvedImage != nil ? cachedArtURL : instant?.key) ?? cachedArtURL
-            let activeBlurred = (cachedArtURL != nil ? cachedBlurredArtImage : nil) ?? instant?.blurred ?? activeImage
-            let activePalette = cachedArtURL != nil ? palette : (instant?.palette ?? palette)
+            let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? cachedArtURL
+            let activeBlurred = hasResolved
+                ? (cachedBlurredArtImage ?? activeImage)
+                : (instant.map { $0.blurred ?? $0.image } ?? cachedBlurredArtImage ?? activeImage)
+            let activePalette = hasResolved ? palette : (instant?.palette ?? palette)
 
             ZStack {
                 SpicyMeshBackdrop(
@@ -459,7 +462,7 @@ struct FullScreenPlayerView: View {
                     ),
                 )
             }
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .leading)
             .geometryGroup()
             .animation(.easeInOut(duration: 0.32), value: track?.id)
 
@@ -575,12 +578,12 @@ struct FullScreenPlayerView: View {
 
     private func applyVisual(image: Image, blurred: Image?, palette extracted: [Color], urlString: String) {
         CurrentTrackVisualCache.store(image: image, blurred: blurred, palette: extracted, key: urlString)
-        withAnimation(.easeInOut(duration: 0.7)) {
-            cachedArtImage = image
-            cachedBlurredArtImage = blurred
-            cachedArtURL = urlString
-            palette = extracted
-        }
+        // Update atomically without a global 0.7s layout animation; SpicyMeshBackdrop (0.75s),
+        // CoverArtworkCrossfadeView (0.42s), and the visualizer ring run their own transitions.
+        cachedArtImage = image
+        cachedBlurredArtImage = blurred
+        cachedArtURL = urlString
+        palette = extracted
     }
 
     private func loadArtworkIfNeeded() async {
