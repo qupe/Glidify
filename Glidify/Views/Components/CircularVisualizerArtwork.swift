@@ -390,6 +390,7 @@ private final class VisualizerRingDriver {
     private(set) var smoothedHaloLevels: [Double] = Array(repeating: 0, count: barCount)
     private(set) var avgEnergy: Double = 0
     private(set) var presenceSpring = SmoothSpring(value: 0)
+    private(set) var playPresenceSpring = SmoothSpring(value: 0) // 0 = paused/dissolved, 1 = playing/bloomed
     private(set) var styleSpring = SmoothSpring(value: 0) // 0 = bars, 1 = aura
     private(set) var colorA = HSBColor(h: 0.56, s: 0.35, b: 0.80)
     private(set) var colorB = HSBColor(h: 0.61, s: 0.32, b: 0.78)
@@ -406,6 +407,7 @@ private final class VisualizerRingDriver {
     private var lastTimestamp: TimeInterval?
 
     var ringPresence: Double { max(0.0, min(1.0, presenceSpring.value)) }
+    var playPresence: Double { max(0.0, min(1.0, playPresenceSpring.value)) }
     var styleBlend: Double { max(0.0, min(1.0, styleSpring.value)) }
 
     private static func fallbackEdgeColor(for index: Int, colorA: HSBColor, colorB: HSBColor) -> HSBColor {
@@ -433,11 +435,13 @@ private final class VisualizerRingDriver {
         lastTimestamp = now
 
         let targetPresence: Double = showRing ? 1.0 : 0.0
+        let targetPlay: Double = (showRing && isPlaying) ? 1.0 : 0.0
         let targetStyle: Double = style == .aura ? 1.0 : 0.0
         let hasEdgeTargets = targetEdgeColors.count == Self.barCount
 
         if !didSeedVisuals {
             presenceSpring = SmoothSpring(value: targetPresence)
+            playPresenceSpring = SmoothSpring(value: targetPlay)
             styleSpring = SmoothSpring(value: targetStyle)
             colorA = targetColorA
             colorB = targetColorB
@@ -450,6 +454,10 @@ private final class VisualizerRingDriver {
             didSeedVisuals = true
         } else {
             presenceSpring.step(target: targetPresence, dt: dt, stiffness: 185.0, damping: 27.2)
+            // Silky bloom on Play (95 / 19.5), long velvety exhale dissolve on Pause (52 / 14.4).
+            let playStiff = targetPlay > playPresenceSpring.value ? 95.0 : 52.0
+            let playDamp = targetPlay > playPresenceSpring.value ? 19.5 : 14.4
+            playPresenceSpring.step(target: targetPlay, dt: dt, stiffness: playStiff, damping: playDamp)
             if showRing {
                 styleSpring.step(target: targetStyle, dt: dt, stiffness: 165.0, damping: 25.7)
             } else {
@@ -523,6 +531,8 @@ private final class VisualizerRingDriver {
             && colorDist < 0.006
             && abs(targetPresence - presenceSpring.value) < 0.002
             && abs(presenceSpring.velocity) < 0.005
+            && abs(targetPlay - playPresenceSpring.value) < 0.002
+            && abs(playPresenceSpring.velocity) < 0.005
             && abs(targetStyle - styleSpring.value) < 0.002
             && abs(styleSpring.velocity) < 0.005
         if isSettled {
@@ -676,6 +686,7 @@ private struct CircularVisualizerBody: View, Animatable {
                 targetLightMix: targetLight,
             )
             let p = driver.ringPresence
+            let pp = driver.playPresence
             let sb = driver.styleBlend
             let lm = driver.lightMix
             let bars = driver.displayBars
@@ -696,6 +707,8 @@ private struct CircularVisualizerBody: View, Animatable {
 
             let activeShadowOpacity = 0.42 * (1.0 - p)
             let edgeBlurOpacity = p
+            // Always feather smoothly into the underlying [7,7,7] blurred auraLayer (shared by Bars & Aura).
+            let edgeFeather = p
 
             ZStack {
                 // Square-mode glow halo (skipped once fully circular to avoid redundant full-frame gradient work)
@@ -723,6 +736,7 @@ private struct CircularVisualizerBody: View, Animatable {
                         artHalf: artHalf,
                         outerRadius: outerRadius,
                         presence: p,
+                        playPresence: pp,
                         styleBlend: sb,
                         lightMix: lm,
                         avgEnergy: avgE,
@@ -766,15 +780,15 @@ private struct CircularVisualizerBody: View, Animatable {
                 .frame(width: liveSize, height: liveSize)
                 .clipShape(shape)
                 .mask {
-                    if p > 0.004, let maskImg = Self.edgeFeatherMask {
-                        // Layer opaque base `(1 - p)` over `maskImg` so alpha = (1 - p) + p*m:
-                        // center (m=1) stays 1.0 throughout the entire Square <-> Circle morph.
+                    if edgeFeather > 0.004, let maskImg = Self.edgeFeatherMask {
+                        // Layer opaque base `(1 - edgeFeather)` over `maskImg` so alpha = (1 - f) + f*m:
+                        // center (m=1) stays 1.0 throughout every Square/Bars/Aura morph.
                         ZStack {
                             maskImg
                                 .resizable()
                                 .interpolation(.high)
                                 .frame(width: liveSize, height: liveSize)
-                            Color.black.opacity(1.0 - p)
+                            Color.black.opacity(1.0 - edgeFeather)
                         }
                     } else {
                         Rectangle()
@@ -954,6 +968,7 @@ private struct VisualizerRenderSnapshot {
     let artHalf: Double
     let outerRadius: Double
     let presence: Double
+    let playPresence: Double
     let styleBlend: Double
     let lightMix: Double
     let avgEnergy: Double
@@ -1079,14 +1094,16 @@ private final class VisualizerRingNSView: NSView {
         }
         auraLayer.frame = bounds
         barsView.frame = bounds
-        if shouldHide || next.styleBlend <= 0.004 || bounds.width <= 1 || bounds.height <= 1 {
+        if shouldHide || bounds.width <= 1 || bounds.height <= 1 {
             if !auraLayer.isHidden {
                 auraLayer.isHidden = true
                 auraLayer.contents = nil
             }
         } else {
-            let auraAlpha = next.styleBlend * next.presence
-            let auraReach = 0.50 + 0.50 * next.styleBlend
+            // Keep a velvety idle-pad mist halo under Bars too (zero sharp circle cut, zero pie slices);
+            // switching Bars -> Aura smoothly blooms its audio reach from 0 -> 1.
+            let auraAlpha = next.presence
+            let auraReach = next.styleBlend
             updateAuraLayer(snapshot: next, alpha: auraAlpha, reachScale: auraReach)
         }
         if shouldHide || next.styleBlend >= 0.996 {
@@ -1277,23 +1294,31 @@ private final class VisualizerBarsSubView: NSView {
         let half = count / 2
 
         let lm = s.lightMix
-        let glowOpacity = (0.08 + (0.11 - 0.08) * lm) * alpha
+        let pp = max(0.0, min(1.0, s.playPresence))
+        let ppEase = pp * pp * (3.0 - 2.0 * pp)
+        guard ppEase > 0.004 else { return }
+
+        let glowOpacity = (0.08 + (0.11 - 0.08) * lm) * alpha * ppEase * ppEase
         let mainAlpha = (0.94 + 0.06 * lm) * alpha
+        let rootAlpha = CGFloat(ppEase)
+        // Outer tips dissolve ahead of the roots so bars evaporate softly like Aura mist.
+        let tipAlpha = CGFloat(ppEase * sqrt(ppEase))
         let hasEdgeColors = s.edgeColors.count == count
         let footR = s.artHalf * 0.88
+        let gradStartR = s.artHalf * 0.985
         let haloStartR = s.artHalf * 0.96
-        let halfStep = Double.pi / Double(count)
-        let wedgeOverlap = 0.014
-        let collarOuterR = s.artHalf * 1.005
+        let activeRestTipR = min(maxTipR, s.artHalf + restingBase)
+        let retractedTipR = s.artHalf - barWidth * 0.40
+        let restTipR = retractedTipR + (activeRestTipR - retractedTipR) * ppEase
 
         // Uniform-width crisp rounded-capsule bars starting deep beneath the solid cover edge (zero neck/flare kink).
         struct BarSegment {
             let p0: CGPoint
             let p1: CGPoint
             let gradStart: CGPoint
+            let gradEnd: CGPoint
             let haloStart: CGPoint
-            let angle: Double
-            let rootRGB: (r: CGFloat, g: CGFloat, b: CGFloat)
+            let haloFade: CGFloat
             let bodyComponents: [CGFloat]
             let haloComponents: [CGFloat]
         }
@@ -1304,16 +1329,19 @@ private final class VisualizerBarsSubView: NSView {
             let distFromBottom = i < half ? Double(i) : Double(count - 1 - i)
             let t = distFromBottom / Double(max(1, half - 1))
             let angle = Double.pi * 0.5 - (Double(i) + 0.5) / Double(count) * Double.pi * 2.0
-            let restTipR = min(maxTipR, s.artHalf + restingBase)
-            let available = max(8.0, maxTipR - restTipR)
+            let available = max(8.0, maxTipR - activeRestTipR)
             let targetTipR = restTipR + available * min(1.0, s.bars[i] * (1.0 - 0.10 * t)) * reachScale
             let drawnTipR = s.artHalf + (targetTipR - s.artHalf) * s.presence
             guard drawnTipR > footR + 0.5 else { continue }
             let cosA = cos(angle), sinA = sin(angle)
             let p0 = CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR))
             let p1 = CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR))
-            let gradStart = CGPoint(x: center.x + CGFloat(cosA * s.artHalf * 0.985), y: center.y + CGFloat(sinA * s.artHalf * 0.985))
+            // Keep gradient vector strictly outward (+10pt min) so opening frames never invert or flash colors.
+            let gradEndR = max(gradStartR + 10.0, drawnTipR)
+            let gradStart = CGPoint(x: center.x + CGFloat(cosA * gradStartR), y: center.y + CGFloat(sinA * gradStartR))
+            let gradEnd = CGPoint(x: center.x + CGFloat(cosA * gradEndR), y: center.y + CGFloat(sinA * gradEndR))
             let haloStart = CGPoint(x: center.x + CGFloat(cosA * haloStartR), y: center.y + CGFloat(sinA * haloStartR))
+            let haloFade = CGFloat(min(1.0, max(0.0, (drawnTipR - haloStartR - 2.0) / 14.0)))
             // Exact rim color at the root (zero brightness jump), softly brightening outward along the bar.
             let root = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sinA)
             let tip = root.with(
@@ -1326,65 +1354,27 @@ private final class VisualizerBarsSubView: NSView {
                 p0: p0,
                 p1: p1,
                 gradStart: gradStart,
+                gradEnd: gradEnd,
                 haloStart: haloStart,
-                angle: angle,
-                rootRGB: rRGB,
+                haloFade: haloFade,
                 bodyComponents: [
-                    rRGB.r, rRGB.g, rRGB.b, 1.0,
-                    tRGB.r, tRGB.g, tRGB.b, 1.0,
+                    rRGB.r, rRGB.g, rRGB.b, rootAlpha,
+                    tRGB.r, tRGB.g, tRGB.b, tipAlpha,
                 ],
                 haloComponents: [
                     tRGB.r, tRGB.g, tRGB.b, 0.0,
-                    tRGB.r, tRGB.g, tRGB.b, 1.0,
+                    tRGB.r, tRGB.g, tRGB.b, haloFade,
                 ],
             ))
         }
 
-        // Tight seam seal strictly inside the 94..99.5% feather band (no hazy ring outside the circle).
-        ctx.saveGState()
-        ctx.setAlpha(CGFloat(mainAlpha))
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        let wedgeR = collarOuterR * 1.02
-        for seg in segments {
-            let a0 = seg.angle + halfStep + wedgeOverlap
-            let a1 = seg.angle - halfStep - wedgeOverlap
-            ctx.setFillColor(red: seg.rootRGB.r, green: seg.rootRGB.g, blue: seg.rootRGB.b, alpha: 1.0)
-            ctx.beginPath()
-            ctx.move(to: center)
-            ctx.addLine(to: CGPoint(x: center.x + CGFloat(cos(a0) * wedgeR), y: center.y + CGFloat(sin(a0) * wedgeR)))
-            ctx.addLine(to: CGPoint(x: center.x + CGFloat(cos(a1) * wedgeR), y: center.y + CGFloat(sin(a1) * wedgeR)))
-            ctx.closePath()
-            ctx.fillPath()
-        }
-        ctx.setBlendMode(.destinationIn)
-        if let maskGrad = CGGradient(
-            colorSpace: Self.srgbSpace,
-            colorComponents: [
-                0, 0, 0, 1.0,
-                0, 0, 0, 0.0,
-            ],
-            locations: [0.0, 1.0],
-            count: 2,
-        ) {
-            ctx.drawRadialGradient(
-                maskGrad,
-                startCenter: center,
-                startRadius: CGFloat(s.artHalf * 0.94),
-                endCenter: center,
-                endRadius: CGFloat(collarOuterR),
-                options: [.drawsBeforeStartLocation],
-            )
-        }
-        ctx.endTransparencyLayer()
-        ctx.restoreGState()
-
-        // Soft zero-blur additive halo faded from alpha 0 at the rim.
+        // Soft zero-blur additive halo faded from alpha 0 at the rim (skipped until bar clears rim).
         ctx.saveGState()
         ctx.setBlendMode(.plusLighter)
         ctx.setAlpha(CGFloat(glowOpacity))
         ctx.setLineWidth(CGFloat(barWidth + 3.6))
         ctx.setLineCap(.round)
-        for seg in segments {
+        for seg in segments where seg.haloFade > 0.01 {
             ctx.saveGState()
             ctx.beginPath()
             ctx.move(to: seg.haloStart)
@@ -1422,7 +1412,7 @@ private final class VisualizerBarsSubView: NSView {
                 locations: [0.0, 1.0],
                 count: 2,
             ) {
-                ctx.drawLinearGradient(grad, start: seg.gradStart, end: seg.p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.drawLinearGradient(grad, start: seg.gradStart, end: seg.gradEnd, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             ctx.restoreGState()
         }
@@ -1536,7 +1526,7 @@ struct CircularVisualizerArtwork: View {
         settleTask?.cancel()
         isSettling = true
         settleTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1300))
+            try? await Task.sleep(for: .milliseconds(1800))
             guard !Task.isCancelled else { return }
             isSettling = false
         }
