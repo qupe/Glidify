@@ -657,7 +657,7 @@ private struct OnboardingSoloistStep: View {
 
                         SettingsRowDivider()
 
-                        OnboardingGuideAccordion(
+                        SetupGuideAccordion(
                             titleKey: "onboarding.guide.detailed",
                             isExpanded: $showDetailedGuide,
                         ) {
@@ -896,7 +896,7 @@ private struct OnboardingExtrasStep: View {
 
             SettingsRowDivider()
 
-            OnboardingGuideAccordion(
+            SetupGuideAccordion(
                 titleKey: "onboarding.guide.show",
                 isExpanded: $showTranslationGuide,
             ) {
@@ -1002,7 +1002,7 @@ private struct OnboardingExtrasStep: View {
 
             SettingsRowDivider()
 
-            OnboardingGuideAccordion(
+            SetupGuideAccordion(
                 titleKey: "onboarding.guide.show",
                 isExpanded: $showGeniusGuide,
             ) {
@@ -1079,7 +1079,7 @@ private struct OnboardingExtrasStep: View {
 
             SettingsRowDivider()
 
-            OnboardingGuideAccordion(
+            SetupGuideAccordion(
                 titleKey: "onboarding.guide.show",
                 isExpanded: $showDiscordGuide,
             ) {
@@ -1109,7 +1109,7 @@ private struct OnboardingExtrasStep: View {
 
 // MARK: - Shared Onboarding Building Blocks
 
-private func guideBullet(_ key: LocalizedStringKey) -> some View {
+func guideBullet(_ key: LocalizedStringKey) -> some View {
     HStack(alignment: .top, spacing: 8) {
         Circle()
             .fill(Color.secondary.opacity(0.6))
@@ -1123,7 +1123,7 @@ private func guideBullet(_ key: LocalizedStringKey) -> some View {
     }
 }
 
-private struct OnboardingGuideAccordion<Content: View>: View {
+struct SetupGuideAccordion<Content: View>: View {
     let titleKey: LocalizedStringKey
     @Binding var isExpanded: Bool
     @ViewBuilder let content: () -> Content

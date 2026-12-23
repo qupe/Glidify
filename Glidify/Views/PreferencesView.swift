@@ -7,6 +7,10 @@
 
 import SwiftUI
 
+extension Notification.Name {
+    static let glidifyApplySettingsTab = Notification.Name("com.qupe.Glidify.applySettingsTab")
+}
+
 private enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case playback
@@ -95,6 +99,40 @@ struct PreferencesView: View {
         }
         .frame(width: 660, height: 610)
         .background(Color(NSColor.windowBackgroundColor))
+        .onAppear {
+            applyPendingTabIfAny()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .glidifyApplySettingsTab)) { note in
+            if let raw = note.object as? String {
+                selectTab(for: raw)
+            }
+        }
+    }
+
+    private func applyPendingTabIfAny() {
+        if let pending = UserDefaults.standard.string(forKey: "pendingSettingsTab") {
+            UserDefaults.standard.removeObject(forKey: "pendingSettingsTab")
+            selectTab(for: pending)
+        }
+    }
+
+    private func selectTab(for target: String) {
+        switch target.lowercased() {
+        case "general", "settings":
+            selectedTab = .general
+        case "playback", "soloist":
+            selectedTab = .playback
+        case "lyrics", "genius":
+            selectedTab = .lyrics
+        case "storage", "cache":
+            selectedTab = .storage
+        case "shortcuts":
+            selectedTab = .shortcuts
+        case "integrations", "discord", "agent", "cli":
+            selectedTab = .integrations
+        default:
+            break
+        }
     }
 }
 
@@ -1096,6 +1134,7 @@ private struct SoloistSection: View {
     @AppStorage(SoloistEngine.setUpKey) private var isSetUp = false
     @State private var key = ""
     @State private var isChangingKey = false
+    @State private var showGuide = false
     private let engine = SoloistEngine.shared
 
     var body: some View {
@@ -1189,6 +1228,17 @@ private struct SoloistSection: View {
                 SettingsRowDivider()
                 QualityPicker()
                     .task(id: deviceId) { await engine.loadAudioQuality() }
+            }
+
+            SettingsRowDivider()
+            SetupGuideAccordion(titleKey: "onboarding.guide.show", isExpanded: $showGuide) {
+                VStack(alignment: .leading, spacing: 8) {
+                    guideBullet("onboarding.soloist.quick_step_1")
+                    guideBullet("onboarding.soloist.quick_step_2")
+                    guideBullet("onboarding.soloist.quick_step_3")
+                    guideBullet("onboarding.soloist.detail_3")
+                    guideBullet("onboarding.soloist.detail_4")
+                }
             }
         } trailing: {
             if isSetUp {
@@ -1299,6 +1349,7 @@ private struct LyricsSettingsView: View {
     @State private var isEditingToken = false
     @State private var saveError: String?
     @State private var selectedDictPairId = ""
+    @State private var showGeniusGuide = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1401,6 +1452,15 @@ private struct LyricsSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .padding(.bottom, 8)
+                }
+
+                SettingsRowDivider()
+                SetupGuideAccordion(titleKey: "onboarding.guide.show", isExpanded: $showGeniusGuide) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        guideBullet("onboarding.extras.genius_guide_1")
+                        guideBullet("onboarding.extras.genius_guide_2")
+                        guideBullet("onboarding.extras.genius_guide_3")
+                    }
                 }
             } trailing: {
                 if genius.hasToken {
@@ -2336,12 +2396,84 @@ private struct ShortcutKeyCaptureView: NSViewRepresentable {
     }
 }
 
-// MARK: - Integrations (Discord Rich Presence)
+// MARK: - Integrations (Discord Rich Presence & Agent CLI)
 
 private struct IntegrationsSettingsView: View {
     var body: some View {
         VStack(spacing: 16) {
             DiscordRPCSettingsSection()
+            AgentCLISettingsSection()
+        }
+    }
+}
+
+private struct AgentCLISettingsSection: View {
+    @State private var copiedPrompt = false
+    @State private var showGuide = false
+
+    private var cliInstalled: Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return FileManager.default.isExecutableFile(atPath: home.appending(path: ".local/bin/glidify").path)
+    }
+
+    private static let agentPrompt =
+        "Install and configure Glidify from https://github.com/qupe/Glidify. Follow docs/AGENT_SETUP.md, run scripts/install.sh and glidify doctor, apply my preferences via glidify config set, and guide me only through manual steps (Spotify sign-in / optional keys) using glidify open. Never ask me to paste keys or tokens into chat. If anything fails, check docs/TROUBLESHOOTING.md."
+
+    var body: some View {
+        SettingsCard(
+            title: "Agent Setup & CLI",
+            systemImage: "terminal",
+            footer: "preferences.cli.footer",
+        ) {
+            SettingsRow(
+                title: "preferences.cli.prompt_title",
+                subtitle: "preferences.cli.prompt_hint",
+            ) {
+                SettingsCapsuleButton(
+                    copiedPrompt ? "preferences.cli.copied" : "preferences.cli.copy_prompt",
+                    systemImage: copiedPrompt ? "checkmark" : "doc.on.doc",
+                    role: .primary,
+                    size: .compact,
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(Self.agentPrompt, forType: .string)
+                    copiedPrompt = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copiedPrompt = false
+                    }
+                }
+            }
+
+            SettingsRowDivider()
+
+            SettingsRow(
+                title: "preferences.cli.onboarding_title",
+                subtitle: "preferences.cli.onboarding_hint",
+            ) {
+                SettingsCapsuleButton("preferences.cli.open_onboarding", size: .compact) {
+                    NotificationCenter.default.post(name: GlidifyCLIConstants.localPreviewOnboardingNotification, object: nil)
+                    if let main = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !$0.title.contains("Settings") }) {
+                        main.makeKeyAndOrderFront(nil)
+                    }
+                }
+            }
+
+            SettingsRowDivider()
+
+            SetupGuideAccordion(titleKey: "onboarding.guide.show", isExpanded: $showGuide) {
+                VStack(alignment: .leading, spacing: 8) {
+                    guideBullet("preferences.cli.guide_1")
+                    guideBullet("preferences.cli.guide_2")
+                    guideBullet("preferences.cli.guide_3")
+                }
+            }
+        } trailing: {
+            SettingsStatusBadge(
+                cliInstalled ? "preferences.cli.installed" : "onboarding.status.optional",
+                color: cliInstalled ? .green : .secondary,
+                showDot: cliInstalled,
+            )
         }
     }
 }
@@ -2350,6 +2482,7 @@ private struct DiscordRPCSettingsSection: View {
     private let discord = DiscordRPCService.shared
     @State private var appIdInput = ""
     @State private var isEditingAppId = false
+    @State private var showGuide = false
 
     var body: some View {
         SettingsCard(
@@ -2413,6 +2546,15 @@ private struct DiscordRPCSettingsSection: View {
                 }
             }
             .padding(.vertical, 10)
+
+            SettingsRowDivider()
+            SetupGuideAccordion(titleKey: "onboarding.guide.show", isExpanded: $showGuide) {
+                VStack(alignment: .leading, spacing: 8) {
+                    guideBullet("onboarding.extras.discord_guide_1")
+                    guideBullet("onboarding.extras.discord_guide_2")
+                    guideBullet("onboarding.extras.discord_guide_3")
+                }
+            }
         } trailing: {
             SettingsStatusBadge(verbatim: statusText, color: statusColor)
         }

@@ -99,6 +99,19 @@ This builds `Glidify.app`, signs it ad-hoc, and installs it to `/Applications/Gl
 | `./build-local.sh --debug` | Build an unoptimized Debug binary |
 | `Glidify.xcodeproj` | Open in Xcode and run the `Glidify` scheme |
 
+### Quick Setup with an AI Agent
+
+Paste this into your AI agent:
+
+> Install and set up Glidify from https://github.com/qupe/Glidify.
+> Follow `docs/AGENT_SETUP.md`, run `./scripts/install.sh` and `~/.local/bin/glidify doctor`,
+> apply my preferences via `glidify config set`, and guide me only through manual steps
+> (Spotify sign-in / optional keys) using `glidify open`.
+> Never ask me to paste keys or tokens into chat.
+> If anything fails, check `docs/TROUBLESHOOTING.md`.
+
+See [`docs/AGENT_SETUP.md`](docs/AGENT_SETUP.md) for CLI commands and [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) for common fixes.
+
 ---
 
 ## Credits

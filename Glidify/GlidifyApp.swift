@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     MenuBarPlayerController.shared.showPopover()
                 }
             }
+            installCLIObservers()
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             endSearchEditing(onClickOf: event)
@@ -67,6 +68,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             Self.handlePriorityPlaybackKey(event)
+        }
+    }
+
+    @MainActor
+    private func installCLIObservers() {
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(
+            forName: GlidifyCLIConstants.configChangedNotification,
+            object: nil,
+            queue: .main,
+        ) { note in
+            let key = (note.userInfo?["key"] as? String) ?? (note.object as? String)
+            let value = note.userInfo?["value"] as? String
+            guard let key, let value else { return }
+            MainActor.assumeIsolated {
+                Self.applyLiveCLIConfig(key: key, value: value)
+            }
+        }
+        dnc.addObserver(
+            forName: GlidifyCLIConstants.openSectionNotification,
+            object: nil,
+            queue: .main,
+        ) { note in
+            let target = (note.userInfo?["target"] as? String) ?? (note.object as? String) ?? "app"
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                if target == "onboarding" {
+                    NotificationCenter.default.post(name: GlidifyCLIConstants.localPreviewOnboardingNotification, object: nil)
+                } else if target != "app" {
+                    NotificationCenter.default.post(name: GlidifyCLIConstants.localSettingsTabNotification, object: target)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func applyLiveCLIConfig(key: String, value: String) {
+        let defaults = UserDefaults.standard
+        switch key {
+        case "appearance":
+            if let mode = AppearanceMode(rawValue: value) {
+                defaults.set(mode.rawValue, forKey: AppearanceMode.storageKey)
+                mode.apply()
+            }
+        case "accent":
+            if let opt = AccentColorOption(rawValue: value) {
+                AccentColorState.shared.option = opt
+            }
+        case "ui.scale":
+            if let scale = Double(value) {
+                UIScaleState.shared.scale = CGFloat(scale)
+            }
+        case "bar.tint.enabled":
+            NowPlayingBarAppearanceState.shared.isTintEnabled = (value == "true")
+        case "bar.tint.style":
+            if let style = NowPlayingBarTintStyle(rawValue: value) {
+                NowPlayingBarAppearanceState.shared.tintStyle = style
+            }
+        case "lyrics.language":
+            LyricsPreferences.shared.targetLanguageCode = value
+        case "lyrics.dual_subtitles":
+            LyricsPreferences.shared.dualSubtitlesEnabled = (value == "true")
+        case "lyrics.translate_genius":
+            LyricsPreferences.shared.translateGeniusAnnotations = (value == "true")
+        case "lyrics.offset_ms":
+            if let ms = Int(value) {
+                LyricsPreferences.shared.globalOffsetMs = ms
+            }
+        case "discord.enabled":
+            DiscordRPCService.shared.isEnabled = (value == "true")
+        case "menubar.enabled":
+            MenuBarPlayerController.shared.isEnabled = (value == "true")
+        case "menubar.layout":
+            if let layout = MenuBarPlayerLayoutMode(rawValue: value) {
+                MenuBarPlayerController.shared.layoutMode = layout
+            }
+        case "menubar.backdrop":
+            if let style = MenuBarPlayerBackdropStyle(rawValue: value) {
+                MenuBarPlayerController.shared.backdropStyle = style
+            }
+        case "shortcuts.global_enabled":
+            AppShortcutStore.shared.isGlobalEnabled = (value == "true")
+        case "soloist.cache_mb":
+            if let mb = Int(value) {
+                Task { await SoloistEngine.shared.updateCacheLimitMB(mb) }
+            }
+        default:
+            break
         }
     }
 
@@ -161,7 +250,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - App
 
-@main
 struct GlidifyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var windowState: WindowState

@@ -732,3 +732,17 @@
 "onboarding.extras.discord_guide_1" = "Öffne discord.com/developers/applications und klicke auf „New Application“ (z. B. „Glidify“).";
 "onboarding.extras.discord_guide_2" = "Kopiere die numerische Application ID auf der Seite General Information.";
 "onboarding.extras.discord_guide_3" = "Füge sie oben ein und speichere sie. Glidify verbindet sich lokal über IPC mit Discord.";
+
+/* Agenten-Einrichtung & CLI */
+"preferences.cli.footer" = "Die CLI (`glidify`) liefert nur Status-Flags und erlaubt sichere UI-Einstellungen. Tokens und Schlüssel werden niemals gelesen oder ausgegeben.";
+"preferences.cli.prompt_title" = "Prompt für Agenten";
+"preferences.cli.prompt_hint" = "In einen beliebigen Coding-Agenten einfügen, um Glidify sauber einzurichten.";
+"preferences.cli.copy_prompt" = "Prompt kopieren";
+"preferences.cli.copied" = "Kopiert";
+"preferences.cli.onboarding_title" = "Einrichtungsassistent";
+"preferences.cli.onboarding_hint" = "Öffnet den geführten Setup-Dialog erneut, ohne dich abzumelden.";
+"preferences.cli.open_onboarding" = "Guide öffnen";
+"preferences.cli.installed" = "CLI bereit";
+"preferences.cli.guide_1" = "Führe scripts/install.sh im Glidify-Repository aus, um die App zu bauen und ~/.local/bin/glidify ohne sudo zu installieren.";
+"preferences.cli.guide_2" = "Starte glidify doctor für eine kompakte JSON-Prüfung von System, Spotify-Anmeldung, Soloist-Ablaufdatum und Integrationen.";
+"preferences.cli.guide_3" = "Nutze glidify config list und glidify config set <key> <value>, um sichere Einstellungen live anzupassen.";

@@ -732,3 +732,17 @@
 "onboarding.extras.discord_guide_1" = "Ouvrez discord.com/developers/applications et cliquez sur « New Application » (ex. « Glidify »).";
 "onboarding.extras.discord_guide_2" = "Copiez l’Application ID numérique depuis la page General Information.";
 "onboarding.extras.discord_guide_3" = "Collez-le ci-dessus et enregistrez. Glidify se connecte localement à Discord via IPC.";
+
+/* Configuration par agent et CLI */
+"preferences.cli.footer" = "Le CLI (`glidify`) expose uniquement des indicateurs de statut et une liste blanche de réglages. Il n’affiche jamais de jetons ni de clés.";
+"preferences.cli.prompt_title" = "Prompt pour agent";
+"preferences.cli.prompt_hint" = "À coller dans n’importe quel agent de code pour installer et vérifier Glidify.";
+"preferences.cli.copy_prompt" = "Copier le prompt";
+"preferences.cli.copied" = "Copié";
+"preferences.cli.onboarding_title" = "Assistant de démarrage";
+"preferences.cli.onboarding_hint" = "Rouvre la configuration guidée sans vous déconnecter.";
+"preferences.cli.open_onboarding" = "Ouvrir le guide";
+"preferences.cli.installed" = "CLI prêt";
+"preferences.cli.guide_1" = "Exécutez scripts/install.sh depuis le dépôt Glidify pour compiler l’app et installer ~/.local/bin/glidify sans sudo.";
+"preferences.cli.guide_2" = "Exécutez glidify doctor pour un résumé JSON compact du système, de la connexion Spotify, de Soloist et des intégrations.";
+"preferences.cli.guide_3" = "Utilisez glidify config list et glidify config set <key> <value> pour modifier les réglages sûrs en direct.";

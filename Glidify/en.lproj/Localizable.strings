@@ -732,3 +732,17 @@
 "onboarding.extras.discord_guide_1" = "Open discord.com/developers/applications and click “New Application” (for example, “Glidify”).";
 "onboarding.extras.discord_guide_2" = "Copy the numeric Application ID from the General Information page.";
 "onboarding.extras.discord_guide_3" = "Paste it above and save. Glidify connects locally to Discord over IPC with no external servers.";
+
+/* Agent Setup & CLI */
+"preferences.cli.footer" = "The headless CLI (`glidify`) exposes read-only setup booleans and an allowlist of UI preferences. It never reads or prints tokens or keys.";
+"preferences.cli.prompt_title" = "Agent setup prompt";
+"preferences.cli.prompt_hint" = "Paste into any coding agent to install and check Glidify cleanly.";
+"preferences.cli.copy_prompt" = "Copy Prompt";
+"preferences.cli.copied" = "Copied";
+"preferences.cli.onboarding_title" = "First-run setup guide";
+"preferences.cli.onboarding_hint" = "Reopen the guided setup window without signing out.";
+"preferences.cli.open_onboarding" = "Open Guide";
+"preferences.cli.installed" = "CLI ready";
+"preferences.cli.guide_1" = "Run scripts/install.sh from the Glidify repository to build the app and install ~/.local/bin/glidify (no sudo required).";
+"preferences.cli.guide_2" = "Run glidify doctor for a compact JSON check of environment, Spotify sign-in, Soloist build expiry, and optional integrations.";
+"preferences.cli.guide_3" = "Run glidify config list and glidify config set <key> <value> to change safe preferences live without editing plist files.";

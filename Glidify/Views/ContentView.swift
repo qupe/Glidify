@@ -11,9 +11,11 @@ struct ContentView: View {
     /// The app's, not the window's, like the session it ends; see `GlidifyApp`.
     @Environment(AuthViewModel.self) private var viewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openSettings) private var openSettings
     @AppStorage(OnboardingView.completedKey) private var hasCompletedOnboarding = false
     @State private var showSplash = !GlidifyApp.hostsUnitTests
     @State private var isPreviewingOnboarding = CommandLine.arguments.contains("--preview-onboarding")
+    @State private var didHandleLaunchOpenSettings = false
 
     private var shouldShowOnboarding: Bool {
         if viewModel.isLoading {
@@ -58,6 +60,36 @@ struct ContentView: View {
                 .ignoresSafeArea(.all)
                 .zIndex(100)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: GlidifyCLIConstants.localPreviewOnboardingNotification)) { _ in
+            withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.88)) {
+                isPreviewingOnboarding = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: GlidifyCLIConstants.localSettingsTabNotification)) { note in
+            let target = (note.object as? String) ?? "general"
+            openSettingsAndSelect(target)
+        }
+        .onAppear {
+            guard !didHandleLaunchOpenSettings else { return }
+            didHandleLaunchOpenSettings = true
+            let args = CommandLine.arguments
+            if let idx = args.firstIndex(of: "--open-settings"), args.indices.contains(idx + 1) {
+                let target = args[idx + 1]
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    openSettingsAndSelect(target)
+                }
+            }
+        }
+    }
+
+    private func openSettingsAndSelect(_ target: String) {
+        openSettings()
+        UserDefaults.standard.set(target, forKey: "pendingSettingsTab")
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            NotificationCenter.default.post(name: .glidifyApplySettingsTab, object: target)
         }
     }
 }
