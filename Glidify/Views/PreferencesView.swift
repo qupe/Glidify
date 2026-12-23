@@ -129,18 +129,11 @@ private struct SettingsTabBar: View {
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09))
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(
-                                            colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08),
-                                            lineWidth: 0.6,
-                                        ),
-                                )
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
                                 .matchedGeometryEffect(id: "activeSettingsTab", in: tabNamespace)
                         } else if isHovered {
                             Capsule()
-                                .fill(Color.primary.opacity(0.05))
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                         }
                     }
                     .contentShape(.capsule)
@@ -175,6 +168,30 @@ private struct SettingsGlassCapsuleSurface: ViewModifier {
                         .fill(.ultraThinMaterial)
                         .overlay(
                             Capsule()
+                                .strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                                    lineWidth: 0.75,
+                                ),
+                        ),
+                )
+        }
+    }
+}
+
+private struct SettingsGlassCircleSurface: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: .circle)
+        } else {
+            content
+                .background(
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Circle()
                                 .strokeBorder(
                                     colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
                                     lineWidth: 0.75,
@@ -426,63 +443,47 @@ private struct SettingsCapsuleButtonStyle: ButtonStyle {
     @State private var isHovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let accent = AccentColorState.shared.option
-        let accentColor = accent.resolvedColor(for: colorScheme)
-        let activeFG = accent.contrastingForeground(for: colorScheme)
+        let isDark = colorScheme == .dark
         let pressed = configuration.isPressed
         let hovering = isHovering && isEnabled
+        let baseWash = isDark ? Color.white : Color.black
 
-        let bg: Color = switch role {
+        // Matches AppKitDetailHeaderView's Play (playWash/playHoverWash) and Shuffle/Add to Library (clear/hoverWash).
+        let wash: Color = switch role {
         case .primary:
-            accentColor.opacity(pressed ? 0.80 : (hovering ? 1.0 : 0.90))
+            baseWash.opacity(pressed ? (isDark ? 0.30 : 0.20) : (hovering ? (isDark ? 0.24 : 0.15) : (isDark ? 0.16 : 0.10)))
         case .secondary:
             if isActive {
-                accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16)
+                baseWash.opacity(pressed ? (isDark ? 0.28 : 0.18) : (hovering ? (isDark ? 0.22 : 0.14) : (isDark ? 0.16 : 0.10)))
             } else {
-                Color.primary.opacity(pressed ? 0.16 : (hovering ? 0.12 : 0.07))
+                pressed
+                    ? baseWash.opacity(isDark ? 0.14 : 0.09)
+                    : (hovering ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear)
             }
         case .destructive:
-            Color.red.opacity(pressed ? 0.24 : (hovering ? 0.17 : 0.10))
-        }
-
-        let border: Color = switch role {
-        case .primary:
-            colorScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.10)
-        case .secondary:
-            if isActive {
-                accentColor.opacity(0.55)
-            } else {
-                Color.primary.opacity(hovering ? 0.19 : 0.12)
-            }
-        case .destructive:
-            Color.red.opacity(hovering ? 0.42 : 0.26)
+            Color.red.opacity(pressed ? 0.22 : (hovering ? 0.15 : 0.06))
         }
 
         let fg: Color = switch role {
-        case .primary:
-            activeFG
-        case .secondary:
-            isActive ? accentColor : Color.primary.opacity(hovering ? 0.98 : 0.86)
+        case .primary, .secondary:
+            .primary
         case .destructive:
-            colorScheme == .dark ? Color.red.opacity(0.95) : Color.red.opacity(0.88)
+            isDark ? Color.red.opacity(0.95) : Color.red.opacity(0.88)
         }
 
         configuration.label
             .foregroundStyle(fg)
             .padding(.horizontal, size.horizontalPadding)
             .frame(height: size.height)
-            .background(
-                Capsule()
-                    .fill(bg)
-                    .overlay(Capsule().strokeBorder(border, lineWidth: 0.75)),
-            )
+            .background(Capsule().fill(wash))
+            .modifier(SettingsGlassCapsuleSurface())
             .contentShape(.capsule)
-            .opacity(isEnabled ? 1.0 : 0.42)
-            .scaleEffect(isEnabled ? (pressed ? 0.95 : (hovering ? 1.03 : 1.0)) : 1.0)
+            .opacity(isEnabled ? 1.0 : 0.45)
+            .scaleEffect(isEnabled ? (pressed ? 0.96 : (hovering ? 1.04 : 1.0)) : 1.0)
             .focusable(false)
             .focusEffectDisabled()
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.22, dampingFraction: 0.76), value: hovering)
+            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
             .animation(.easeOut(duration: 0.10), value: pressed)
     }
 }
@@ -495,6 +496,8 @@ private struct SettingsLinkCapsule: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let baseWash = isDark ? Color.white : Color.black
         Link(destination: destination) {
             HStack(spacing: 4) {
                 Text(titleKey)
@@ -502,26 +505,17 @@ private struct SettingsLinkCapsule: View {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 9.5, weight: .bold))
             }
-            .foregroundStyle(Color.primary.opacity(isHovering ? 0.98 : 0.78))
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(
-                Capsule()
-                    .fill(Color.primary.opacity(isHovering ? 0.12 : 0.06))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(isHovering ? 0.20 : 0.12) : Color.black.opacity(isHovering ? 0.14 : 0.08),
-                                lineWidth: 0.75,
-                            ),
-                    ),
-            )
-            .scaleEffect(isHovering ? 1.03 : 1.0)
+            .background(Capsule().fill(isHovering ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear))
+            .modifier(SettingsGlassCapsuleSurface())
+            .scaleEffect(isHovering ? 1.04 : 1.0)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
     }
 }
 
@@ -557,26 +551,32 @@ private struct SettingsIconButton: View {
 private struct SettingsCircleButtonStyle: ButtonStyle {
     let destructive: Bool
     @Binding var isHovering: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let isDark = colorScheme == .dark
+        let baseWash = isDark ? Color.white : Color.black
         let hovering = isHovering && isEnabled
-        let fill: Color = if destructive {
-            Color.red.opacity(configuration.isPressed ? 0.22 : (hovering ? 0.14 : 0.0))
+        let wash: Color = if destructive {
+            Color.red.opacity(configuration.isPressed ? 0.22 : (hovering ? 0.14 : 0.04))
         } else {
-            Color.primary.opacity(configuration.isPressed ? 0.16 : (hovering ? 0.10 : 0.0))
+            configuration.isPressed
+                ? baseWash.opacity(isDark ? 0.16 : 0.10)
+                : (hovering ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear)
         }
 
         configuration.label
             .frame(width: 26, height: 26)
-            .background(Circle().fill(fill))
+            .background(Circle().fill(wash))
+            .modifier(SettingsGlassCircleSurface())
             .contentShape(.circle)
-            .opacity(isEnabled ? 1.0 : 0.38)
-            .scaleEffect(isEnabled ? (configuration.isPressed ? 0.88 : (hovering ? 1.05 : 1.0)) : 1.0)
+            .opacity(isEnabled ? 1.0 : 0.45)
+            .scaleEffect(isEnabled ? (configuration.isPressed ? 0.90 : (hovering ? 1.05 : 1.0)) : 1.0)
             .focusable(false)
             .focusEffectDisabled()
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.20, dampingFraction: 0.74), value: hovering)
+            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
             .animation(.easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
@@ -610,19 +610,11 @@ private struct SettingsPillPicker<T: Hashable>: View {
                         .background {
                             if isSelected {
                                 Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.95))
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(
-                                                colorScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.08),
-                                                lineWidth: 0.6,
-                                            ),
-                                    )
-                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 2, y: 1)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
                                     .matchedGeometryEffect(id: "selectedPill", in: pillNamespace)
                             } else if isHovered {
                                 Capsule()
-                                    .fill(Color.primary.opacity(0.05))
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                             }
                         }
                         .contentShape(.capsule)
@@ -636,14 +628,7 @@ private struct SettingsPillPicker<T: Hashable>: View {
             }
         }
         .padding(3)
-        .background(
-            Capsule()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.055))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75),
-                ),
-        )
+        .modifier(SettingsGlassCapsuleSurface())
         .opacity(isEnabled ? 1.0 : 0.45)
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selection)
     }
@@ -2206,6 +2191,8 @@ private struct ShortcutRecorderButton: View {
     @State private var isHovering = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let baseWash = isDark ? Color.white : Color.black
         let accent = AccentColorState.shared.option.resolvedColor(for: colorScheme)
         Button {
             if isRecording {
@@ -2225,27 +2212,24 @@ private struct ShortcutRecorderButton: View {
                         .fill(
                             isRecording
                                 ? accent.opacity(0.16)
-                                : Color.primary.opacity(isHovering && !isDisabled ? 0.12 : 0.07),
+                                : (isHovering && !isDisabled ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear),
                         )
                         .overlay(
                             Capsule()
-                                .strokeBorder(
-                                    isRecording
-                                        ? accent.opacity(0.85)
-                                        : Color.primary.opacity(isHovering && !isDisabled ? 0.20 : 0.13),
-                                    lineWidth: isRecording ? 1.2 : 0.75,
-                                ),
+                                .strokeBorder(isRecording ? accent.opacity(0.85) : .clear, lineWidth: isRecording ? 1.2 : 0),
                         ),
                 )
-                .scaleEffect(isHovering && !isDisabled ? 1.03 : 1.0)
+                .modifier(SettingsGlassCapsuleSurface())
+                .scaleEffect(isHovering && !isDisabled ? 1.04 : 1.0)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .focusable(false)
         .focusEffectDisabled()
         .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1.0)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
         .animation(.easeOut(duration: 0.15), value: isRecording)
         .background {
             if isRecording {

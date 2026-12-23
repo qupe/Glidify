@@ -3,6 +3,8 @@
 //  Glidify
 //
 //  Floating real-time performance monitor HUD (FPS, frame times, hitches, freezes, CPU, RAM).
+//  Uses a single lightweight translucent material backing (no nested Liquid Glass views)
+//  so monitoring adds minimal GPU/CPU overhead while matching Glidify's capsule aesthetic.
 //
 
 import SwiftUI
@@ -26,13 +28,18 @@ struct DebugPerformanceOverlay: View {
 
     private var healthColor: Color {
         if snap.peak5sFrameMs >= 50 || snap.runLoopPeak5sMs >= 45 {
-            return Color(red: 0.96, green: 0.32, blue: 0.32)
+            return Color(red: 0.98, green: 0.36, blue: 0.36)
         }
         if snap.peak5sFrameMs >= 22 || snap.runLoopPeak5sMs >= 16 || snap.scrollPeakDeltaMs >= 26 {
-            return Color(red: 0.96, green: 0.72, blue: 0.22)
+            return Color(red: 0.98, green: 0.75, blue: 0.28)
         }
-        return Color(red: 0.28, green: 0.84, blue: 0.48)
+        return Color(red: 0.30, green: 0.86, blue: 0.52)
     }
+
+    private var badColor: Color { Color(red: 0.98, green: 0.36, blue: 0.36) }
+    private var warnColor: Color { Color(red: 0.98, green: 0.75, blue: 0.28) }
+    private var goodColor: Color { Color(red: 0.30, green: 0.86, blue: 0.52) }
+    private var cpuColor: Color { Color(red: 0.38, green: 0.80, blue: 0.96) }
 
     var body: some View {
         Group {
@@ -42,6 +49,7 @@ struct DebugPerformanceOverlay: View {
                 expandedCard
             }
         }
+        .environment(\.colorScheme, .dark)
         .onAppear {
             monitor.start { activeContext }
             monitor.updateContext(activeContext)
@@ -70,6 +78,39 @@ struct DebugPerformanceOverlay: View {
         }
     }
 
+    // MARK: - Lightweight Glidify Surface
+
+    @ViewBuilder
+    private func hudSurface<S: InsettableShape>(in shape: S) -> some View {
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(
+                shape.fill(Color(red: 0.065, green: 0.070, blue: 0.090).opacity(0.68)),
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.22), .white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom,
+                    ),
+                    lineWidth: 0.75,
+                ),
+            )
+            .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+    }
+
+    private func hudWell<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(.white.opacity(0.05)),
+            )
+    }
+
     // MARK: - Collapsed Pill
 
     private var collapsedPill: some View {
@@ -79,95 +120,77 @@ struct DebugPerformanceOverlay: View {
                 .frame(width: 7, height: 7)
 
             Text(verbatim: "\(Int(snap.fps.rounded())) FPS")
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white)
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.96))
 
             Text(verbatim: String(format: "%.1fms", snap.peak5sFrameMs))
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(healthColor)
 
             if snap.freezeCount > 0 {
                 Text(verbatim: "F:\(snap.freezeCount)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.96, green: 0.32, blue: 0.32))
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(badColor)
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(badColor.opacity(0.16), in: Capsule())
             }
 
             Button {
                 monitor.toggleRecording()
             } label: {
                 Circle()
-                    .fill(snap.isRecording ? Color(red: 0.98, green: 0.25, blue: 0.28) : Color.white.opacity(0.32))
-                    .frame(width: 8, height: 8)
-                    .frame(width: 16, height: 16)
+                    .fill(snap.isRecording ? badColor : Color.white.opacity(0.28))
+                    .frame(width: 7.5, height: 7.5)
+                    .frame(width: 20, height: 20)
+                    .background(.white.opacity(snap.isRecording ? 0.14 : 0.06), in: Circle())
                     .contentShape(.circle)
             }
             .buttonStyle(.plain)
+            .focusable(false)
             .help(snap.isRecording ? "Stop & Save Log" : "Record Action Log")
 
-            Button {
+            HUDIconButton(symbol: "plus", size: 20, iconSize: 9.5, help: "Expand Debug HUD") {
                 withAnimation(.easeOut(duration: 0.16)) {
                     prefs.isCollapsed = false
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 18, height: 18)
-                    .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .help("Expand Debug HUD")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Capsule()
-                .fill(Color(red: 0.07, green: 0.075, blue: 0.095).opacity(0.92)),
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(.white.opacity(0.16), lineWidth: 1),
-        )
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 32)
+        .background(hudSurface(in: Capsule()))
     }
 
     // MARK: - Expanded HUD
 
     private var expandedCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             headerBar
 
             recordControlsBar
 
-            Divider().overlay(.white.opacity(0.08))
+            hudWell {
+                VStack(alignment: .leading, spacing: 8) {
+                    fpsAndFrameRow
+                    deepDiagnosticsRow
+                    frameGraph
+                }
+            }
 
-            fpsAndFrameRow
+            hudWell {
+                cpuAndMemoryBlock
+            }
 
-            deepDiagnosticsRow
-
-            frameGraph
-
-            Divider().overlay(.white.opacity(0.08))
-
-            cpuAndMemoryBlock
-
-            Divider().overlay(.white.opacity(0.08))
-
-            hitchesSection
-
-            Divider().overlay(.white.opacity(0.08))
+            hudWell {
+                hitchesSection
+            }
 
             contextFooter
         }
         .padding(11)
-        .frame(width: 264)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(red: 0.07, green: 0.075, blue: 0.095).opacity(0.92)),
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(.white.opacity(0.16), lineWidth: 1),
-        )
+        .frame(width: 272)
+        .background(hudSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous)))
     }
 
     private var headerBar: some View {
@@ -176,39 +199,40 @@ struct DebugPerformanceOverlay: View {
                 .fill(healthColor)
                 .frame(width: 7, height: 7)
 
-            Text(verbatim: "PERF HUD")
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.92))
+            Text(verbatim: "Performance")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
 
-            Text(verbatim: "\(snap.refreshRateHz)Hz")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
+            Text(verbatim: "\(snap.refreshRateHz) Hz")
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.72))
+                .padding(.horizontal, 6)
+                .frame(height: 17)
                 .background(.white.opacity(0.10), in: Capsule())
 
             Spacer()
 
-            hudIconButton("arrow.left.arrow.right", help: "Switch Side") {
+            HUDIconButton(symbol: "arrow.left.arrow.right", help: "Switch Side") {
                 withAnimation(.easeOut(duration: 0.16)) {
                     prefs.side = prefs.side == .trailing ? .leading : .trailing
                 }
             }
 
-            hudIconButton("arrow.counterclockwise", help: "Reset Counters") {
+            HUDIconButton(symbol: "arrow.counterclockwise", help: "Reset Counters") {
                 monitor.resetStats()
             }
 
-            hudIconButton("minus", help: "Collapse") {
+            HUDIconButton(symbol: "minus", help: "Collapse") {
                 withAnimation(.easeOut(duration: 0.16)) {
                     prefs.isCollapsed = true
                 }
             }
 
-            hudIconButton("xmark", help: "Close HUD") {
+            HUDIconButton(symbol: "xmark", help: "Close HUD") {
                 prefs.isPerformanceHUDEnabled = false
             }
         }
+        .padding(.horizontal, 2)
     }
 
     private var recordControlsBar: some View {
@@ -219,115 +243,97 @@ struct DebugPerformanceOverlay: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(snap.isRecording ? Color(red: 1.0, green: 0.28, blue: 0.30) : Color(red: 0.96, green: 0.32, blue: 0.32))
+                        .fill(badColor)
                         .frame(width: 7, height: 7)
 
                     if snap.isRecording {
                         let secs = Int(snap.recordingSeconds)
-                        Text(verbatim: String(format: "STOP  %02d:%02d", secs / 60, secs % 60))
-                            .fontWeight(.bold)
+                        Text(verbatim: String(format: "Stop · %02d:%02d", secs / 60, secs % 60))
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         Spacer()
                         Text(verbatim: "\(snap.recordingEventCount) ev · \(snap.recordingSpikeCount) spk")
-                            .foregroundStyle(.white.opacity(0.75))
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.78))
                     } else {
                         Text(verbatim: "Record Trace Log")
-                            .fontWeight(.semibold)
+                            .font(.system(size: 11, weight: .semibold))
                         Spacer()
                         Text(verbatim: "actions + spikes")
-                            .foregroundStyle(.white.opacity(0.45))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.46))
                     }
                 }
-                .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.95))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5.5)
+                .padding(.horizontal, 11)
+                .frame(height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(snap.isRecording ? Color(red: 0.72, green: 0.14, blue: 0.16).opacity(0.45) : .white.opacity(0.07)),
+                    Capsule()
+                        .fill(snap.isRecording ? badColor.opacity(0.24) : .white.opacity(0.09)),
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    Capsule()
                         .strokeBorder(
-                            snap.isRecording ? Color(red: 0.98, green: 0.32, blue: 0.32).opacity(0.75) : .white.opacity(0.10),
-                            lineWidth: 1,
+                            snap.isRecording ? badColor.opacity(0.55) : .clear,
+                            lineWidth: 0.75,
                         ),
                 )
+                .contentShape(.capsule)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HUDCapsulePressStyle())
 
             if !snap.isRecording, let savedURL = monitor.lastSavedTraceURL {
                 HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(goodColor)
+
                     Text(verbatim: savedURL.lastPathComponent)
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.42, green: 0.88, blue: 0.56))
+                        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(goodColor.opacity(0.92))
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Spacer(minLength: 2)
 
-                    Button(didCopyPath ? "Copied" : "Copy") {
+                    HUDActionPill(title: didCopyPath ? "Copied" : "Copy") {
                         monitor.copyLastTracePath()
                         didCopyPath = true
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
 
-                    Button("Show") {
+                    HUDActionPill(title: "Show") {
                         monitor.revealLastTrace()
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                 }
+                .padding(.horizontal, 4)
             }
         }
-    }
-
-    private func hudIconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.68))
-                .frame(width: 18, height: 18)
-                .background(.white.opacity(0.07), in: .circle)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     private var fpsAndFrameRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(verbatim: "\(Int(snap.fps.rounded()))")
-                        .font(.system(size: 23, weight: .bold, design: .monospaced))
+                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(healthColor)
                     Text(verbatim: "FPS")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.52))
                 }
-                Text(verbatim: "1% low: \(Int(snap.onePercentLowFps.rounded()))")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.60))
+                Text(verbatim: "1% low \(Int(snap.onePercentLowFps.rounded()))")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.58))
             }
 
             Spacer()
 
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 6) {
+            VStack(alignment: .trailing, spacing: 3) {
+                HStack(spacing: 8) {
                     metricChip(label: "AVG", value: String(format: "%.1fms", snap.avgFrameMs))
                     metricChip(label: "P95", value: String(format: "%.1fms", snap.p95FrameMs))
                 }
-                Text(verbatim: String(format: "5s peak: %.1f ms", snap.peak5sFrameMs))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                Text(verbatim: String(format: "5s peak %.1f ms", snap.peak5sFrameMs))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(healthColor)
             }
         }
@@ -342,15 +348,15 @@ struct DebugPerformanceOverlay: View {
             HStack(spacing: 3) {
                 if snap.isScrollActive {
                     Circle()
-                        .fill(Color(red: 0.34, green: 0.78, blue: 0.94))
+                        .fill(cpuColor)
                         .frame(width: 5, height: 5)
                 }
                 Text(verbatim: "SCR")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.45))
                 Text(verbatim: "\(snap.scrollJitterCount)")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(snap.scrollJitterCount > 0 ? Color(red: 0.96, green: 0.72, blue: 0.22) : .white.opacity(0.88))
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(snap.scrollJitterCount > 0 ? warnColor : .white.opacity(0.90))
             }
         }
     }
@@ -358,11 +364,11 @@ struct DebugPerformanceOverlay: View {
     private func metricChip(label: String, value: String) -> some View {
         HStack(spacing: 3) {
             Text(verbatim: label)
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.45))
             Text(verbatim: value)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.88))
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.90))
         }
     }
 
@@ -370,83 +376,82 @@ struct DebugPerformanceOverlay: View {
         let samples = snap.frameHistoryMs
         let maxPeak = max(45.0, min(200.0, samples.max() ?? 45.0))
 
-        return VStack(alignment: .leading, spacing: 3) {
-            ZStack(alignment: .topLeading) {
-                Canvas { ctx, size in
-                    let ref16Y = size.height * (1.0 - min(1.0, 16.67 / maxPeak))
-                    let ref33Y = size.height * (1.0 - min(1.0, 33.33 / maxPeak))
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, size in
+                let ref16Y = size.height * (1.0 - min(1.0, 16.67 / maxPeak))
+                let ref33Y = size.height * (1.0 - min(1.0, 33.33 / maxPeak))
 
-                    var line16 = Path()
-                    line16.move(to: CGPoint(x: 0, y: ref16Y))
-                    line16.addLine(to: CGPoint(x: size.width, y: ref16Y))
-                    ctx.stroke(
-                        line16,
-                        with: .color(.white.opacity(0.16)),
-                        style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]),
-                    )
+                var line16 = Path()
+                line16.move(to: CGPoint(x: 0, y: ref16Y))
+                line16.addLine(to: CGPoint(x: size.width, y: ref16Y))
+                ctx.stroke(
+                    line16,
+                    with: .color(.white.opacity(0.14)),
+                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]),
+                )
 
-                    var line33 = Path()
-                    line33.move(to: CGPoint(x: 0, y: ref33Y))
-                    line33.addLine(to: CGPoint(x: size.width, y: ref33Y))
-                    ctx.stroke(
-                        line33,
-                        with: .color(Color(red: 0.96, green: 0.72, blue: 0.22).opacity(0.28)),
-                        style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]),
-                    )
+                var line33 = Path()
+                line33.move(to: CGPoint(x: 0, y: ref33Y))
+                line33.addLine(to: CGPoint(x: size.width, y: ref33Y))
+                ctx.stroke(
+                    line33,
+                    with: .color(warnColor.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]),
+                )
 
-                    guard !samples.isEmpty else { return }
-                    let maxBars = 90
-                    let step = size.width / CGFloat(maxBars)
-                    let barW = max(1.4, step - 0.8)
-                    let startOffset = max(0, maxBars - samples.count)
+                guard !samples.isEmpty else { return }
+                let maxBars = 90
+                let step = size.width / CGFloat(maxBars)
+                let barW = max(1.4, step - 0.8)
+                let startOffset = max(0, maxBars - samples.count)
 
-                    for (idx, ms) in samples.suffix(maxBars).enumerated() {
-                        let norm = min(1.0, max(0.04, ms / maxPeak))
-                        let barH = max(2.0, CGFloat(norm) * (size.height - 2))
-                        let x = CGFloat(startOffset + idx) * step
-                        let rect = CGRect(x: x, y: size.height - barH, width: barW, height: barH)
-                        let color: Color = if ms >= 50 {
-                            Color(red: 0.96, green: 0.32, blue: 0.32)
-                        } else if ms >= 22 {
-                            Color(red: 0.96, green: 0.72, blue: 0.22)
-                        } else {
-                            Color(red: 0.28, green: 0.84, blue: 0.48)
-                        }
-                        ctx.fill(Path(roundedRect: rect, cornerRadius: 0.75), with: .color(color))
+                for (idx, ms) in samples.suffix(maxBars).enumerated() {
+                    let norm = min(1.0, max(0.04, ms / maxPeak))
+                    let barH = max(2.0, CGFloat(norm) * (size.height - 2))
+                    let x = CGFloat(startOffset + idx) * step
+                    let rect = CGRect(x: x, y: size.height - barH, width: barW, height: barH)
+                    let color: Color = if ms >= 50 {
+                        badColor
+                    } else if ms >= 22 {
+                        warnColor
+                    } else {
+                        goodColor
                     }
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 1.0), with: .color(color))
                 }
-                .frame(height: 54)
-                .background(.white.opacity(0.04), in: .rect(cornerRadius: 6))
-
-                HStack {
-                    Text(verbatim: "Frame Time (22s)")
-                    Spacer()
-                    Text(verbatim: String(format: "scale 0..%.0fms", maxPeak))
-                }
-                .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.45))
-                .padding(.horizontal, 5)
-                .padding(.top, 3)
             }
+            .frame(height: 52)
+            .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            HStack {
+                Text(verbatim: "Frame Time (22s)")
+                Spacer()
+                Text(verbatim: String(format: "0–%.0f ms", maxPeak))
+                    .monospacedDigit()
+            }
+            .font(.system(size: 8.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.42))
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
         }
     }
 
     private var cpuAndMemoryBlock: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 metricChip(label: "CPU", value: String(format: "%.1f%%", snap.totalCPUPercent))
                 Spacer()
-                metricChip(label: "MAIN", value: String(format: "%.1f%%", snap.mainThreadCPUPercent))
+                metricChip(label: "Main", value: String(format: "%.1f%%", snap.mainThreadCPUPercent))
                 Spacer()
-                metricChip(label: "THR", value: "\(snap.threadCount)")
+                metricChip(label: "Threads", value: "\(snap.threadCount)")
             }
 
             HStack {
                 metricChip(label: "RAM", value: String(format: "%.0f MB", snap.memoryMB))
                 Spacer()
                 metricChip(
-                    label: "CACHE",
-                    value: String(format: "%.0f/%.0fM", snap.urlCacheMemoryMB, snap.urlCacheDiskMB),
+                    label: "Cache",
+                    value: String(format: "%.0f / %.0f MB", snap.urlCacheMemoryMB, snap.urlCacheDiskMB),
                 )
             }
 
@@ -457,63 +462,76 @@ struct DebugPerformanceOverlay: View {
                 let step = size.width / CGFloat(max(1, samples.count - 1))
 
                 var path = Path()
+                var area = Path()
                 for (idx, val) in samples.enumerated() {
                     let x = CGFloat(idx) * step
                     let y = size.height - CGFloat(min(1.0, val / maxCPU)) * (size.height - 4) - 2
                     if idx == 0 {
                         path.move(to: CGPoint(x: x, y: y))
+                        area.move(to: CGPoint(x: x, y: size.height))
+                        area.addLine(to: CGPoint(x: x, y: y))
                     } else {
                         path.addLine(to: CGPoint(x: x, y: y))
+                        area.addLine(to: CGPoint(x: x, y: y))
                     }
                 }
-                ctx.stroke(
-                    path,
-                    with: .color(Color(red: 0.34, green: 0.78, blue: 0.94)),
-                    lineWidth: 1.5,
+                area.addLine(to: CGPoint(x: CGFloat(samples.count - 1) * step, y: size.height))
+                area.closeSubpath()
+
+                ctx.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [cpuColor.opacity(0.22), .clear]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: size.height),
+                    ),
                 )
+                ctx.stroke(path, with: .color(cpuColor), lineWidth: 1.4)
             }
             .frame(height: 26)
-            .background(.white.opacity(0.04), in: .rect(cornerRadius: 5))
+            .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
     }
 
     private var hitchesSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                statPill(label: "HITCH", value: "\(snap.hitchCount)", tint: snap.hitchCount > 0 ? Color(red: 0.96, green: 0.72, blue: 0.22) : .white.opacity(0.75))
+                statPill(label: "Hitches", value: "\(snap.hitchCount)", tint: snap.hitchCount > 0 ? warnColor : .white.opacity(0.84))
                 Spacer()
-                statPill(label: "FREEZE", value: "\(snap.freezeCount)", tint: snap.freezeCount > 0 ? Color(red: 0.96, green: 0.32, blue: 0.32) : .white.opacity(0.75))
+                statPill(label: "Freezes", value: "\(snap.freezeCount)", tint: snap.freezeCount > 0 ? badColor : .white.opacity(0.84))
                 Spacer()
                 statPill(
-                    label: "WORST",
-                    value: String(format: "%.0fms", snap.worstFrameMs),
-                    tint: snap.worstFrameMs >= 50 ? Color(red: 0.96, green: 0.32, blue: 0.32) : .white.opacity(0.75),
+                    label: "Worst",
+                    value: String(format: "%.0f ms", snap.worstFrameMs),
+                    tint: snap.worstFrameMs >= 50 ? badColor : .white.opacity(0.84),
                 )
             }
 
             if snap.recentSpikes.isEmpty {
-                Text(verbatim: "No hitches (>22ms) recorded")
-                    .font(.system(size: 9.5, design: .monospaced))
+                Text(verbatim: "No hitches (>22 ms) recorded")
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.white.opacity(0.42))
             } else {
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(snap.recentSpikes.prefix(5)) { spike in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Text(verbatim: spike.timeText)
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(.white.opacity(0.42))
+                                .monospacedDigit()
                             Text(verbatim: spike.kind)
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(spike.isFreeze ? Color(red: 0.96, green: 0.32, blue: 0.32) : Color(red: 0.96, green: 0.72, blue: 0.22))
-                                .frame(width: 22, alignment: .leading)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(spike.isFreeze ? badColor : warnColor)
+                                .frame(width: 24, alignment: .leading)
                             Text(verbatim: String(format: "%3.0fms", spike.durationMs))
                                 .fontWeight(.semibold)
-                                .foregroundStyle(spike.isFreeze ? Color(red: 0.96, green: 0.32, blue: 0.32) : Color(red: 0.96, green: 0.72, blue: 0.22))
+                                .monospacedDigit()
+                                .foregroundStyle(spike.isFreeze ? badColor : warnColor)
                             Text(verbatim: spike.context)
-                                .foregroundStyle(.white.opacity(0.78))
+                                .foregroundStyle(.white.opacity(0.76))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
-                        .font(.system(size: 9.5, design: .monospaced))
+                        .font(.system(size: 9.5))
                     }
                 }
             }
@@ -523,10 +541,10 @@ struct DebugPerformanceOverlay: View {
     private func statPill(label: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: label)
-                .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.45))
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.44))
             Text(verbatim: value)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(tint)
         }
     }
@@ -535,18 +553,80 @@ struct DebugPerformanceOverlay: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(verbatim: "\(activeContext) · \(isPlaying ? "Playing" : "Paused")")
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.white.opacity(0.68))
                 Spacer()
                 Text(verbatim: "\(Int((uiScale * 100).rounded()))%")
-                    .foregroundStyle(.white.opacity(0.50))
+                    .foregroundStyle(.white.opacity(0.46))
+                    .monospacedDigit()
             }
             HStack {
-                Text(verbatim: "S:\(sidebarOpen ? "1" : "0") I:\(inspectorOpen ? "1" : "0")")
+                Text(verbatim: "S:\(sidebarOpen ? "1" : "0") · I:\(inspectorOpen ? "1" : "0")")
+                    .monospacedDigit()
                 Spacer()
                 Text(verbatim: entitySummaryProvider())
             }
-            .foregroundStyle(.white.opacity(0.48))
+            .foregroundStyle(.white.opacity(0.42))
         }
-        .font(.system(size: 9.5, design: .monospaced))
+        .font(.system(size: 9.5, weight: .medium))
+        .padding(.horizontal, 4)
+    }
+}
+
+// MARK: - Lightweight HUD Controls (pure fills, zero nested glass)
+
+private struct HUDIconButton: View {
+    let symbol: String
+    var size: CGFloat = 22
+    var iconSize: CGFloat = 9.5
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(.white.opacity(isHovering ? 0.96 : 0.72))
+                .frame(width: size, height: size)
+                .background(.white.opacity(isHovering ? 0.16 : 0.08), in: Circle())
+                .contentShape(.circle)
+        }
+        .buttonStyle(HUDCapsulePressStyle())
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .help(help)
+    }
+}
+
+private struct HUDActionPill: View {
+    let title: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(isHovering ? 1.0 : 0.84))
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(.white.opacity(isHovering ? 0.18 : 0.10), in: Capsule())
+                .contentShape(.capsule)
+        }
+        .buttonStyle(HUDCapsulePressStyle())
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+    }
+}
+
+private struct HUDCapsulePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .focusable(false)
+            .focusEffectDisabled()
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
