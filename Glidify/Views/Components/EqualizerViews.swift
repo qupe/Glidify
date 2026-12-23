@@ -1282,7 +1282,7 @@ private func eqLerpSRGB(_ from: EQSRGB, _ to: EQSRGB, _ t: Double) -> EQSRGB {
     )
 }
 
-// MARK: - Animatable Smooth Gaussian EQ Curve (matches Swiftify EqualizerCurve.qml)
+// MARK: - Animatable Blackman Window Bell EQ Curve (Dual Aura)
 
 private struct EQResponseCurveView: View, Animatable {
     var bandVector: EQBandVector
@@ -1295,141 +1295,133 @@ private struct EQResponseCurveView: View, Animatable {
         set { bandVector = newValue }
     }
 
-    private static let samples = 64
+    private static let sampleSteps = 96
+    /// Compact-support Blackman window radius (in band-index slots).
+    /// Blends neighboring bands into one continuous wave while keeping peaks expressive
+    /// and rolling off smoothly at both edges.
+    private static let windowRadius = 1.55
+    /// Fixed scale covers the theoretical all-band ±12 dB maximum (~15.63 dB) with margin
+    /// so dragging one slider down/up never rescales or shifts unrelated bands.
+    private static let scaleDb = 17.0
 
-    private static func gaussianLevel(values: [Double], position: Double) -> Double {
-        guard values.count >= 2 else { return 0 }
-        let spacing = 1.0 / Double(values.count - 1)
-        let width = spacing * 0.85
-        var total = 0.0
-        for i in 0 ..< values.count {
-            let distance = (position - Double(i) * spacing) / width
-            total += values[i] * exp(-distance * distance)
+    /// Textbook 3-term Blackman window superposition (public-domain DSP, clean-room MIT).
+    /// Evaluates smoothly across normalized canvas X in [0, 1] with band centers at `(i + 0.5) / count`.
+    private static func blackmanBellLevel(values: [Double], normalizedX u: Double) -> Double {
+        let count = values.count
+        guard count >= 2 else { return values.first ?? 0 }
+        let pos = u * Double(count) - 0.5
+        var sum = 0.0
+        for index in 0 ..< count {
+            let distance = abs(pos - Double(index))
+            if distance < windowRadius {
+                let phase = Double.pi * distance / windowRadius
+                let weight = 0.42 + 0.50 * cos(phase) + 0.08 * cos(2.0 * phase)
+                sum += values[index] * weight
+            }
         }
-        return total
+        return sum
     }
 
     var body: some View {
         let p = max(0.0, min(1.0, enabledProgress))
-        let values = bandVector.values
+        let bands = bandVector.values
         let hotBand = draggingBand
-        let strokeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.28), accentRGB.withAlpha(0.95), p).color
+        let strokeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.28), accentRGB.withAlpha(0.96), p).color
         let fillTint = eqLerpSRGB(.white, accentRGB, p).color
-        let fillTopOpacity = eqLerp(0.06, 0.28, p)
+        let fillOpacity = eqLerp(0.06, 0.30, p)
         let nodeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.32), accentRGB, p).color
         let hotNodeColor = eqLerpSRGB(EQSRGB.white.withAlpha(0.32), .white, p).color
-        let accentGlowOuter = accentRGB.withAlpha(0.26 * p).color
-        let accentGlowInner = accentRGB.withAlpha(0.16 * p).color
-        let nodeHaloColor = accentRGB.withAlpha(0.42 * p).color
-        let zeroLineColor = Color.white.opacity(eqLerp(0.12, 0.24, p))
+        let auraOuter = accentRGB.withAlpha(0.26 * p).color
+        let auraInner = accentRGB.withAlpha(0.16 * p).color
+        let nodeHaloColor = accentRGB.withAlpha(0.38 * p).color
+        let zeroAxisColor = Color.white.opacity(eqLerp(0.12, 0.22, p))
 
         Canvas { ctx, size in
-            let cw = size.width
-            let ch = size.height
-            let cMidY = ch * 0.5
-            let cReach = ch * 0.5 - 8
+            let w = size.width
+            let h = size.height
+            let midY = h * 0.5
+            let reach = h * 0.5 - 9
+            guard bands.count >= 2 else { return }
 
-            // Single pass computes Gaussian samples once for span, curve, fill, and caps.
-            var levels = [Double]()
-            levels.reserveCapacity(Self.samples + 1)
-            var peak = 0.0
-            for i in 0 ... Self.samples {
-                let frac = Double(i) / Double(Self.samples)
-                let t = -0.1 + frac * 1.2
-                let val = Self.gaussianLevel(values: values, position: t)
-                let av = abs(val)
-                if av > peak { peak = av }
-                levels.append(val)
-            }
-            let spanDb = max(12.0 * 1.4, peak * 1.12)
-
-            var zeroPath = Path()
-            zeroPath.move(to: CGPoint(x: 0, y: cMidY))
-            zeroPath.addLine(to: CGPoint(x: cw, y: cMidY))
+            var axis = Path()
+            axis.move(to: CGPoint(x: 0, y: midY))
+            axis.addLine(to: CGPoint(x: w, y: midY))
             ctx.stroke(
-                zeroPath,
-                with: .color(zeroLineColor),
+                axis,
+                with: .color(zeroAxisColor),
                 style: StrokeStyle(lineWidth: 1, dash: [3.5, 3.5]),
             )
 
-            var curve = Path()
-            var fill = Path()
-            fill.move(to: CGPoint(x: 0, y: cMidY))
-            for i in 0 ... Self.samples {
-                let frac = Double(i) / Double(Self.samples)
-                let x = cw * frac
-                let y = cMidY - (levels[i] / spanDb) * cReach
-                if i == 0 {
-                    curve.move(to: CGPoint(x: x, y: y))
+            var line = Path()
+            var area = Path()
+            area.move(to: CGPoint(x: 0, y: midY))
+            for step in 0 ... Self.sampleSteps {
+                let u = Double(step) / Double(Self.sampleSteps)
+                let db = Self.blackmanBellLevel(values: bands, normalizedX: u)
+                let point = CGPoint(
+                    x: CGFloat(u) * w,
+                    y: midY - CGFloat(db / Self.scaleDb) * reach,
+                )
+                if step == 0 {
+                    line.move(to: point)
                 } else {
-                    curve.addLine(to: CGPoint(x: x, y: y))
+                    line.addLine(to: point)
                 }
-                fill.addLine(to: CGPoint(x: x, y: y))
+                area.addLine(to: point)
             }
-            fill.addLine(to: CGPoint(x: cw, y: cMidY))
-            fill.closeSubpath()
+            area.addLine(to: CGPoint(x: w, y: midY))
+            area.closeSubpath()
 
             ctx.fill(
-                fill,
+                area,
                 with: .linearGradient(
                     Gradient(colors: [
-                        fillTint.opacity(fillTopOpacity),
+                        fillTint.opacity(fillOpacity),
                         fillTint.opacity(0.02),
-                        fillTint.opacity(fillTopOpacity * 0.9),
+                        fillTint.opacity(fillOpacity * 0.88),
                     ]),
                     startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: ch),
+                    endPoint: CGPoint(x: 0, y: h),
                 ),
             )
 
             if p > 0.005 {
                 ctx.stroke(
-                    curve,
-                    with: .color(accentGlowOuter),
+                    line,
+                    with: .color(auraOuter),
                     style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round),
                 )
                 ctx.stroke(
-                    curve,
-                    with: .color(accentGlowInner),
+                    line,
+                    with: .color(auraInner),
                     style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round),
                 )
             }
 
             ctx.stroke(
-                curve,
+                line,
                 with: .color(strokeColor),
                 style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round),
             )
 
-            for isLeft in [true, false] {
-                let edgeX: CGFloat = isLeft ? 0 : cw
-                let val = isLeft ? levels[0] : levels[Self.samples]
-                let ey = cMidY - (val / spanDb) * cReach
-                let dir: CGFloat = isLeft ? 1 : -1
-                var cap = Path()
-                cap.move(to: CGPoint(x: edgeX, y: ey - 3.5))
-                cap.addLine(to: CGPoint(x: edgeX + 4 * dir, y: ey))
-                cap.addLine(to: CGPoint(x: edgeX, y: ey + 3.5))
-                cap.closeSubpath()
-                ctx.fill(cap, with: .color(strokeColor))
-            }
-
-            // Draw nodes & halos straight inside Canvas (zero SwiftUI offscreen shadow layers).
-            let bandCount = AudioFXParameters.bandFrequencies.count
-            for index in 0 ..< bandCount {
-                let t = Double(index) / Double(bandCount - 1)
-                let x = cw * ((Double(index) + 0.5) / Double(bandCount))
-                let val = Self.gaussianLevel(values: values, position: t)
-                let y = cMidY - (val / spanDb) * cReach
+            let count = bands.count
+            for index in 0 ..< count {
+                let uDot = (Double(index) + 0.5) / Double(count)
+                let x = w * CGFloat(uDot)
+                let y = midY - CGFloat(Self.blackmanBellLevel(values: bands, normalizedX: uDot) / Self.scaleDb) * reach
                 let isHot = hotBand == index
                 if p > 0.01 {
-                    let haloR: CGFloat = isHot ? 9.0 : 6.2
-                    let haloRect = CGRect(x: x - haloR, y: y - haloR, width: haloR * 2, height: haloR * 2)
-                    ctx.fill(Path(ellipseIn: haloRect), with: .color(nodeHaloColor))
+                    let haloR: CGFloat = isHot ? 9.0 : 6.4
+                    ctx.fill(
+                        Path(ellipseIn: CGRect(x: x - haloR, y: y - haloR, width: haloR * 2, height: haloR * 2)),
+                        with: .color(nodeHaloColor),
+                    )
                 }
-                let r: CGFloat = isHot ? 4.75 : 3.25
-                let dotRect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(isHot ? hotNodeColor : nodeColor))
+                let r: CGFloat = isHot ? 4.6 : 3.3
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                    with: .color(isHot ? hotNodeColor : nodeColor),
+                )
             }
         }
         .allowsHitTesting(false)

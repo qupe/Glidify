@@ -77,33 +77,32 @@ final class AudioSettingsController {
             }
         }
 
-        /// Exact 6-band preset gains in dB copied from swiftify-org/swiftify
-        /// (`EqualizerPreset::builtIn()` in src/audio/AudioShaping.cpp).
-        /// Matches Spotify's 6-band layout [60, 150, 400, 1k, 2.4k, 15k] Hz.
+        /// 6-band EQ presets tuned for Glidify's RBJ biquad filter layout
+        /// displayed at [60, 150, 400, 1k, 2.4k, 15k] Hz.
         var bandsDb: [Double]? {
             switch self {
             case .flat: [0, 0, 0, 0, 0, 0]
-            case .bassBooster: [7, 5.5, 2.5, 0, 0, 0]
-            case .bassReducer: [-7, -5.5, -2.5, 0, 0, 0]
-            case .trebleBooster: [0, 0, 0, 2.5, 5, 7]
-            case .trebleReducer: [0, 0, 0, -2.5, -5, -7]
-            case .vocalBooster: [-2.5, -3, 2.5, 5, 3.5, -1.5]
-            case .acoustic: [4.5, 3.5, 1.5, 2, 3, 3.5]
-            case .classical: [4.5, 3.5, 2, 0, -1.5, 3]
-            case .dance: [6, 4.5, 1, -1, 2, 3.5]
-            case .deep: [6, 4, 1.5, 1, -2, -4.5]
-            case .electronic: [5, 3.5, -0.5, 1, 2, 5]
-            case .hipHop: [6, 4.5, 1.5, 1.5, -1, 2]
-            case .jazz: [4, 3, 1, 2, 2, 3]
-            case .latin: [5, 2.5, 0, 0, 2.5, 5]
-            case .loudness: [6.5, 4, 0, 1, -2.5, 5]
-            case .lounge: [-3, 0.5, 2.5, 3, 1, -1.5]
-            case .piano: [3, 1.5, 0, 2, 3, 3]
-            case .pop: [-1.5, 1, 3.5, 3.5, 1, -1.5]
-            case .rnb: [5, 5.5, 2, -1.5, 2, 3.5]
-            case .rock: [5, 3.5, 1, -1, 2.5, 4.5]
-            case .smallSpeakers: [5.5, 4, 2, 0, -1, -3]
-            case .spokenWord: [-3, -1, 3, 4.5, 3, 0]
+            case .acoustic: [3.5, 2.0, 1.0, 1.5, 2.5, 2.0]
+            case .bassBooster: [6.5, 4.5, 1.5, 0, 0, 0]
+            case .bassReducer: [-6.5, -4.5, -1.5, 0, 0, 0]
+            case .classical: [3.0, 2.0, 0.5, 0, -1.0, 2.5]
+            case .dance: [5.5, 3.5, 0, -0.5, 2.0, 4.0]
+            case .deep: [6.5, 3.5, 1.0, 0, -2.5, -4.0]
+            case .electronic: [5.0, 3.0, -1.0, 0.5, 2.5, 4.5]
+            case .hipHop: [6.0, 4.0, 0.5, 1.0, -0.5, 2.5]
+            case .jazz: [3.0, 2.0, 0.5, 1.5, 1.5, 2.5]
+            case .latin: [4.5, 2.0, 0, -0.5, 2.0, 4.0]
+            case .loudness: [6.0, 3.0, -0.5, 0, -1.5, 4.5]
+            case .lounge: [-2.0, 0.5, 2.0, 2.5, 0.5, -1.0]
+            case .piano: [2.5, 1.0, -0.5, 1.5, 2.5, 2.0]
+            case .pop: [-1.0, 1.0, 3.0, 3.0, 1.0, -1.0]
+            case .rnb: [4.5, 4.0, 1.0, -1.0, 1.5, 3.0]
+            case .rock: [4.5, 2.5, 0, -0.5, 2.0, 4.0]
+            case .smallSpeakers: [5.0, 3.5, 1.5, 0, -1.0, -2.5]
+            case .spokenWord: [-3.5, -1.5, 2.5, 4.0, 2.5, -0.5]
+            case .trebleBooster: [0, 0, 0, 1.5, 4.0, 6.5]
+            case .trebleReducer: [0, 0, 0, -1.5, -4.0, -6.5]
+            case .vocalBooster: [-2.0, -2.5, 2.0, 4.5, 3.0, -1.0]
             case .custom: nil
             }
         }
