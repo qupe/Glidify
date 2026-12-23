@@ -706,9 +706,11 @@ private struct CircularVisualizerBody: View, Animatable {
             let shape = RoundedRectangle(cornerRadius: CGFloat(unscaledCornerR), style: .circular)
 
             let activeShadowOpacity = 0.42 * (1.0 - p)
-            let edgeBlurOpacity = p
-            // Always feather smoothly into the underlying [7,7,7] blurred auraLayer (shared by Bars & Aura).
-            let edgeFeather = p
+            // Delay the circular rim blur and edge feather until the rounded corners have nearly
+            // tucked into the circle; otherwise mid-morph corners outside the circle fade translucent.
+            let featherT = max(0.0, min(1.0, (p - 0.92) / (0.99 - 0.92)))
+            let edgeFeather = featherT * featherT * (3.0 - 2.0 * featherT)
+            let edgeBlurOpacity = edgeFeather
 
             ZStack {
                 // Square-mode glow halo (skipped once fully circular to avoid redundant full-frame gradient work)
