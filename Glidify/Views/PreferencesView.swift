@@ -1,58 +1,743 @@
 //
 //  PreferencesView.swift
-//  Spotifly
+//  Glidify
 //
-//  The settings window: General, Playback and Shortcuts, with the version at its foot
+//  Unified Liquid Glass Settings window (⌘,) matching Glidify's capsule & glass control style.
 //
 
 import SwiftUI
 
-/// The redesign's settings window (`plans/done/redesign-settings.md`): only what the app acts on.
+private enum SettingsTab: String, CaseIterable, Identifiable {
+    case general
+    case playback
+    case lyrics
+    case storage
+    case shortcuts
+    case integrations
+
+    var id: Self { self }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .general: "preferences.general"
+        case .playback: "preferences.playback"
+        case .lyrics: "preferences.lyrics_short"
+        case .storage: "preferences.storage"
+        case .shortcuts: "preferences.shortcuts"
+        case .integrations: "preferences.integrations"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general: "gearshape"
+        case .playback: "speaker.wave.3"
+        case .lyrics: "quote.bubble"
+        case .storage: "internaldrive"
+        case .shortcuts: "command"
+        case .integrations: "puzzlepiece.extension"
+        }
+    }
+}
+
 struct PreferencesView: View {
+    @State private var selectedTab: SettingsTab = .general
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        // Each tab its own height, so the window fits the tab shown, as a settings window does.
-        TabView {
-            Tab("preferences.general", systemImage: "gearshape") {
-                GeneralSettingsView()
-                    .settingsPage(height: 805)
-            }
+        VStack(spacing: 0) {
+            SettingsTabBar(selectedTab: $selectedTab)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .padding(.horizontal, 16)
 
-            Tab("preferences.playback", systemImage: "speaker.wave.3") {
-                PlaybackSettingsView()
-                    .settingsPage(height: 520)
-            }
+            Divider()
+                .opacity(colorScheme == .dark ? 0.35 : 0.45)
 
-            Tab("preferences.lyrics", systemImage: "quote.bubble") {
-                LyricsSettingsView()
-                    .settingsPage(height: 700)
+            ScrollView(.vertical, showsIndicators: true) {
+                ZStack(alignment: .top) {
+                    switch selectedTab {
+                    case .general:
+                        GeneralSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    case .playback:
+                        PlaybackSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    case .lyrics:
+                        LyricsSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    case .storage:
+                        StorageSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    case .shortcuts:
+                        ShortcutsSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    case .integrations:
+                        IntegrationsSettingsView()
+                            .transition(.opacity.combined(with: .offset(y: 4)))
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, alignment: .top)
+                .animation(.easeOut(duration: 0.18), value: selectedTab)
             }
+            .id(selectedTab)
 
-            Tab("preferences.storage", systemImage: "internaldrive") {
-                StorageSettingsView()
-                    .settingsPage(height: 660)
+            Divider()
+                .opacity(colorScheme == .dark ? 0.30 : 0.40)
+
+            VersionFooter()
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.02))
+        }
+        .frame(width: 660, height: 610)
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+}
+
+// MARK: - Top Liquid Glass Tab Bar
+
+private struct SettingsTabBar: View {
+    @Binding var selectedTab: SettingsTab
+    @Namespace private var tabNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hoveredTab: SettingsTab?
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(SettingsTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                let isHovered = hoveredTab == tab
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                        Text(tab.titleKey)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.88) : Color.secondary))
+                    .padding(.horizontal, 11)
+                    .frame(height: 29)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08),
+                                            lineWidth: 0.6,
+                                        ),
+                                )
+                                .matchedGeometryEffect(id: "activeSettingsTab", in: tabNamespace)
+                        } else if isHovered {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.05))
+                        }
+                    }
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                    }
+                }
             }
+        }
+        .padding(3.5)
+        .modifier(SettingsGlassCapsuleSurface())
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
+    }
+}
 
-            Tab("preferences.shortcuts", systemImage: "command") {
-                ShortcutsSettingsView()
-                    .settingsPage(height: 540)
+private struct SettingsGlassCapsuleSurface: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: .capsule)
+        } else {
+            content
+                .background(
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                                    lineWidth: 0.75,
+                                ),
+                        ),
+                )
+        }
+    }
+}
+
+// MARK: - Shared Glidify Settings Controls
+
+private struct SettingsCard<Content: View, Trailing: View>: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    var footer: LocalizedStringKey?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let trailing: () -> Trailing
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                trailing()
             }
+            .padding(.horizontal, 6)
 
-            Tab("preferences.integrations", systemImage: "puzzlepiece.extension") {
-                IntegrationsSettingsView()
-                    .settingsPage(height: 500)
+            VStack(spacing: 0) {
+                content()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.032))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08),
+                                lineWidth: 0.75,
+                            ),
+                    ),
+            )
+
+            if let footer {
+                Text(footer)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
             }
         }
     }
 }
 
-private extension View {
-    /// A tab of the window: 600 pt wide, the height given, and the version at its foot.
-    func settingsPage(height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            frame(height: height)
-            VersionFooter()
+private extension SettingsCard where Trailing == EmptyView {
+    init(
+        title: LocalizedStringKey,
+        systemImage: String,
+        footer: LocalizedStringKey? = nil,
+        @ViewBuilder content: @escaping () -> Content,
+    ) {
+        self.init(title: title, systemImage: systemImage, footer: footer, content: content, trailing: { EmptyView() })
+    }
+}
+
+private struct SettingsRowDivider: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Rectangle()
+            .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
+            .frame(height: 0.75)
+    }
+}
+
+private struct SettingsRow<Control: View>: View {
+    let title: LocalizedStringKey
+    var subtitle: LocalizedStringKey?
+    var literalTitle: String?
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let literalTitle {
+                    Text(verbatim: literalTitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                } else {
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            control()
         }
-        .frame(width: 600)
+        .padding(.vertical, 10)
+    }
+}
+
+private extension SettingsRow {
+    init(
+        verbatim title: String,
+        subtitle: LocalizedStringKey? = nil,
+        @ViewBuilder control: @escaping () -> Control,
+    ) {
+        self.init(title: "", subtitle: subtitle, literalTitle: title, control: control)
+    }
+}
+
+private struct SettingsToggleRow: View {
+    let title: LocalizedStringKey
+    var subtitle: LocalizedStringKey?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        SettingsRow(title: title, subtitle: subtitle) {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+}
+
+private enum SettingsButtonRole {
+    case primary
+    case secondary
+    case destructive
+}
+
+private enum SettingsButtonSize {
+    case regular
+    case compact
+
+    var height: CGFloat {
+        switch self {
+        case .regular: 28
+        case .compact: 24
+        }
+    }
+
+    var horizontalPadding: CGFloat {
+        switch self {
+        case .regular: 13
+        case .compact: 10
+        }
+    }
+
+    var fontSize: CGFloat {
+        switch self {
+        case .regular: 12
+        case .compact: 11.5
+        }
+    }
+}
+
+private struct SettingsCapsuleButton: View {
+    var titleKey: LocalizedStringKey?
+    var literalTitle: String?
+    var systemImage: String?
+    var role: SettingsButtonRole = .secondary
+    var size: SettingsButtonSize = .regular
+    var isActive: Bool = false
+    let action: () -> Void
+
+    init(
+        _ titleKey: LocalizedStringKey,
+        systemImage: String? = nil,
+        role: SettingsButtonRole = .secondary,
+        size: SettingsButtonSize = .regular,
+        isActive: Bool = false,
+        action: @escaping () -> Void,
+    ) {
+        self.titleKey = titleKey
+        self.literalTitle = nil
+        self.systemImage = systemImage
+        self.role = role
+        self.size = size
+        self.isActive = isActive
+        self.action = action
+    }
+
+    init(
+        verbatim title: String,
+        systemImage: String? = nil,
+        role: SettingsButtonRole = .secondary,
+        size: SettingsButtonSize = .regular,
+        isActive: Bool = false,
+        action: @escaping () -> Void,
+    ) {
+        self.titleKey = nil
+        self.literalTitle = title
+        self.systemImage = systemImage
+        self.role = role
+        self.size = size
+        self.isActive = isActive
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: size.fontSize - 1, weight: .semibold))
+                }
+                if let literalTitle {
+                    Text(verbatim: literalTitle)
+                        .font(.system(size: size.fontSize, weight: .semibold))
+                        .lineLimit(1)
+                } else if let titleKey {
+                    Text(titleKey)
+                        .font(.system(size: size.fontSize, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(SettingsCapsuleButtonStyle(role: role, size: size, isActive: isActive))
+    }
+}
+
+private struct SettingsCapsuleButtonStyle: ButtonStyle {
+    let role: SettingsButtonRole
+    let size: SettingsButtonSize
+    let isActive: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let accent = AccentColorState.shared.option
+        let accentColor = accent.resolvedColor(for: colorScheme)
+        let activeFG = accent.contrastingForeground(for: colorScheme)
+        let pressed = configuration.isPressed
+        let hovering = isHovering && isEnabled
+
+        let bg: Color = switch role {
+        case .primary:
+            accentColor.opacity(pressed ? 0.80 : (hovering ? 1.0 : 0.90))
+        case .secondary:
+            if isActive {
+                accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16)
+            } else {
+                Color.primary.opacity(pressed ? 0.16 : (hovering ? 0.12 : 0.07))
+            }
+        case .destructive:
+            Color.red.opacity(pressed ? 0.24 : (hovering ? 0.17 : 0.10))
+        }
+
+        let border: Color = switch role {
+        case .primary:
+            colorScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.10)
+        case .secondary:
+            if isActive {
+                accentColor.opacity(0.55)
+            } else {
+                Color.primary.opacity(hovering ? 0.19 : 0.12)
+            }
+        case .destructive:
+            Color.red.opacity(hovering ? 0.42 : 0.26)
+        }
+
+        let fg: Color = switch role {
+        case .primary:
+            activeFG
+        case .secondary:
+            isActive ? accentColor : Color.primary.opacity(hovering ? 0.98 : 0.86)
+        case .destructive:
+            colorScheme == .dark ? Color.red.opacity(0.95) : Color.red.opacity(0.88)
+        }
+
+        configuration.label
+            .foregroundStyle(fg)
+            .padding(.horizontal, size.horizontalPadding)
+            .frame(height: size.height)
+            .background(
+                Capsule()
+                    .fill(bg)
+                    .overlay(Capsule().strokeBorder(border, lineWidth: 0.75)),
+            )
+            .contentShape(.capsule)
+            .opacity(isEnabled ? 1.0 : 0.42)
+            .scaleEffect(isEnabled ? (pressed ? 0.95 : (hovering ? 1.03 : 1.0)) : 1.0)
+            .focusable(false)
+            .focusEffectDisabled()
+            .onHover { isHovering = $0 }
+            .animation(.spring(response: 0.22, dampingFraction: 0.76), value: hovering)
+            .animation(.easeOut(duration: 0.10), value: pressed)
+    }
+}
+
+private struct SettingsLinkCapsule: View {
+    let titleKey: LocalizedStringKey
+    let destination: URL
+
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Link(destination: destination) {
+            HStack(spacing: 4) {
+                Text(titleKey)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(Color.primary.opacity(isHovering ? 0.98 : 0.78))
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(isHovering ? 0.12 : 0.06))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(isHovering ? 0.20 : 0.12) : Color.black.opacity(isHovering ? 0.14 : 0.08),
+                                lineWidth: 0.75,
+                            ),
+                    ),
+            )
+            .scaleEffect(isHovering ? 1.03 : 1.0)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+    }
+}
+
+private struct SettingsIconButton: View {
+    let systemImage: String
+    var destructive: Bool = false
+    var helpKey: LocalizedStringKey?
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        let base = Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(
+                    destructive
+                        ? (isHovering && isEnabled ? Color.red : Color.red.opacity(0.75))
+                        : (isHovering && isEnabled ? Color.primary : Color.secondary),
+                )
+        }
+        .buttonStyle(SettingsCircleButtonStyle(destructive: destructive, isHovering: $isHovering))
+
+        if let helpKey {
+            base.help(helpKey)
+        } else {
+            base
+        }
+    }
+}
+
+private struct SettingsCircleButtonStyle: ButtonStyle {
+    let destructive: Bool
+    @Binding var isHovering: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let hovering = isHovering && isEnabled
+        let fill: Color = if destructive {
+            Color.red.opacity(configuration.isPressed ? 0.22 : (hovering ? 0.14 : 0.0))
+        } else {
+            Color.primary.opacity(configuration.isPressed ? 0.16 : (hovering ? 0.10 : 0.0))
+        }
+
+        configuration.label
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(fill))
+            .contentShape(.circle)
+            .opacity(isEnabled ? 1.0 : 0.38)
+            .scaleEffect(isEnabled ? (configuration.isPressed ? 0.88 : (hovering ? 1.05 : 1.0)) : 1.0)
+            .focusable(false)
+            .focusEffectDisabled()
+            .onHover { isHovering = $0 }
+            .animation(.spring(response: 0.20, dampingFraction: 0.74), value: hovering)
+            .animation(.easeOut(duration: 0.09), value: configuration.isPressed)
+    }
+}
+
+private struct SettingsPillPicker<T: Hashable>: View {
+    let options: [T]
+    @Binding var selection: T
+    let title: (T) -> Text
+
+    @Namespace private var pillNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered: T?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let isSelected = selection == option
+                let isHovered = hovered == option && isEnabled
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        selection = option
+                    }
+                } label: {
+                    title(option)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.88) : Color.secondary))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(height: 23)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.95))
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                colorScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.08),
+                                                lineWidth: 0.6,
+                                            ),
+                                    )
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "selectedPill", in: pillNamespace)
+                            } else if isHovered {
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.05))
+                            }
+                        }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .onHover { over in
+                    hovered = over ? option : (hovered == option ? nil : hovered)
+                }
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.055))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75),
+                ),
+        )
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selection)
+    }
+}
+
+private struct SettingsStatusBadge: View {
+    var titleKey: LocalizedStringKey?
+    var literalTitle: String?
+    let color: Color
+    var showDot: Bool = true
+
+    init(_ titleKey: LocalizedStringKey, color: Color, showDot: Bool = true) {
+        self.titleKey = titleKey
+        self.literalTitle = nil
+        self.color = color
+        self.showDot = showDot
+    }
+
+    init(verbatim title: String, color: Color, showDot: Bool = true) {
+        self.titleKey = nil
+        self.literalTitle = title
+        self.color = color
+        self.showDot = showDot
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if showDot {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+            }
+            if let literalTitle {
+                Text(verbatim: literalTitle)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            } else if let titleKey {
+                Text(titleKey)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(color.opacity(0.95))
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(
+            Capsule()
+                .fill(color.opacity(0.13))
+                .overlay(Capsule().strokeBorder(color.opacity(0.24), lineWidth: 0.6)),
+        )
+    }
+}
+
+private struct SettingsKeycapBadge: View {
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .frame(minWidth: 32)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75),
+                    ),
+            )
+    }
+}
+
+private struct SettingsSecureField: View {
+    let placeholder: LocalizedStringKey
+    @Binding var text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        SecureField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75),
+                    ),
+            )
     }
 }
 
@@ -69,150 +754,201 @@ private struct GeneralSettingsView: View {
     private let startpagePrefs = StartpagePreferences.shared
     private let debugPrefs = DebugHUDPreferences.shared
 
+    private var tintStyleHint: LocalizedStringKey {
+        switch barAppearanceState.tintStyle {
+        case .prism: "preferences.bar_tint.prism_hint"
+        case .aura: "preferences.bar_tint.aura_hint"
+        case .horizon: "preferences.bar_tint.horizon_hint"
+        case .liquidGlass: "preferences.bar_tint.liquid_glass_hint"
+        }
+    }
+
     var body: some View {
-        Form {
-            Picker("preferences.appearance", selection: Binding(
-                get: { appearanceMode },
-                set: { newValue in
-                    appearanceMode = newValue
-                    newValue.apply()
-                },
-            )) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    Text(mode.titleKey).tag(mode)
+        VStack(spacing: 16) {
+            SettingsCard(title: "preferences.appearance.section", systemImage: "paintbrush") {
+                SettingsRow(title: "preferences.appearance") {
+                    SettingsPillPicker(
+                        options: AppearanceMode.allCases,
+                        selection: Binding(
+                            get: { appearanceMode },
+                            set: { newValue in
+                                appearanceMode = newValue
+                                newValue.apply()
+                            },
+                        ),
+                    ) { mode in
+                        Text(mode.titleKey)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
 
-            LabeledContent("preferences.accent") {
-                HStack(spacing: 10) {
-                    ForEach(AccentColorOption.allCases) { option in
-                        let isSelected = accentState.option == option
-                        Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
-                                accentState.option = option
-                            }
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(option.swatchColor)
-                                    .frame(width: 20, height: 20)
-                                    .overlay {
-                                        Circle()
-                                            .stroke(Color.primary.opacity(0.22), lineWidth: 1)
-                                    }
+                SettingsRowDivider()
 
-                                if isSelected {
+                SettingsRow(title: "preferences.accent") {
+                    HStack(spacing: 8) {
+                        ForEach(AccentColorOption.allCases) { option in
+                            let isSelected = accentState.option == option
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                                    accentState.option = option
+                                }
+                            } label: {
+                                ZStack {
                                     Circle()
-                                        .stroke(Color.primary, lineWidth: 2)
-                                        .frame(width: 26, height: 26)
+                                        .fill(option.swatchColor)
+                                        .frame(width: 19, height: 19)
+                                        .overlay {
+                                            Circle()
+                                                .stroke(Color.primary.opacity(0.22), lineWidth: 0.8)
+                                        }
+                                    if isSelected {
+                                        Circle()
+                                            .stroke(Color.primary, lineWidth: 1.8)
+                                            .frame(width: 25, height: 25)
+                                    }
                                 }
+                                .frame(width: 26, height: 26)
+                                .contentShape(.circle)
                             }
-                            .frame(width: 28, height: 28)
-                            .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help(option.titleKey)
-                        .accessibilityLabel(option.titleKey)
-                    }
-                }
-            }
-
-            Toggle("preferences.bar_tint.enabled", isOn: Bindable(barAppearanceState).isTintEnabled)
-
-            Picker("preferences.bar_tint", selection: Bindable(barAppearanceState).tintStyle) {
-                ForEach(NowPlayingBarTintStyle.allCases) { style in
-                    Text(style.titleKey).tag(style)
-                }
-            }
-            .pickerStyle(.segmented)
-            .disabled(!barAppearanceState.isTintEnabled)
-
-            LabeledContent("preferences.scale") {
-                VStack(alignment: .trailing, spacing: 8) {
-                    HStack(spacing: 10) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(scaleState.scale) },
-                                set: { newValue in
-                                    scaleState.scale = CGFloat(newValue)
-                                },
-                            ),
-                            in: Double(UIScaleState.minScale)...Double(UIScaleState.maxScale),
-                            step: 0.05,
-                        )
-                        .frame(width: 190)
-
-                        Text(verbatim: "\(scaleState.percentage)%")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .frame(width: 44, alignment: .trailing)
-
-                        if abs(scaleState.scale - 1.0) > 0.01 {
-                            Button("preferences.scale.reset") {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                    scaleState.scale = 1.0
-                                }
-                            }
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
+                            .help(option.titleKey)
+                            .accessibilityLabel(option.titleKey)
                         }
                     }
+                }
+
+                SettingsRowDivider()
+
+                VStack(spacing: 8) {
+                    SettingsRow(title: "preferences.scale", subtitle: "preferences.scale.hint") {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(scaleState.scale) },
+                                    set: { scaleState.scale = CGFloat($0) },
+                                ),
+                                in: Double(UIScaleState.minScale)...Double(UIScaleState.maxScale),
+                                step: 0.05,
+                            )
+                            .frame(width: 148)
+
+                            Text(verbatim: "\(scaleState.percentage)%")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .frame(width: 38, alignment: .trailing)
+
+                            if abs(scaleState.scale - 1.0) > 0.01 {
+                                SettingsCapsuleButton("preferences.scale.reset", size: .compact) {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                        scaleState.scale = 1.0
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, -6)
 
                     HStack(spacing: 6) {
+                        Spacer()
                         ForEach(UIScaleState.presets, id: \.self) { preset in
                             let pct = Int((preset * 100).rounded())
                             let isSelected = abs(scaleState.scale - preset) < 0.01
-                            Button {
+                            SettingsCapsuleButton(
+                                verbatim: "\(pct)%",
+                                role: .secondary,
+                                size: .compact,
+                                isActive: isSelected,
+                            ) {
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                                     scaleState.scale = preset
                                 }
-                            } label: {
-                                Text(verbatim: "\(pct)%")
-                                    .font(.caption.monospacedDigit().weight(isSelected ? .semibold : .regular))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule()
-                                            .fill(isSelected ? Color.accentColor.opacity(0.24) : Color.primary.opacity(0.07)),
-                                    )
-                                    .overlay {
-                                        Capsule()
-                                            .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-                                    }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.bottom, 10)
                 }
             }
 
-            Section {
-                Toggle("preferences.startpage.compact_recent", isOn: Bindable(startpagePrefs).compactRecentlyPlayed)
-                Toggle("preferences.startpage.focus_tabs", isOn: Bindable(startpagePrefs).focusTabsEnabled)
-                Toggle("preferences.startpage.combine_top", isOn: Bindable(startpagePrefs).combinedTopSection)
-                LabeledContent("preferences.startpage.artwork_saturation") {
-                    HStack(spacing: 10) {
+            SettingsCard(title: "preferences.bar_tint.section", systemImage: "dock.rectangle") {
+                SettingsToggleRow(
+                    title: "preferences.bar_tint.enabled",
+                    subtitle: "preferences.bar_tint.enabled_hint",
+                    isOn: Bindable(barAppearanceState).isTintEnabled,
+                )
+
+                SettingsRowDivider()
+
+                SettingsRow(
+                    title: "preferences.bar_tint",
+                    subtitle: tintStyleHint,
+                ) {
+                    SettingsPillPicker(
+                        options: NowPlayingBarTintStyle.allCases,
+                        selection: Bindable(barAppearanceState).tintStyle,
+                    ) { style in
+                        Text(style.titleKey)
+                    }
+                    .disabled(!barAppearanceState.isTintEnabled)
+                }
+            }
+
+            SettingsCard(title: "preferences.startpage.section", systemImage: "sparkles.rectangle.stack") {
+                SettingsToggleRow(
+                    title: "preferences.startpage.compact_recent",
+                    subtitle: "preferences.startpage.compact_recent_hint",
+                    isOn: Bindable(startpagePrefs).compactRecentlyPlayed,
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.startpage.focus_tabs",
+                    subtitle: "preferences.startpage.focus_tabs_hint",
+                    isOn: Bindable(startpagePrefs).focusTabsEnabled,
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.startpage.combine_top",
+                    subtitle: "preferences.startpage.combine_top_hint",
+                    isOn: Bindable(startpagePrefs).combinedTopSection,
+                )
+                SettingsRowDivider()
+                SettingsRow(
+                    title: "preferences.startpage.artwork_saturation",
+                    subtitle: "preferences.startpage.artwork_saturation_hint",
+                ) {
+                    HStack(spacing: 8) {
                         Slider(
                             value: Bindable(startpagePrefs).artworkSaturation,
                             in: 0.0...1.0,
                             step: 0.05,
                         )
-                        .frame(width: 170)
+                        .frame(width: 148)
 
                         Text(verbatim: "\(Int((startpagePrefs.artworkSaturation * 100).rounded()))%")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .frame(width: 42, alignment: .trailing)
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .frame(width: 38, alignment: .trailing)
                     }
                 }
-                Toggle("preferences.startpage.genre_mixes", isOn: Bindable(startpagePrefs).showGenreMixes)
-                Toggle("preferences.startpage.made_for_you", isOn: Bindable(startpagePrefs).showMadeForYou)
-                Toggle("preferences.startpage.recommended_stations", isOn: Bindable(startpagePrefs).showRecommendedStations)
-            } header: {
-                Text("preferences.startpage.section")
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.startpage.genre_mixes",
+                    isOn: Bindable(startpagePrefs).showGenreMixes,
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.startpage.made_for_you",
+                    isOn: Bindable(startpagePrefs).showMadeForYou,
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.startpage.recommended_stations",
+                    isOn: Bindable(startpagePrefs).showRecommendedStations,
+                )
             }
 
-            Section {
-                Toggle(
-                    "Show mini player in menu bar",
+            SettingsCard(title: "preferences.menubar.section", systemImage: "menubar.rectangle") {
+                SettingsToggleRow(
+                    title: "preferences.menubar.enable",
+                    subtitle: "preferences.menubar.enable_hint",
                     isOn: Binding(
                         get: { showMenuBarPlayer },
                         set: { newValue in
@@ -221,80 +957,89 @@ private struct GeneralSettingsView: View {
                         },
                     ),
                 )
-                Picker(
-                    "Player size",
-                    selection: Binding(
-                        get: { MenuBarPlayerLayoutMode(rawValue: menuBarLayoutRaw) ?? .compact },
-                        set: { newValue in
-                            menuBarLayoutRaw = newValue.rawValue
-                            MenuBarPlayerController.shared.layoutMode = newValue
-                        },
-                    ),
-                ) {
-                    ForEach(MenuBarPlayerLayoutMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.menubar.size") {
+                    SettingsPillPicker(
+                        options: MenuBarPlayerLayoutMode.allCases,
+                        selection: Binding(
+                            get: { MenuBarPlayerLayoutMode(rawValue: menuBarLayoutRaw) ?? .compact },
+                            set: { newValue in
+                                menuBarLayoutRaw = newValue.rawValue
+                                MenuBarPlayerController.shared.layoutMode = newValue
+                            },
+                        ),
+                    ) { mode in
+                        Text(mode == .compact ? "preferences.menubar.size.compact" : "preferences.menubar.size.large")
                     }
+                    .disabled(!showMenuBarPlayer)
                 }
-                .pickerStyle(.segmented)
-                .disabled(!showMenuBarPlayer)
-
-                Picker(
-                    "Background",
-                    selection: Binding(
-                        get: { MenuBarPlayerBackdropStyle(rawValue: menuBarBackdropRaw) ?? .tint },
-                        set: { newValue in
-                            menuBarBackdropRaw = newValue.rawValue
-                            MenuBarPlayerController.shared.backdropStyle = newValue
-                        },
-                    ),
-                ) {
-                    ForEach(MenuBarPlayerBackdropStyle.allCases) { style in
-                        Text(style.title).tag(style)
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.menubar.backdrop") {
+                    SettingsPillPicker(
+                        options: MenuBarPlayerBackdropStyle.allCases,
+                        selection: Binding(
+                            get: { MenuBarPlayerBackdropStyle(rawValue: menuBarBackdropRaw) ?? .tint },
+                            set: { newValue in
+                                menuBarBackdropRaw = newValue.rawValue
+                                MenuBarPlayerController.shared.backdropStyle = newValue
+                            },
+                        ),
+                    ) { style in
+                        switch style {
+                        case .tint: Text("preferences.menubar.backdrop.prism")
+                        case .gradient: Text("preferences.menubar.backdrop.gradient")
+                        case .liquidGlass: Text("preferences.menubar.backdrop.liquid_glass")
+                        }
                     }
+                    .disabled(!showMenuBarPlayer)
                 }
-                .pickerStyle(.segmented)
-                .disabled(!showMenuBarPlayer)
-            } header: {
-                Text("Menu Bar")
             }
 
-            Section {
-                Toggle("preferences.debug.perf_hud", isOn: Bindable(debugPrefs).isPerformanceHUDEnabled)
-                Picker("preferences.debug.perf_hud_side", selection: Bindable(debugPrefs).side) {
-                    ForEach(DebugHUDPreferences.Side.allCases) { side in
-                        Text(side.titleKey).tag(side)
+            SettingsCard(title: "preferences.debug.section", systemImage: "waveform.path.ecg") {
+                SettingsToggleRow(
+                    title: "preferences.debug.perf_hud",
+                    subtitle: "preferences.debug.perf_hud_hint",
+                    isOn: Bindable(debugPrefs).isPerformanceHUDEnabled,
+                )
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.debug.perf_hud_side") {
+                    SettingsPillPicker(
+                        options: DebugHUDPreferences.Side.allCases,
+                        selection: Bindable(debugPrefs).side,
+                    ) { side in
+                        Text(side.titleKey)
                     }
+                    .disabled(!debugPrefs.isPerformanceHUDEnabled)
                 }
-                .pickerStyle(.segmented)
-                .disabled(!debugPrefs.isPerformanceHUDEnabled)
-            } header: {
-                Text("preferences.debug.section")
+            } trailing: {
+                SettingsStatusBadge("preferences.debug.badge", color: .secondary, showDot: false)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
 // MARK: - Playback
 
-/// What plays on this Mac: Spotify's Soloist, the only player, and its key.
 private struct PlaybackSettingsView: View {
     private let audioPrefs = SmartAudioPreferences.shared
 
     var body: some View {
-        Form {
+        VStack(spacing: 16) {
             SoloistSection()
-            Section {
-                Toggle("preferences.playback.play_single_click", isOn: Bindable(audioPrefs).playOnSingleClick)
-            } header: {
-                Text("preferences.playback.controls_section")
-            } footer: {
-                Text("preferences.playback.play_single_click_footer")
+
+            SettingsCard(
+                title: "preferences.playback.controls_section",
+                systemImage: "cursorarrow.click",
+            ) {
+                SettingsToggleRow(
+                    title: "preferences.playback.play_single_click",
+                    subtitle: "preferences.playback.play_single_click_footer",
+                    isOn: Bindable(audioPrefs).playOnSingleClick,
+                )
             }
+
             SmartAudioSection()
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
     }
 }
 
@@ -303,41 +1048,45 @@ private struct SmartAudioSection: View {
     private let manager = SmartAudioDeviceManager.shared
 
     var body: some View {
-        Section {
-            Toggle("preferences.audio.auto_pause", isOn: Bindable(prefs).autoPauseOnDisconnect)
-            Toggle("preferences.audio.remember_volume", isOn: Bindable(prefs).rememberPerOutputVolume)
+        SettingsCard(
+            title: "preferences.audio.section",
+            systemImage: "headphones",
+            footer: "preferences.audio.footer",
+        ) {
+            SettingsToggleRow(
+                title: "preferences.audio.auto_pause",
+                subtitle: "preferences.audio.auto_pause_hint",
+                isOn: Bindable(prefs).autoPauseOnDisconnect,
+            )
+            SettingsRowDivider()
+            SettingsToggleRow(
+                title: "preferences.audio.remember_volume",
+                subtitle: "preferences.audio.remember_volume_hint",
+                isOn: Bindable(prefs).rememberPerOutputVolume,
+            )
             if !prefs.savedVolumesByUID.isEmpty {
-                LabeledContent("preferences.audio.saved_outputs") {
-                    HStack(spacing: 10) {
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.audio.saved_outputs") {
+                    HStack(spacing: 8) {
                         Text(verbatim: "\(prefs.savedVolumesByUID.count)")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Button("preferences.audio.clear_volumes") {
+                        SettingsCapsuleButton("preferences.audio.clear_volumes", size: .compact) {
                             prefs.clearSavedVolumes()
                         }
-                        .controlSize(.small)
                     }
                 }
             }
             if let activeName = manager.activeOutputName {
-                LabeledContent("preferences.audio.current_output") {
-                    Text(verbatim: activeName)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.audio.current_output") {
+                    SettingsStatusBadge(verbatim: activeName, color: .accentColor, showDot: false)
                 }
             }
-        } header: {
-            Text("preferences.audio.section")
-        } footer: {
-            Text("preferences.audio.footer")
         }
     }
 }
 
-/// Spotify's Soloist as this Mac's player: the key, the download, and where it stands
-/// (`SoloistEngine`), with the build it runs and how long that has left. Once set up, the key
-/// shows as saved, never as itself, and Change opens the field again: a new key restarts
-/// Soloist with it.
 private struct SoloistSection: View {
     @AppStorage(SoloistEngine.setUpKey) private var isSetUp = false
     @State private var key = ""
@@ -345,51 +1094,73 @@ private struct SoloistSection: View {
     private let engine = SoloistEngine.shared
 
     var body: some View {
-        Section {
-            if isSetUp {
-                LabeledContent("soloist.status") {
+        SettingsCard(
+            title: "Spotify Soloist",
+            systemImage: "hifispeaker",
+            footer: "soloist.footer",
+        ) {
+            if isSetUp && isFailed {
+                SettingsRow(title: "soloist.status") {
                     Text(statusText)
-                        .foregroundStyle(isFailed ? .red : .secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
                 }
+                SettingsRowDivider()
             }
+
             if !editsKey {
-                LabeledContent("soloist.key") {
-                    HStack {
-                        Text("soloist.key_saved")
-                            .foregroundStyle(.secondary)
-                        Button("soloist.edit_key") { isChangingKey = true }
+                SettingsRow(title: "soloist.key") {
+                    HStack(spacing: 8) {
+                        SettingsStatusBadge("soloist.key_saved", color: .green)
+                        SettingsCapsuleButton("soloist.edit_key", size: .compact) {
+                            isChangingKey = true
+                        }
                     }
                 }
             } else {
-                SecureField("soloist.key", text: $key)
-                HStack {
-                    Link("soloist.get_key", destination: URL(string: "https://developer.spotify.com/dashboard/soloist")!)
-                    Spacer()
-                    if isChangingKey {
-                        Button("action.cancel") {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsSecureField(placeholder: "soloist.key", text: $key)
+                    HStack(spacing: 8) {
+                        SettingsLinkCapsule(
+                            titleKey: "soloist.get_key",
+                            destination: URL(string: "https://developer.spotify.com/dashboard/soloist")!,
+                        )
+                        Spacer()
+                        if isChangingKey {
+                            SettingsCapsuleButton("action.cancel", size: .compact) {
+                                key = ""
+                                isChangingKey = false
+                            }
+                        }
+                        SettingsCapsuleButton(
+                            isSetUp ? "soloist.change_key" : "soloist.use",
+                            role: .primary,
+                            size: .compact,
+                        ) {
+                            let entered = key
                             key = ""
                             isChangingKey = false
+                            Task { await engine.choose(key: entered) }
                         }
+                        .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    Button(isSetUp ? "soloist.change_key" : "soloist.use") {
-                        let entered = key
-                        key = ""
-                        isChangingKey = false
-                        Task { await engine.choose(key: entered) }
-                    }
-                    .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .padding(.vertical, 10)
             }
+
             if isSetUp, let build = engine.build {
-                LabeledContent("soloist.version") {
-                    HStack {
+                SettingsRowDivider()
+                SettingsRow(title: "soloist.version") {
+                    HStack(spacing: 8) {
                         if engine.isReinstalling {
                             ProgressView()
                                 .controlSize(.small)
                         }
                         Text(verbatim: build.version)
+                            .font(.system(size: 12).monospacedDigit())
                             .foregroundStyle(.secondary)
-                        Button("soloist.reinstall") {
+                        SettingsCapsuleButton("soloist.reinstall", size: .compact) {
                             Task { await engine.reinstall() }
                         }
                         .disabled(engine.isReinstalling || engine.status == .installing || engine.status == .starting)
@@ -397,25 +1168,30 @@ private struct SoloistSection: View {
                 }
                 if let reinstallError = engine.reinstallError {
                     Text(verbatim: reinstallError)
+                        .font(.caption)
                         .foregroundStyle(.red)
+                        .padding(.bottom, 8)
                 }
-                LabeledContent("soloist.validity") {
+                SettingsRowDivider()
+                SettingsRow(title: "soloist.validity") {
                     Text("soloist.validity_value \(Self.daysLeft(until: build.expires)) \(build.expires.formatted(date: .abbreviated, time: .omitted))")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
             }
+
             if let deviceId = engine.readyDeviceId {
+                SettingsRowDivider()
                 QualityPicker()
                     .task(id: deviceId) { await engine.loadAudioQuality() }
             }
-        } header: {
-            Text(verbatim: "Spotify Soloist")
-        } footer: {
-            Text("soloist.footer")
+        } trailing: {
+            if isSetUp {
+                SettingsStatusBadge(verbatim: statusBadgeLabel, color: statusColor)
+            }
         }
     }
 
-    /// "89 days": a build runs for 90 days, and Spotifly renews it in its last 30.
     private static func daysLeft(until expiry: Date) -> String {
         dayFormatter.string(from: Date(), to: max(expiry, Date())) ?? ""
     }
@@ -427,21 +1203,15 @@ private struct SoloistSection: View {
         return formatter
     }()
 
-    /// The field shows until a key is set up, while the user changes it, and while Soloist has
-    /// failed, since its errors ask for the key again.
     private var editsKey: Bool {
         !isSetUp || isChangingKey || isFailed
     }
 
     private var isFailed: Bool {
-        if case .failed = engine.status {
-            true
-        } else {
-            false
-        }
+        if case .failed = engine.status { true } else { false }
     }
 
-    private var statusText: String {
+    private var statusBadgeLabel: String {
         switch engine.status {
         case .off: String(localized: "soloist.status.off")
         case .installing: String(localized: "soloist.status.installing")
@@ -449,32 +1219,56 @@ private struct SoloistSection: View {
         case .waitingForPairing: String(localized: "soloist.status.pairing")
         case .ready where PlayerModel.shared.isPlayingHere: String(localized: "soloist.status.playing")
         case .ready: String(localized: "soloist.status.ready")
-        case let .failed(message): message
+        case .failed: String(localized: "soloist.status.off")
+        }
+    }
+
+    private var statusText: String {
+        if case let .failed(message) = engine.status { return message }
+        return statusBadgeLabel
+    }
+
+    private var statusColor: Color {
+        switch engine.status {
+        case .ready: .green
+        case .installing, .starting, .waitingForPairing: .orange
+        case .failed: .red
+        case .off: .secondary
         }
     }
 }
 
-/// The quality Spotify streams to Soloist at. Spotify stores it for the device, as the phone's
-/// Settings → Media quality does, and Soloist takes it from the next song on. Empty until read.
 private struct QualityPicker: View {
     private let engine = SoloistEngine.shared
 
     var body: some View {
-        Picker("soloist.quality", selection: Binding(
-            get: { engine.audioQuality },
-            set: { quality in
-                guard let quality else { return }
-                Task { await engine.setAudioQuality(quality) }
-            },
-        )) {
-            ForEach(AudioQuality.allCases, id: \.self) { quality in
-                Text(Self.title(quality)).tag(Optional(quality))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("soloist.quality")
+                    .font(.system(size: 13, weight: .medium))
+                Spacer()
+                Picker("soloist.quality", selection: Binding(
+                    get: { engine.audioQuality },
+                    set: { quality in
+                        guard let quality else { return }
+                        Task { await engine.setAudioQuality(quality) }
+                    },
+                )) {
+                    ForEach(AudioQuality.allCases, id: \.self) { quality in
+                        Text(Self.title(quality)).tag(Optional(quality))
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 210)
+                .disabled(engine.audioQuality == nil)
             }
+
+            Text(verbatim: engine.audioQualityError ?? String(localized: "soloist.quality.next_song"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(engine.audioQualityError == nil ? .secondary : Color.red)
         }
-        .disabled(engine.audioQuality == nil)
-        Text(verbatim: engine.audioQualityError ?? String(localized: "soloist.quality.next_song"))
-            .font(.caption)
-            .foregroundStyle(engine.audioQualityError == nil ? .secondary : Color.red)
+        .padding(.vertical, 10)
     }
 
     private static func title(_ quality: AudioQuality) -> LocalizedStringKey {
@@ -502,89 +1296,115 @@ private struct LyricsSettingsView: View {
     @State private var selectedDictPairId = ""
 
     var body: some View {
-        Form {
-            Section {
-                Picker("lyrics.settings.target_language", selection: Bindable(prefs).targetLanguageCode) {
-                    Text(verbatim: LyricsLanguageCatalog.displayName(for: LyricsLanguageCatalog.autoCode))
-                        .tag(LyricsLanguageCatalog.autoCode)
-                    Divider()
-                    ForEach(LyricsLanguageCatalog.supportedTargetCodes, id: \.self) { code in
-                        Text(verbatim: LyricsLanguageCatalog.displayName(for: code))
-                            .tag(code)
+        VStack(spacing: 16) {
+            SettingsCard(
+                title: "lyrics.settings.translation_section",
+                systemImage: "translate",
+            ) {
+                SettingsRow(title: "lyrics.settings.target_language") {
+                    Picker("lyrics.settings.target_language", selection: Bindable(prefs).targetLanguageCode) {
+                        Text(verbatim: LyricsLanguageCatalog.displayName(for: LyricsLanguageCatalog.autoCode))
+                            .tag(LyricsLanguageCatalog.autoCode)
+                        Divider()
+                        ForEach(LyricsLanguageCatalog.supportedTargetCodes, id: \.self) { code in
+                            Text(verbatim: LyricsLanguageCatalog.displayName(for: code))
+                                .tag(code)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 210)
                 }
-                Toggle("lyrics.settings.dual_subtitles", isOn: Bindable(prefs).dualSubtitlesEnabled)
-                Toggle("lyrics.settings.translate_genius", isOn: Bindable(prefs).translateGeniusAnnotations)
-            } header: {
-                Text("lyrics.settings.translation_section")
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "lyrics.settings.dual_subtitles",
+                    subtitle: "preferences.lyrics.dual_subtitles_hint",
+                    isOn: Bindable(prefs).dualSubtitlesEnabled,
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "lyrics.settings.translate_genius",
+                    subtitle: "preferences.lyrics.translate_genius_hint",
+                    isOn: Bindable(prefs).translateGeniusAnnotations,
+                )
             }
 
             LyricsTimingSection(prefs: prefs)
 
-            Section {
+            SettingsCard(
+                title: "lyrics.settings.dictionary_section",
+                systemImage: "character.book.closed",
+                footer: "lyrics.settings.dictionary_footer",
+            ) {
                 offlineDictionarySection
-            } header: {
-                Text("lyrics.settings.dictionary_section")
-            } footer: {
-                Text("lyrics.settings.dictionary_footer")
             }
 
-            Section {
+            SettingsCard(
+                title: "Genius",
+                systemImage: "sparkles",
+                footer: "lyrics.settings.genius_footer",
+            ) {
                 if genius.hasToken && !isEditingToken {
-                    LabeledContent("lyrics.settings.genius_token") {
-                        HStack {
-                            Text("soloist.key_saved")
-                                .foregroundStyle(.secondary)
-                            Button("soloist.edit_key") {
+                    SettingsRow(title: "lyrics.settings.genius_token") {
+                        HStack(spacing: 8) {
+                            SettingsCapsuleButton("soloist.edit_key", size: .compact) {
                                 isEditingToken = true
                                 saveError = nil
                             }
-                            Button("action.remove", role: .destructive) {
+                            SettingsCapsuleButton("action.remove", role: .destructive, size: .compact) {
                                 KeychainManager.clearGeniusToken()
                                 genius.invalidateAll()
                             }
                         }
                     }
                 } else {
-                    SecureField("lyrics.settings.genius_token", text: $tokenInput)
-                    HStack {
-                        Link("lyrics.settings.get_genius_token", destination: URL(string: "https://genius.com/api-clients")!)
-                        Spacer()
-                        if isEditingToken {
-                            Button("action.cancel") {
-                                tokenInput = ""
-                                isEditingToken = false
-                                saveError = nil
+                    VStack(alignment: .leading, spacing: 10) {
+                        SettingsSecureField(placeholder: "lyrics.settings.genius_token", text: $tokenInput)
+                        HStack(spacing: 8) {
+                            SettingsLinkCapsule(
+                                titleKey: "lyrics.settings.get_genius_token",
+                                destination: URL(string: "https://genius.com/api-clients")!,
+                            )
+                            Spacer()
+                            if isEditingToken {
+                                SettingsCapsuleButton("action.cancel", size: .compact) {
+                                    tokenInput = ""
+                                    isEditingToken = false
+                                    saveError = nil
+                                }
                             }
-                        }
-                        Button("playlist.edit_details.save") {
-                            let trimmed = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            do {
-                                try KeychainManager.saveGeniusToken(trimmed)
-                                tokenInput = ""
-                                isEditingToken = false
-                                saveError = nil
-                                genius.invalidateAll()
-                            } catch {
-                                saveError = error.localizedDescription
+                            SettingsCapsuleButton("playlist.edit_details.save", role: .primary, size: .compact) {
+                                let trimmed = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                do {
+                                    try KeychainManager.saveGeniusToken(trimmed)
+                                    tokenInput = ""
+                                    isEditingToken = false
+                                    saveError = nil
+                                    genius.invalidateAll()
+                                } catch {
+                                    saveError = error.localizedDescription
+                                }
                             }
+                            .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    .padding(.vertical, 10)
                 }
 
                 if let saveError {
                     Text(verbatim: saveError)
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .padding(.bottom, 8)
                 }
-            } header: {
-                Text(verbatim: "Genius")
-            } footer: {
-                Text("lyrics.settings.genius_footer")
+            } trailing: {
+                if genius.hasToken {
+                    SettingsStatusBadge("soloist.key_saved", color: .green)
+                } else {
+                    SettingsStatusBadge("preferences.status.not_set", color: .secondary)
+                }
             }
         }
-        .formStyle(.grouped)
         .onAppear {
             dictionary.refreshState()
             syncSelectedDictPairIfNeeded(forceTargetMatch: true)
@@ -646,7 +1466,7 @@ private struct LyricsSettingsView: View {
         let otherPairs = dictionary.catalogPairs.filter { $0.target3 != target3 }
 
         if !dictionary.catalogPairs.isEmpty {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Picker("lyrics.settings.dictionary_pair", selection: $selectedDictPairId) {
                     if !targetPairs.isEmpty {
                         Section(LyricsLanguageCatalog.localizedName(for: prefs.effectiveTargetLanguage)) {
@@ -664,24 +1484,30 @@ private struct LyricsSettingsView: View {
                     }
                 }
                 .labelsHidden()
+                .pickerStyle(.menu)
 
                 dictionaryActionControl(for: selectedDictPairId, includeUseToggle: true)
                     .layoutPriority(1)
             }
+            .padding(.vertical, 10)
         }
 
         ForEach(activeDownloadIds.filter { id in !installed.contains(where: { $0.pairId == id }) && id != selectedDictPairId }, id: \.self) { pairId in
+            SettingsRowDivider()
             offlinePairRow(pairId: pairId)
         }
 
         if !installed.isEmpty {
             ForEach(installed, id: \.pairId) { meta in
+                SettingsRowDivider()
                 offlinePairRow(pairId: meta.pairId)
             }
         } else {
+            SettingsRowDivider()
             Text("lyrics.settings.dictionary_not_installed")
-                .font(.caption)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
+                .padding(.vertical, 10)
         }
     }
 
@@ -697,55 +1523,42 @@ private struct LyricsSettingsView: View {
     private func dictionaryActionControl(for pairId: String, includeUseToggle: Bool = false) -> some View {
         switch dictionary.state(for: pairId) {
         case .notInstalled:
-            Button("lyrics.settings.dictionary_download") {
+            SettingsCapsuleButton("lyrics.settings.dictionary_download", systemImage: "arrow.down.circle", role: .primary, size: .compact) {
                 dictionary.downloadDictionary(pairId: pairId)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
 
         case let .downloading(progress, _):
             HStack(spacing: 8) {
                 ProgressView(value: progress, total: 1.0)
                     .frame(width: 72)
-                Button("action.cancel", role: .cancel) {
+                SettingsCapsuleButton("action.cancel", size: .compact) {
                     dictionary.cancelDownload(pairId: pairId)
                 }
-                .controlSize(.small)
             }
 
         case .installed:
             HStack(spacing: 6) {
                 if includeUseToggle {
                     if isDictionaryPairActive(pairId) {
-                        Text("lyrics.settings.dictionary_active")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.primary.opacity(0.08), in: .capsule)
+                        SettingsStatusBadge("lyrics.settings.dictionary_active", color: .green)
                     } else {
-                        Button("lyrics.settings.dictionary_use") {
+                        SettingsCapsuleButton("lyrics.settings.dictionary_use", role: .primary, size: .compact) {
                             activateDictionaryLanguage(pairId: pairId)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                     }
                 }
-                Button("lyrics.settings.dictionary_redownload") {
+                SettingsCapsuleButton("lyrics.settings.dictionary_redownload", size: .compact) {
                     dictionary.downloadDictionary(pairId: pairId)
                 }
-                .controlSize(.small)
-                Button("lyrics.settings.dictionary_remove", role: .destructive) {
+                SettingsCapsuleButton("lyrics.settings.dictionary_remove", role: .destructive, size: .compact) {
                     dictionary.deleteDictionary(pairId: pairId)
                 }
-                .controlSize(.small)
             }
 
         case .failed:
-            Button("common.try_again") {
+            SettingsCapsuleButton("common.try_again", size: .compact) {
                 dictionary.downloadDictionary(pairId: pairId)
             }
-            .controlSize(.small)
         }
     }
 
@@ -754,53 +1567,56 @@ private struct LyricsSettingsView: View {
         let title = dictionary.displayName(forPairId: pairId)
         switch dictionary.state(for: pairId) {
         case .notInstalled:
-            LabeledContent {
+            SettingsRow(verbatim: title) {
                 dictionaryActionControl(for: pairId)
-            } label: {
-                Text(verbatim: title)
             }
 
         case let .downloading(progress, stage):
-            LabeledContent {
-                dictionaryActionControl(for: pairId)
-            } label: {
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title)
+                        .font(.system(size: 13, weight: .medium))
                     HStack(spacing: 4) {
                         Text(dictionaryStageTitle(stage))
                         Text(verbatim: "\(Int((progress * 100).rounded()))%")
                     }
-                    .font(.caption)
-                    .monospacedDigit()
+                    .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
                 }
+                Spacer()
+                dictionaryActionControl(for: pairId)
             }
+            .padding(.vertical, 10)
 
         case let .installed(_, entryCount, sizeBytes):
             let formattedSize = ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
-            LabeledContent {
-                dictionaryActionControl(for: pairId, includeUseToggle: true)
-            } label: {
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title)
+                        .font(.system(size: 13, weight: .medium))
                     Text("lyrics.settings.dictionary_installed \(entryCount) \(formattedSize)")
-                        .font(.caption)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                dictionaryActionControl(for: pairId, includeUseToggle: true)
             }
+            .padding(.vertical, 10)
 
         case let .failed(message):
-            LabeledContent {
-                dictionaryActionControl(for: pairId)
-            } label: {
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title)
+                        .font(.system(size: 13, weight: .medium))
                     Text(verbatim: message)
-                        .font(.caption)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.red)
                         .lineLimit(2)
                 }
+                Spacer()
+                dictionaryActionControl(for: pairId)
             }
+            .padding(.vertical, 10)
         }
     }
 
@@ -819,84 +1635,367 @@ private struct LyricsTimingSection: View {
     private let playback = PlaybackViewModel.shared
 
     var body: some View {
-        Section {
-            LabeledContent("lyrics.settings.global_offset") {
+        SettingsCard(
+            title: "lyrics.settings.timing_section",
+            systemImage: "metronome",
+            footer: "lyrics.settings.timing_footer",
+        ) {
+            SettingsRow(title: "lyrics.settings.global_offset") {
                 HStack(spacing: 8) {
-                    Button("preferences.scale.reset") {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                            prefs.globalOffsetMs = 0
+                    if prefs.globalOffsetMs != 0 {
+                        SettingsCapsuleButton("preferences.scale.reset", size: .compact) {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                prefs.globalOffsetMs = 0
+                            }
                         }
                     }
-                    .controlSize(.small)
-                    .opacity(prefs.globalOffsetMs != 0 ? 1 : 0)
-                    .allowsHitTesting(prefs.globalOffsetMs != 0)
-                    .animation(.easeInOut(duration: 0.18), value: prefs.globalOffsetMs != 0)
-
                     Slider(
                         value: Binding(
                             get: { Double(prefs.globalOffsetMs) / 1000.0 },
                             set: { prefs.globalOffsetMs = Int(($0 * 10.0).rounded()) * 100 },
                         ),
-                        in: -5.0 ... 5.0,
+                        in: -5.0...5.0,
                     )
-                    .frame(width: 150)
-
+                    .frame(width: 148)
                     Text(verbatim: formatSeconds(prefs.globalOffsetMs))
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .frame(width: 48, alignment: .trailing)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .frame(width: 44, alignment: .trailing)
                 }
             }
 
             if let track = playback.currentTrack {
                 let perTrack = prefs.perTrackOffsetMs(for: track.id)
-                LabeledContent {
+                SettingsRowDivider()
+                SettingsRow(verbatim: track.name, subtitle: "preferences.lyrics.timing_track_hint") {
                     HStack(spacing: 4) {
-                        stepButton("-0.5", trackId: track.id, delta: -500)
-                        stepButton("-0.1", trackId: track.id, delta: -100)
-                        Button(formatSeconds(perTrack)) {
+                        stepButton("−0.5", trackId: track.id, delta: -500)
+                        stepButton("−0.1", trackId: track.id, delta: -100)
+                        SettingsCapsuleButton(
+                            verbatim: formatSeconds(perTrack),
+                            size: .compact,
+                            isActive: perTrack != 0,
+                        ) {
                             prefs.resetOffset(for: track.id)
                         }
-                        .controlSize(.small)
                         .disabled(perTrack == 0)
                         stepButton("+0.1", trackId: track.id, delta: 100)
                         stepButton("+0.5", trackId: track.id, delta: 500)
                     }
-                } label: {
-                    Text(track.name)
-                        .lineLimit(1)
                 }
             }
 
             if !prefs.perTrackOffsetsMs.isEmpty {
-                LabeledContent("lyrics.settings.saved_track_offsets") {
+                SettingsRowDivider()
+                SettingsRow(title: "lyrics.settings.saved_track_offsets") {
                     HStack(spacing: 8) {
                         Text(verbatim: "\(prefs.perTrackOffsetsMs.count)")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Button("lyrics.settings.clear_track_offsets", role: .destructive) {
+                        SettingsCapsuleButton("lyrics.settings.clear_track_offsets", role: .destructive, size: .compact) {
                             prefs.clearAllPerTrackOffsets()
                         }
-                        .controlSize(.small)
                     }
                 }
             }
-        } header: {
-            Text("lyrics.settings.timing_section")
-        } footer: {
-            Text("lyrics.settings.timing_footer")
         }
     }
 
     private func stepButton(_ label: String, trackId: String, delta: Int) -> some View {
-        Button(label) {
+        SettingsCapsuleButton(verbatim: label, size: .compact) {
             prefs.adjustOffset(by: delta, for: trackId)
         }
-        .controlSize(.small)
     }
 
     private func formatSeconds(_ ms: Int) -> String {
         if ms == 0 { return "0.0s" }
         return String(format: "%+.1fs", Double(ms) / 1000.0)
+    }
+}
+
+// MARK: - Storage & Smart Cache
+
+private struct StorageSettingsView: View {
+    private let cachePrefs = CachePreferences.shared
+    private let cacheManager = SmartCacheManager.shared
+    private let localLibrary = LocalLibraryStore.shared
+    @State private var didClearRecently = false
+    @State private var soloistCacheBytes: Int64 = 0
+    @State private var soloistLimitMB: Int = SoloistEngine.cacheSizeMB
+    @State private var isClearingSoloist = false
+    @State private var didClearSoloist = false
+
+    private static let formatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowedUnits = [.useKB, .useMB, .useGB]
+        f.includesUnit = true
+        return f
+    }()
+
+    private func formatted(_ bytes: Int64) -> String {
+        if bytes <= 0 {
+            return String(localized: "preferences.cache.empty")
+        }
+        return Self.formatter.string(fromByteCount: bytes)
+    }
+
+    private func countSubtitle(bytes: Int64, count: Int) -> String {
+        if bytes <= 0 && count == 0 {
+            return String(localized: "preferences.cache.empty")
+        }
+        let size = Self.formatter.string(fromByteCount: bytes)
+        return "\(count) · \(size)"
+    }
+
+    var body: some View {
+        let usage = cacheManager.usage
+        let limitBytes = max(1, cachePrefs.budget.totalBytes)
+        let artworkTotal = usage.artworkBytes + usage.legacyURLCacheBytes
+
+        VStack(spacing: 16) {
+            SettingsCard(
+                title: "preferences.cache.section",
+                systemImage: "internaldrive",
+                footer: "preferences.cache.footer",
+            ) {
+                SettingsToggleRow(
+                    title: "preferences.cache.enabled",
+                    subtitle: "preferences.cache.enabled_hint",
+                    isOn: Bindable(cachePrefs).isEnabled,
+                )
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.cache.limit") {
+                    SettingsPillPicker(
+                        options: CachePreferences.diskLimitPresetsMB,
+                        selection: Bindable(cachePrefs).maxDiskMB,
+                    ) { mb in
+                        Text(verbatim: "\(mb) MB")
+                    }
+                    .disabled(!cachePrefs.isEnabled)
+                }
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title: "preferences.cache.restore_session",
+                    subtitle: "preferences.cache.restore_session_hint",
+                    isOn: Bindable(cachePrefs).restoreLastSession,
+                )
+                .disabled(!cachePrefs.isEnabled)
+            }
+
+            SettingsCard(
+                title: "preferences.cache.usage_section",
+                systemImage: "chart.bar.xaxis",
+            ) {
+                CacheUsageBar(
+                    artworkBytes: artworkTotal,
+                    lyricsBytes: usage.lyricsBytes,
+                    translationsBytes: usage.translationsBytes,
+                    geniusBytes: usage.geniusBytes,
+                    sessionBytes: usage.sessionBytes,
+                    limitBytes: limitBytes,
+                )
+                .padding(.vertical, 12)
+
+                SettingsRowDivider()
+                cacheLegendRow(color: .accentColor, title: "preferences.cache.artwork", value: countSubtitle(bytes: artworkTotal, count: usage.artworkCount))
+                SettingsRowDivider()
+                cacheLegendRow(color: .blue.opacity(0.85), title: "preferences.cache.lyrics", value: countSubtitle(bytes: usage.lyricsBytes, count: usage.lyricsCount))
+                SettingsRowDivider()
+                cacheLegendRow(color: .green.opacity(0.85), title: "preferences.cache.translations", value: formatted(usage.translationsBytes))
+                SettingsRowDivider()
+                cacheLegendRow(color: .orange.opacity(0.85), title: "preferences.cache.genius", value: countSubtitle(bytes: usage.geniusBytes, count: usage.geniusCount))
+                SettingsRowDivider()
+                cacheLegendRow(color: .secondary.opacity(0.7), title: "preferences.cache.session", value: formatted(usage.sessionBytes))
+                SettingsRowDivider()
+
+                SettingsRow(title: "preferences.cache.total") {
+                    HStack(spacing: 8) {
+                        if didClearRecently {
+                            SettingsStatusBadge("preferences.cache.cleared", color: .green)
+                                .transition(.opacity)
+                        }
+                        Text(verbatim: "\(formatted(usage.totalBytes)) / \(cachePrefs.maxDiskMB) MB")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        SettingsCapsuleButton("preferences.cache.clear", role: .destructive, size: .compact) {
+                            Task {
+                                await cacheManager.clearAll()
+                                withAnimation(.easeInOut(duration: 0.2)) { didClearRecently = true }
+                                try? await Task.sleep(for: .seconds(2))
+                                withAnimation(.easeInOut(duration: 0.25)) { didClearRecently = false }
+                            }
+                        }
+                        .disabled(cacheManager.isClearing || usage.totalBytes == 0)
+                    }
+                }
+            }
+
+            SettingsCard(
+                title: "preferences.soloist_cache.section",
+                systemImage: "waveform",
+                footer: "preferences.soloist_cache.footer",
+            ) {
+                SettingsRow(title: "preferences.soloist_cache.limit") {
+                    SettingsPillPicker(
+                        options: SoloistEngine.cacheSizePresetsMB,
+                        selection: Binding(
+                            get: { soloistLimitMB },
+                            set: { newValue in
+                                soloistLimitMB = newValue
+                                Task {
+                                    await SoloistEngine.shared.updateCacheLimitMB(newValue)
+                                    await refreshSoloistCacheSize()
+                                }
+                            },
+                        ),
+                    ) { mb in
+                        Text(verbatim: mb == 0 ? String(localized: "preferences.soloist_cache.unlimited") : (mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"))
+                    }
+                }
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.soloist_cache.usage") {
+                    HStack(spacing: 8) {
+                        if didClearSoloist {
+                            SettingsStatusBadge("preferences.cache.cleared", color: .green)
+                                .transition(.opacity)
+                        }
+                        Text(verbatim: formatted(soloistCacheBytes))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        SettingsCapsuleButton("preferences.cache.clear", role: .destructive, size: .compact) {
+                            guard !isClearingSoloist else { return }
+                            isClearingSoloist = true
+                            Task {
+                                await SoloistEngine.shared.clearAudioCache()
+                                await refreshSoloistCacheSize()
+                                isClearingSoloist = false
+                                withAnimation(.easeInOut(duration: 0.2)) { didClearSoloist = true }
+                                try? await Task.sleep(for: .seconds(2))
+                                withAnimation(.easeInOut(duration: 0.25)) { didClearSoloist = false }
+                            }
+                        }
+                        .disabled(isClearingSoloist || soloistCacheBytes == 0)
+                    }
+                }
+            }
+
+            SettingsCard(
+                title: "local.settings.section",
+                systemImage: "folder",
+                footer: "local.settings.footer",
+            ) {
+                SettingsToggleRow(
+                    title: "local.settings.show_in_sidebar",
+                    isOn: Bindable(localLibrary).showInSidebar,
+                )
+                SettingsRowDivider()
+
+                if localLibrary.folders.isEmpty {
+                    Text("local.settings.no_folders")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 10)
+                } else {
+                    ForEach(localLibrary.folders) { folder in
+                        SettingsRow(verbatim: folder.displayName) {
+                            HStack(spacing: 6) {
+                                Text(verbatim: "\(localLibrary.trackCount(inFolder: folder.id)) · \(formatted(localLibrary.sizeBytes(inFolder: folder.id)))")
+                                    .font(.system(size: 11.5).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                SettingsIconButton(systemImage: "arrow.clockwise") {
+                                    localLibrary.rescanFolder(id: folder.id)
+                                }
+                                .disabled(localLibrary.isScanning)
+                                SettingsIconButton(systemImage: "trash", destructive: true) {
+                                    localLibrary.removeFolder(id: folder.id)
+                                }
+                            }
+                        }
+                        SettingsRowDivider()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    SettingsCapsuleButton("local.add_folder", systemImage: "folder.badge.plus", role: .primary, size: .compact) {
+                        localLibrary.presentAddFolderPanel()
+                    }
+                    if !localLibrary.folders.isEmpty {
+                        SettingsCapsuleButton("local.rescan", systemImage: "arrow.clockwise", size: .compact) {
+                            localLibrary.rescanAllFolders()
+                        }
+                        .disabled(localLibrary.isScanning)
+                    }
+                    Spacer()
+                    Text(verbatim: formatted(localLibrary.totalSizeBytes))
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 10)
+            }
+        }
+        .task {
+            await cacheManager.refreshUsage()
+            await refreshSoloistCacheSize()
+        }
+    }
+
+    private func cacheLegendRow(color: Color, title: LocalizedStringKey, value: String) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+            Spacer()
+            Text(verbatim: value)
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func refreshSoloistCacheSize() async {
+        let bytes = await Task.detached(priority: .utility) {
+            SoloistEngine.currentCacheUsageBytes()
+        }.value
+        soloistCacheBytes = bytes
+    }
+}
+
+private struct CacheUsageBar: View {
+    let artworkBytes: Int64
+    let lyricsBytes: Int64
+    let translationsBytes: Int64
+    let geniusBytes: Int64
+    let sessionBytes: Int64
+    let limitBytes: Int64
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let segments: [(bytes: Int64, color: Color)] = [
+                (artworkBytes, .accentColor),
+                (lyricsBytes, .blue.opacity(0.85)),
+                (translationsBytes, .green.opacity(0.85)),
+                (geniusBytes, .orange.opacity(0.85)),
+                (sessionBytes, .secondary.opacity(0.70)),
+            ]
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                HStack(spacing: 1.5) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        if seg.bytes > 0 {
+                            let frac = min(1.0, max(0.008, Double(seg.bytes) / Double(limitBytes)))
+                            Capsule()
+                                .fill(seg.color)
+                                .frame(width: max(4, w * frac))
+                        }
+                    }
+                }
+                .animation(.easeInOut(duration: 0.25), value: artworkBytes + lyricsBytes + translationsBytes + geniusBytes + sessionBytes)
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 8)
     }
 }
 
@@ -913,15 +2012,50 @@ private struct ShortcutsSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("shortcut.global.enable", isOn: Bindable(store).isGlobalEnabled)
+        VStack(spacing: 16) {
+            if let conflictMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(verbatim: conflictMessage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.orange.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75),
+                        ),
+                )
+            }
+
+            SettingsCard(
+                title: "shortcut.global.section",
+                systemImage: "globe",
+                footer: "shortcut.global.footer",
+            ) {
+                SettingsToggleRow(
+                    title: "shortcut.global.enable",
+                    isOn: Bindable(store).isGlobalEnabled,
+                )
 
                 ForEach(GlobalShortcutAction.allCases) { action in
+                    SettingsRowDivider()
                     let target = RecorderTarget.global(action)
                     let binding = store.globalBinding(for: action)
-                    LabeledContent(action.title) {
+                    SettingsRow(title: action.title) {
                         HStack(spacing: 6) {
+                            if store.isGlobalCustomized(action) {
+                                SettingsIconButton(systemImage: "arrow.counterclockwise", helpKey: "shortcut.reset_item") {
+                                    store.resetGlobal(action)
+                                    conflictMessage = nil
+                                }
+                            }
                             ShortcutRecorderButton(
                                 label: binding?.glyphs ?? String(localized: "shortcut.unassigned"),
                                 isPlaceholder: binding == nil,
@@ -949,53 +2083,51 @@ private struct ShortcutsSettingsView: View {
                                     activeRecorder = nil
                                 },
                             )
-                            if store.isGlobalCustomized(action) {
-                                Button {
-                                    store.resetGlobal(action)
-                                    conflictMessage = nil
-                                } label: {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("shortcut.reset_item")
-                            }
                         }
                     }
-                    .opacity(store.isGlobalEnabled ? 1.0 : 0.55)
+                    .opacity(store.isGlobalEnabled ? 1.0 : 0.50)
                 }
 
+                SettingsRowDivider()
                 HStack {
+                    if activeRecorder != nil {
+                        Text("preferences.shortcut.recording_hint")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Button("shortcut.reset_all") {
+                    SettingsCapsuleButton("shortcut.reset_all", size: .compact) {
                         activeRecorder = nil
                         conflictMessage = nil
                         store.resetAllGlobalShortcuts()
                     }
-                    .controlSize(.small)
                     .disabled(store.globalOverrides.isEmpty && store.disabledGlobals.isEmpty)
                 }
-            } header: {
-                Text("shortcut.global.section")
-            } footer: {
-                Text("shortcut.global.footer")
+                .padding(.vertical, 9)
+            } trailing: {
+                SettingsStatusBadge(
+                    store.isGlobalEnabled ? "preferences.status.enabled" : "preferences.status.disabled",
+                    color: store.isGlobalEnabled ? .green : .secondary,
+                )
             }
 
-            if let conflictMessage {
-                Section {
-                    Label(conflictMessage, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.caption)
-                }
-            }
-
-            Section {
-                ForEach(AppShortcut.allCases) { shortcut in
+            SettingsCard(
+                title: "shortcut.app.section",
+                systemImage: "keyboard",
+            ) {
+                ForEach(Array(AppShortcut.allCases.enumerated()), id: \.element.id) { idx, shortcut in
+                    if idx > 0 { SettingsRowDivider() }
                     let target = RecorderTarget.app(shortcut)
                     let binding = store.binding(for: shortcut)
-                    LabeledContent(shortcut.title) {
+                    SettingsRow(title: shortcut.title) {
                         if shortcut.isCustomizable {
                             HStack(spacing: 6) {
+                                if store.isCustomized(shortcut) {
+                                    SettingsIconButton(systemImage: "arrow.counterclockwise", helpKey: "shortcut.reset_item") {
+                                        store.reset(shortcut)
+                                        conflictMessage = nil
+                                    }
+                                }
                                 ShortcutRecorderButton(
                                     label: binding.glyphs,
                                     isPlaceholder: false,
@@ -1023,47 +2155,33 @@ private struct ShortcutsSettingsView: View {
                                         activeRecorder = nil
                                     },
                                 )
-                                if store.isCustomized(shortcut) {
-                                    Button {
-                                        store.reset(shortcut)
-                                        conflictMessage = nil
-                                    } label: {
-                                        Image(systemName: "arrow.counterclockwise")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help("shortcut.reset_item")
-                                }
                             }
                         } else {
-                            Text(verbatim: binding.glyphs)
-                                .foregroundStyle(.secondary)
+                            SettingsKeycapBadge(text: binding.glyphs)
                         }
                     }
                 }
-                LabeledContent("preferences.shortcut.seek_forward") {
-                    Text(verbatim: "→")
-                        .foregroundStyle(.secondary)
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.shortcut.seek_forward") {
+                    SettingsKeycapBadge(text: "→")
                 }
-                LabeledContent("preferences.shortcut.seek_backward") {
-                    Text(verbatim: "←")
-                        .foregroundStyle(.secondary)
+                SettingsRowDivider()
+                SettingsRow(title: "preferences.shortcut.seek_backward") {
+                    SettingsKeycapBadge(text: "←")
                 }
+                SettingsRowDivider()
                 HStack {
                     Spacer()
-                    Button("shortcut.reset_all") {
+                    SettingsCapsuleButton("shortcut.reset_all", size: .compact) {
                         activeRecorder = nil
                         conflictMessage = nil
                         store.resetAllAppShortcuts()
                     }
-                    .controlSize(.small)
                     .disabled(store.appOverrides.isEmpty)
                 }
-            } header: {
-                Text("shortcut.app.section")
+                .padding(.vertical, 9)
             }
         }
-        .formStyle(.grouped)
         .onChange(of: activeRecorder) { _, newValue in
             store.isRecording = (newValue != nil)
         }
@@ -1084,7 +2202,11 @@ private struct ShortcutRecorderButton: View {
     let onClear: () -> Void
     let onCancel: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
     var body: some View {
+        let accent = AccentColorState.shared.option.resolvedColor(for: colorScheme)
         Button {
             if isRecording {
                 onCancel()
@@ -1093,22 +2215,38 @@ private struct ShortcutRecorderButton: View {
             }
         } label: {
             Text(verbatim: isRecording ? String(localized: "shortcut.recording") : label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(isRecording ? Color.accentColor : (isPlaceholder ? .secondary : .primary))
-                .frame(minWidth: 96)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+                .font(.system(size: 11.5, weight: .semibold, design: isRecording ? .default : .rounded))
+                .foregroundStyle(isRecording ? accent : (isPlaceholder ? .secondary : .primary))
+                .frame(minWidth: 102)
+                .padding(.horizontal, 11)
+                .frame(height: 25)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isRecording ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08)),
+                    Capsule()
+                        .fill(
+                            isRecording
+                                ? accent.opacity(0.16)
+                                : Color.primary.opacity(isHovering && !isDisabled ? 0.12 : 0.07),
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    isRecording
+                                        ? accent.opacity(0.85)
+                                        : Color.primary.opacity(isHovering && !isDisabled ? 0.20 : 0.13),
+                                    lineWidth: isRecording ? 1.2 : 0.75,
+                                ),
+                        ),
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.16), lineWidth: 1),
-                )
+                .scaleEffect(isHovering && !isDisabled ? 1.03 : 1.0)
+                .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
         .disabled(isDisabled)
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+        .animation(.easeOut(duration: 0.15), value: isRecording)
         .background {
             if isRecording {
                 ShortcutKeyCaptureView(
@@ -1198,10 +2336,9 @@ private struct ShortcutKeyCaptureView: NSViewRepresentable {
 
 private struct IntegrationsSettingsView: View {
     var body: some View {
-        Form {
+        VStack(spacing: 16) {
             DiscordRPCSettingsSection()
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1211,24 +2348,27 @@ private struct DiscordRPCSettingsSection: View {
     @State private var isEditingAppId = false
 
     var body: some View {
-        Section {
-            Toggle("discord.settings.enable", isOn: Bindable(discord).isEnabled)
+        SettingsCard(
+            title: "Discord Rich Presence",
+            systemImage: "message.badge.waveform",
+            footer: "discord.settings.footer",
+        ) {
+            SettingsToggleRow(
+                title: "discord.settings.enable",
+                isOn: Bindable(discord).isEnabled,
+            )
 
-            LabeledContent("discord.settings.status") {
-                Text(statusText)
-                    .foregroundStyle(statusColor)
-            }
+            SettingsRowDivider()
 
             if !discord.clientId.isEmpty && !isEditingAppId {
-                LabeledContent("discord.settings.app_id") {
-                    HStack {
-                        Text("soloist.key_saved")
-                            .foregroundStyle(.secondary)
-                        Button("soloist.edit_key") {
+                SettingsRow(title: "discord.settings.app_id") {
+                    HStack(spacing: 8) {
+                        SettingsStatusBadge("soloist.key_saved", color: .green)
+                        SettingsCapsuleButton("soloist.edit_key", size: .compact) {
                             appIdInput = ""
                             isEditingAppId = true
                         }
-                        Button("action.remove", role: .destructive) {
+                        SettingsCapsuleButton("action.remove", role: .destructive, size: .compact) {
                             discord.clientId = ""
                             appIdInput = ""
                             isEditingAppId = false
@@ -1236,26 +2376,31 @@ private struct DiscordRPCSettingsSection: View {
                     }
                 }
             } else {
-                SecureField("discord.settings.app_id", text: $appIdInput)
+                SettingsSecureField(placeholder: "discord.settings.app_id", text: $appIdInput)
+                    .padding(.vertical, 10)
             }
 
-            HStack {
-                Link("discord.settings.portal_link", destination: URL(string: "https://discord.com/developers/applications")!)
+            SettingsRowDivider()
+
+            HStack(spacing: 8) {
+                SettingsLinkCapsule(
+                    titleKey: "discord.settings.portal_link",
+                    destination: URL(string: "https://discord.com/developers/applications")!,
+                )
                 Spacer()
                 if discord.isEnabled && !discord.clientId.isEmpty {
-                    Button("discord.settings.reconnect") {
+                    SettingsCapsuleButton("discord.settings.reconnect", systemImage: "arrow.clockwise", size: .compact) {
                         discord.reconnect()
                     }
-                    .controlSize(.small)
                 }
                 if discord.clientId.isEmpty || isEditingAppId {
                     if isEditingAppId {
-                        Button("action.cancel") {
+                        SettingsCapsuleButton("action.cancel", size: .compact) {
                             appIdInput = ""
                             isEditingAppId = false
                         }
                     }
-                    Button("playlist.edit_details.save") {
+                    SettingsCapsuleButton("playlist.edit_details.save", role: .primary, size: .compact) {
                         discord.clientId = appIdInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         appIdInput = ""
                         isEditingAppId = false
@@ -1263,10 +2408,9 @@ private struct DiscordRPCSettingsSection: View {
                     .disabled(appIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        } header: {
-            Text(verbatim: "Discord Rich Presence")
-        } footer: {
-            Text("discord.settings.footer")
+            .padding(.vertical, 10)
+        } trailing: {
+            SettingsStatusBadge(verbatim: statusText, color: statusColor)
         }
     }
 
@@ -1291,297 +2435,8 @@ private struct DiscordRPCSettingsSection: View {
     }
 }
 
-// MARK: - Storage & Smart Cache
-
-private struct StorageSettingsView: View {
-    private let cachePrefs = CachePreferences.shared
-    private let cacheManager = SmartCacheManager.shared
-    private let localLibrary = LocalLibraryStore.shared
-    @State private var didClearRecently = false
-    @State private var soloistCacheBytes: Int64 = 0
-    @State private var soloistLimitMB: Int = SoloistEngine.cacheSizeMB
-    @State private var isClearingSoloist = false
-    @State private var didClearSoloist = false
-
-    private static let formatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        f.allowedUnits = [.useKB, .useMB, .useGB]
-        f.includesUnit = true
-        return f
-    }()
-
-    private func formatted(_ bytes: Int64) -> String {
-        if bytes <= 0 {
-            return String(localized: "preferences.cache.empty")
-        }
-        return Self.formatter.string(fromByteCount: bytes)
-    }
-
-    private func countSubtitle(bytes: Int64, count: Int) -> String {
-        if bytes <= 0 && count == 0 {
-            return String(localized: "preferences.cache.empty")
-        }
-        let size = Self.formatter.string(fromByteCount: bytes)
-        return "\(count) · \(size)"
-    }
-
-    var body: some View {
-        let usage = cacheManager.usage
-        let limitBytes = max(1, cachePrefs.budget.totalBytes)
-        let artworkTotal = usage.artworkBytes + usage.legacyURLCacheBytes
-
-        Form {
-            Section {
-                Toggle("preferences.cache.enabled", isOn: Bindable(cachePrefs).isEnabled)
-
-                Picker("preferences.cache.limit", selection: Bindable(cachePrefs).maxDiskMB) {
-                    ForEach(CachePreferences.diskLimitPresetsMB, id: \.self) { mb in
-                        Text(verbatim: "\(mb) MB").tag(mb)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!cachePrefs.isEnabled)
-
-                Toggle("preferences.cache.restore_session", isOn: Bindable(cachePrefs).restoreLastSession)
-                    .disabled(!cachePrefs.isEnabled)
-            } header: {
-                Text("preferences.cache.section")
-            } footer: {
-                Text("preferences.cache.footer")
-            }
-
-            Section {
-                CacheUsageBar(
-                    artworkBytes: artworkTotal,
-                    lyricsBytes: usage.lyricsBytes,
-                    translationsBytes: usage.translationsBytes,
-                    geniusBytes: usage.geniusBytes,
-                    sessionBytes: usage.sessionBytes,
-                    limitBytes: limitBytes,
-                )
-                .padding(.vertical, 4)
-
-                LabeledContent("preferences.cache.artwork") {
-                    Text(verbatim: countSubtitle(bytes: artworkTotal, count: usage.artworkCount))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                LabeledContent("preferences.cache.lyrics") {
-                    Text(verbatim: countSubtitle(bytes: usage.lyricsBytes, count: usage.lyricsCount))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                LabeledContent("preferences.cache.translations") {
-                    Text(verbatim: formatted(usage.translationsBytes))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                LabeledContent("preferences.cache.genius") {
-                    Text(verbatim: countSubtitle(bytes: usage.geniusBytes, count: usage.geniusCount))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                LabeledContent("preferences.cache.session") {
-                    Text(verbatim: formatted(usage.sessionBytes))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-
-                LabeledContent("preferences.cache.total") {
-                    HStack(spacing: 10) {
-                        if didClearRecently {
-                            Text("preferences.cache.cleared")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                                .transition(.opacity)
-                        }
-                        Text(verbatim: "\(formatted(usage.totalBytes)) / \(cachePrefs.maxDiskMB) MB")
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                        Button("preferences.cache.clear", role: .destructive) {
-                            Task {
-                                await cacheManager.clearAll()
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    didClearRecently = true
-                                }
-                                try? await Task.sleep(for: .seconds(2))
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    didClearRecently = false
-                                }
-                            }
-                        }
-                        .disabled(cacheManager.isClearing || usage.totalBytes == 0)
-                    }
-                }
-            } header: {
-                Text("preferences.cache.usage_section")
-            }
-
-            Section {
-                Picker("preferences.soloist_cache.limit", selection: Binding(
-                    get: { soloistLimitMB },
-                    set: { newValue in
-                        soloistLimitMB = newValue
-                        Task {
-                            await SoloistEngine.shared.updateCacheLimitMB(newValue)
-                            await refreshSoloistCacheSize()
-                        }
-                    },
-                )) {
-                    ForEach(SoloistEngine.cacheSizePresetsMB, id: \.self) { mb in
-                        Text(verbatim: mb == 0 ? String(localized: "preferences.soloist_cache.unlimited") : (mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"))
-                            .tag(mb)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                LabeledContent("preferences.soloist_cache.usage") {
-                    HStack(spacing: 10) {
-                        if didClearSoloist {
-                            Text("preferences.cache.cleared")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                                .transition(.opacity)
-                        }
-                        Text(verbatim: formatted(soloistCacheBytes))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                        Button("preferences.cache.clear", role: .destructive) {
-                            guard !isClearingSoloist else { return }
-                            isClearingSoloist = true
-                            Task {
-                                await SoloistEngine.shared.clearAudioCache()
-                                await refreshSoloistCacheSize()
-                                isClearingSoloist = false
-                                withAnimation(.easeInOut(duration: 0.2)) { didClearSoloist = true }
-                                try? await Task.sleep(for: .seconds(2))
-                                withAnimation(.easeInOut(duration: 0.25)) { didClearSoloist = false }
-                            }
-                        }
-                        .disabled(isClearingSoloist || soloistCacheBytes == 0)
-                    }
-                }
-            } header: {
-                Text("preferences.soloist_cache.section")
-            } footer: {
-                Text("preferences.soloist_cache.footer")
-            }
-
-            Section {
-                Toggle("local.settings.show_in_sidebar", isOn: Bindable(localLibrary).showInSidebar)
-
-                if localLibrary.folders.isEmpty {
-                    Text("local.settings.no_folders")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(localLibrary.folders) { folder in
-                        LabeledContent {
-                            HStack(spacing: 8) {
-                                Text(verbatim: "\(localLibrary.trackCount(inFolder: folder.id)) · \(formatted(localLibrary.sizeBytes(inFolder: folder.id)))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                                Button {
-                                    localLibrary.rescanFolder(id: folder.id)
-                                } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(localLibrary.isScanning)
-                                Button(role: .destructive) {
-                                    localLibrary.removeFolder(id: folder.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        } label: {
-                            Text(verbatim: folder.displayName)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                HStack {
-                    Button("local.add_folder") {
-                        localLibrary.presentAddFolderPanel()
-                    }
-                    if !localLibrary.folders.isEmpty {
-                        Button("local.rescan") {
-                            localLibrary.rescanAllFolders()
-                        }
-                        .disabled(localLibrary.isScanning)
-                    }
-                    Spacer()
-                    Text(verbatim: formatted(localLibrary.totalSizeBytes))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            } header: {
-                Text("local.settings.section")
-            } footer: {
-                Text("local.settings.footer")
-            }
-        }
-        .formStyle(.grouped)
-        .task {
-            await cacheManager.refreshUsage()
-            await refreshSoloistCacheSize()
-        }
-    }
-
-    private func refreshSoloistCacheSize() async {
-        let bytes = await Task.detached(priority: .utility) {
-            SoloistEngine.currentCacheUsageBytes()
-        }.value
-        soloistCacheBytes = bytes
-    }
-}
-
-private struct CacheUsageBar: View {
-    let artworkBytes: Int64
-    let lyricsBytes: Int64
-    let translationsBytes: Int64
-    let geniusBytes: Int64
-    let sessionBytes: Int64
-    let limitBytes: Int64
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let segments: [(bytes: Int64, color: Color)] = [
-                (artworkBytes, .accentColor),
-                (lyricsBytes, .blue.opacity(0.75)),
-                (translationsBytes, .green.opacity(0.75)),
-                (geniusBytes, .orange.opacity(0.75)),
-                (sessionBytes, .secondary.opacity(0.65)),
-            ]
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.08))
-                HStack(spacing: 1) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                        if seg.bytes > 0 {
-                            let frac = min(1.0, max(0.008, Double(seg.bytes) / Double(limitBytes)))
-                            Capsule()
-                                .fill(seg.color)
-                                .frame(width: max(3, w * frac))
-                        }
-                    }
-                }
-                .animation(.easeInOut(duration: 0.25), value: artworkBytes + lyricsBytes + translationsBytes + geniusBytes + sessionBytes)
-            }
-            .clipShape(Capsule())
-        }
-        .frame(height: 8)
-    }
-}
-
 // MARK: - Footer
 
-/// The version and where the source lives, under every tab.
 private struct VersionFooter: View {
     private var version: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -1596,8 +2451,7 @@ private struct VersionFooter: View {
                 Text(verbatim: "github.com/qupe/Glidify")
             }
         }
-        .font(.caption)
+        .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
-        .padding(.vertical, 10)
     }
 }

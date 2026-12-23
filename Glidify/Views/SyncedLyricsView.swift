@@ -27,13 +27,9 @@ struct SyncedLyricsView: View {
     private let translationStore = LyricsTranslationStore.shared
     private let renderLifecycle = AppRenderLifecycle.shared
 
-    private var isHostActive: Bool {
+    private var isRenderActive: Bool {
         renderLifecycle.isWindowVisible
             && (compact ? (windowState.effectiveInspectorPresented && !windowState.isFullScreenPlayer) : isHostVisible)
-    }
-
-    private var isRenderActive: Bool {
-        isHostActive && !renderLifecycle.isPanelReflowing
     }
 
     @State private var resumeTask: Task<Void, Never>?
@@ -480,7 +476,7 @@ struct SyncedLyricsView: View {
                         }
                     }
                 }
-                .onChange(of: isHostActive) { wasActive, active in
+                .onChange(of: isRenderActive) { wasActive, active in
                     guard !wasActive, active, lyrics.isSynced, !scrollActivity.isManualScrolling else { return }
                     let posMs = max(0, Int(playbackViewModel.interpolatedPositionMs) + currentOffsetMs)
                     guard let liveIndex = lyrics.activeLineIndex(at: posMs), liveIndex < lyrics.lines.count else { return }
