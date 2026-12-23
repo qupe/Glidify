@@ -83,7 +83,7 @@ Album, Artist, Playlist, Search, and Favorites views feature artwork-sampled gra
 
 ## Build
 
-Requires **macOS 26 (Tahoe)** or newer (`arm64`), a **Spotify Premium** account, and Xcode or Apple Command Line Tools (`swiftc`).
+Requires **macOS 15.4 (Sequoia)** or newer (`arm64`, full Liquid Glass on **macOS 26+**), a **Spotify Premium** account, and Xcode or Apple Command Line Tools (`swiftc`).
 
 ```bash
 git clone https://github.com/qupe/Glidify.git

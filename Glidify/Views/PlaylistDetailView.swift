@@ -76,7 +76,7 @@ struct PlaylistDetailView: View {
                     InlineLoadError(failure: failure) { await loadPlaylist() }
                         .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else {
                 ScrollView {
@@ -88,7 +88,7 @@ struct PlaylistDetailView: View {
                     )
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             }
         }
@@ -206,7 +206,7 @@ struct PlaylistDetailView: View {
                     }
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else if let failure, tracks.isEmpty {
                 ScrollView {
@@ -216,7 +216,7 @@ struct PlaylistDetailView: View {
                     }
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else {
                 TrackTable(

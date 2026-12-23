@@ -1095,6 +1095,7 @@ private actor LyricsTranslatorBackend {
     }
 
     private func warmInstalledSession(from sourceCode: String, to targetCode: String) async -> TranslationSession? {
+        guard #available(macOS 26.0, *) else { return nil }
         let status = await availabilityStatus(from: sourceCode, to: targetCode)
         guard status == .installed else { return nil }
 

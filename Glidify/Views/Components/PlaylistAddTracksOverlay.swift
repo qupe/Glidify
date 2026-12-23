@@ -182,7 +182,7 @@ final class PlaylistAddTracksNSView: NSView, NSTextFieldDelegate {
         self.playbackViewModel = playbackViewModel
         self.onDismiss = onDismiss
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -862,7 +862,7 @@ final class PlaylistAddTracksNSView: NSView, NSTextFieldDelegate {
         CATransaction.setDisableActions(true)
         cardShadowView.frame = NSRect(x: cardX, y: currentCardTopY, width: cardW, height: cardH)
         glassView.frame = localBounds
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = Self.cardCornerRadius
         }
         contentView.frame = localBounds

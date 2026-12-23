@@ -60,7 +60,7 @@ final class QueueService {
         // The whole queue, with its context, as the player last published it: first as it
         // stands, then on every change.
         queueObservation = Task { [weak self, player] in
-            for await queue in Observations({ player.queue }) {
+            for await queue in glidifyObserve({ player.queue }) {
                 guard let self else { return }
                 let rows = player.queueEntries
                 let contextInfo = queue?.context.map { " context=\($0)," } ?? ""
@@ -72,7 +72,7 @@ final class QueueService {
         // And the queue's tracks again when the network returns; see `hydrate()`. Here rather
         // than in a window, as Control Center shows them with the window closed too.
         networkObservation = Task { [weak self, network] in
-            for await _ in Observations({ network.returns }).dropFirst() {
+            for await _ in glidifyObserve({ network.returns }).dropFirst() {
                 guard let self else { return }
                 hydrate()
             }

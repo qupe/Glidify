@@ -768,7 +768,7 @@ private struct NowPlayingBarBackground: ViewModifier {
                 .background(Color(NSColor.windowBackgroundColor))
         } else {
             content
-                .glassEffect(.regular, in: .capsule)
+                .glidifyGlassSurface(in: Capsule())
                 .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 4)
         }
     }

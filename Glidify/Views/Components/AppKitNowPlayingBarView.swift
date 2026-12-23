@@ -214,7 +214,7 @@ final class AppKitNowPlayingBarView: NSView {
         pillShadowView.layer?.shadowOffset = CGSize(width: 0, height: -4)
         addSubview(pillShadowView)
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -659,7 +659,7 @@ final class AppKitNowPlayingBarView: NSView {
         updatePrismMotion(isPlaying: playbackViewModel.isPlaying, pillW: pillW, pillH: pillH)
         if abs(lastCornerRadius - cornerR) > 0.25 {
             lastCornerRadius = cornerR
-            if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+            if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassBackground as? NSGlassEffectView {
                 g.cornerRadius = cornerR
             } else {
                 glassBackground.layer?.cornerRadius = cornerR
@@ -880,7 +880,7 @@ final class AppKitNowPlayingBarView: NSView {
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let colorScheme: ColorScheme = isDark ? .dark : .light
-        if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassBackground as? NSGlassEffectView {
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         }
         let accentSwiftUI = AccentColorState.shared.option.resolvedColor(for: colorScheme)
@@ -1272,7 +1272,7 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private func applyNativeGlassTintRGBA(_ rgba: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)?) {
-        if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassBackground as? NSGlassEffectView {
             if let rgba, rgba.a > 0.002 {
                 g.tintColor = NSColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
             } else {
@@ -1290,7 +1290,7 @@ final class AppKitNowPlayingBarView: NSView {
         let c2 = palette.count > 2 ? palette[2] : c1
         let clear = NSColor.clear.cgColor
         let useNativeGlass: Bool
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             useNativeGlass = (glassBackground is NSGlassEffectView)
         } else {
             useNativeGlass = false
@@ -2096,7 +2096,7 @@ final class AppKitNowPlayingBarView: NSView {
 
         let corner: CGFloat = 22
         let bgView: NSView
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView(frame: root.bounds)
             glass.style = .regular
             glass.tintColor = nil
@@ -2270,7 +2270,7 @@ final class AppKitNowPlayingBarView: NSView {
 
         let corner: CGFloat = 22
         let bgView: NSView
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView(frame: root.bounds)
             glass.style = .regular
             glass.tintColor = nil

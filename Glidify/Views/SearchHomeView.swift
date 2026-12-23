@@ -106,7 +106,7 @@ struct SearchHomeView: View {
                     }
                     .padding(.bottom, 28 * s)
                 }
-                .scrollEdgeEffectStyle(.soft, for: .top)
+                .glidifyScrollEdgeSoftTop()
                 .transition(.opacity)
             }
         }
@@ -212,7 +212,7 @@ private struct ClearHistoryGlassButton: View {
             .padding(.horizontal, 13)
             .padding(.vertical, 6.5)
             .contentShape(.capsule)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glidifyGlassSurface(in: Capsule(), interactive: true)
         }
         .buttonStyle(ClearHistoryPressStyle(isHovering: isHovering, reduceMotion: reduceMotion))
         .onHover { isHovering = $0 }

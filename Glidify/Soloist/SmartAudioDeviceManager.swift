@@ -159,7 +159,7 @@ final class SmartAudioDeviceManager {
         // Also react when the user picks a different explicit Soloist output device.
         soloOutputObservation = Task { [weak self] in
             var lastPinned = SoloistEngine.shared.outputDevice
-            for await pinned in Observations({ SoloistEngine.shared.outputDevice }).dropFirst() {
+            for await pinned in glidifyObserve({ SoloistEngine.shared.outputDevice }).dropFirst() {
                 guard let self else { return }
                 let oldEffective = lastPinned ?? self.previousDefaultUID
                 lastPinned = pinned

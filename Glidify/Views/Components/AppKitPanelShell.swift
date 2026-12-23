@@ -1007,7 +1007,7 @@ private struct AppKitTwoColPaneView: View {
         }
         .contentMargins(.bottom, dockClearance)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .top, spacing: 0) {
+        .glidifySafeAreaBarTop {
             DetailTopBar(
                 searchText: $searchText,
                 leadingTrafficLightOffset: trafficClearance,
@@ -1120,7 +1120,7 @@ private struct AppKitThreeColPaneView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .scrollDisabled(true)
-                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .glidifyScrollEdgeHardTop()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             Text("empty.select_album")
@@ -1134,7 +1134,7 @@ private struct AppKitThreeColPaneView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .scrollDisabled(true)
-                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .glidifyScrollEdgeHardTop()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             Text("empty.select_artist")
@@ -1148,7 +1148,7 @@ private struct AppKitThreeColPaneView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .scrollDisabled(true)
-                            .scrollEdgeEffectStyle(.hard, for: .top)
+                            .glidifyScrollEdgeHardTop()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             Text("empty.select_playlist")
@@ -1165,7 +1165,7 @@ private struct AppKitThreeColPaneView: View {
         }
         .contentMargins(.bottom, dockClearance)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .top, spacing: 0) {
+        .glidifySafeAreaBarTop {
             DetailTopBar(
                 searchText: $searchText,
                 leadingTrafficLightOffset: 0,
@@ -1370,7 +1370,7 @@ final class AppKitTopBarSearchPillView: NSView, NSTextFieldDelegate {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -1555,7 +1555,7 @@ final class AppKitTopBarSearchPillView: NSView, NSTextFieldDelegate {
         let h = insetBounds.height
         let r = h * 0.5
         glassView.frame = NSRect(x: 0, y: 0, width: w, height: h)
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = r
         } else {
             glassView.layer?.cornerRadius = r

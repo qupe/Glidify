@@ -15,7 +15,7 @@ Compact, low-token instructions for installing, checking, and configuring Glidif
    ```bash
    ./scripts/install.sh
    ```
-   Requires Apple Silicon (`arm64`), macOS 26+, and `swiftc`. If `scripts/install.sh` fails, jump straight to `docs/TROUBLESHOOTING.md`.
+   Requires Apple Silicon (`arm64`), macOS 15.4+ (blur fallback on macOS 15, full Liquid Glass on macOS 26+), and `swiftc`. If `scripts/install.sh` fails, jump straight to `docs/TROUBLESHOOTING.md`.
 
 2. **Check status in one call** (boolean flags only, zero secrets):
    ```bash

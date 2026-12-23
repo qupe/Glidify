@@ -196,7 +196,7 @@ struct SettingsGlassCapsuleSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             content
                 .glassEffect(.regular, in: .capsule)
         } else {
@@ -220,7 +220,7 @@ private struct SettingsGlassCircleSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             content
                 .glassEffect(.regular, in: .circle)
         } else {

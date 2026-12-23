@@ -39,7 +39,7 @@ struct FavoritesListView: View {
                         )
                     }
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else if let failure = store.favoritesPagination.failure, store.favoriteTracks.isEmpty {
                 ContentUnavailableView {

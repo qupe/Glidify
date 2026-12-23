@@ -229,7 +229,7 @@ enum GlidifyCLI {
         let report = DoctorReport(
             cli_version: GlidifyCLIConstants.cliVersion,
             os_version: osString,
-            os_supported: os.majorVersion >= 26,
+            os_supported: os.majorVersion > 15 || (os.majorVersion == 15 && os.minorVersion >= 4),
             arch: arch,
             arch_supported: arch == "arm64",
             app_installed: appInstalled,

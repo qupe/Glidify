@@ -164,7 +164,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
         self.openSettings = openSettings
         self.onFinishDismiss = onFinishDismiss
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -493,7 +493,7 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
 
         let localBounds = CGRect(origin: .zero, size: cardSize)
         glassView.frame = localBounds
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = Self.cardCornerRadius
         }
         contentView.frame = localBounds

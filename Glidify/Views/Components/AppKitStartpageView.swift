@@ -1916,7 +1916,7 @@ private final class AppKitQuickPickTileView: NSView {
         }
         titleLabel.textColor = .labelColor
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.cornerRadius = 12
@@ -1948,7 +1948,7 @@ private final class AppKitQuickPickTileView: NSView {
         isCircular = item.circular
 
         let corner = (12 * s).rounded()
-        if #available(macOS 26.0, *), let g = glassHost as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassHost as? NSGlassEffectView {
             g.cornerRadius = corner
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         } else {

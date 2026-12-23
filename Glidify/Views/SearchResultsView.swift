@@ -298,7 +298,7 @@ struct SearchResultsView: View {
             .trackpadScrollOptimized()
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: scope)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .glidifyScrollEdgeSoftTop()
     }
 
     /// A row of cards under "All", a wrapping grid under the kind's own scope.
@@ -433,7 +433,7 @@ private struct SearchLoadMoreButton: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 9)
             .contentShape(.capsule)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glidifyGlassSurface(in: Capsule(), interactive: true)
         }
         .buttonStyle(SearchCapsulePressStyle(isHovering: isHovering, reduceMotion: reduceMotion))
         .disabled(isLoading)

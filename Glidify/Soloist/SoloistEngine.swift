@@ -758,7 +758,7 @@ final class SoloistEngine {
         guard !watchesOutputs else { return }
         watchesOutputs = true
         Task {
-            for await devices in Observations({ AudioOutputs.shared.devices }) {
+            for await devices in glidifyObserve({ AudioOutputs.shared.devices }) {
                 if Self.isGone(outputDevice, from: devices) {
                     await chooseOutput(nil)
                 }

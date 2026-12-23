@@ -7,7 +7,7 @@ Short symptom-to-fix reference for users and AI agents.
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
 | `swiftc not found` | Apple Command Line Tools missing | Run `xcode-select --install`, wait for completion, then re-run `./scripts/install.sh`. |
-| `requires macOS 26` | OS older than macOS 26 (Tahoe) | Stop honestly. Older macOS lacks required APIs (`Liquid Glass` fallback is tracked in `glidify#15`). |
+| `requires macOS 15.4` | OS older than macOS 15.4 (Sequoia) | Stop honestly. Apple Translation and Swift isolated-deinit deployment require macOS 15.4+. Full Liquid Glass runs on macOS 26+; macOS 15 uses the system blur fallback. |
 | `requires Apple Silicon (arm64)` | Intel Mac | Stop honestly. Only `arm64` builds are supported. |
 | `glidify: command not found` | `~/.local/bin` missing from `PATH` | Call `~/.local/bin/glidify` directly or add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`. |
 

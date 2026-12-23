@@ -49,14 +49,14 @@ struct ArtistDetailView: View {
                     InlineLoadError(failure: failure) { await loadArtist() }
                         .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else {
                 ScrollView {
                     DetailPageSkeleton(circularArtwork: true, showTrackRows: false, headerBottomExtraPadding: 10)
                         .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             }
         }
@@ -169,7 +169,7 @@ struct ArtistDetailView: View {
             .padding(.leading, libraryLeadingInset)
             .trackpadScrollOptimized()
         }
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
     }
 
     @ViewBuilder

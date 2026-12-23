@@ -734,7 +734,7 @@ private final class GlassCapsuleContainer: NSView {
     let contentView = NSView()
 
     override init(frame frameRect: NSRect) {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             // Clear Liquid Glass refracts the active track gradient cleanly without turning muddy black.
@@ -771,7 +771,7 @@ private final class GlassCapsuleContainer: NSView {
         super.layout()
         let r = bounds.height * 0.5
         bgView.frame = bounds
-        if #available(macOS 26.0, *), let g = bgView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = bgView as? NSGlassEffectView {
             g.cornerRadius = r
         } else {
             bgView.layer?.cornerRadius = r

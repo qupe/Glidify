@@ -263,7 +263,7 @@ struct StartpageView: View {
                 quickPickColumnCount = counts.quickPicks
             }
         }
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
         .accessibilityIdentifier("scroll.startpage")
         // The library's albums and playlists, which otherwise load only when those sections open.
         .task {
@@ -347,7 +347,7 @@ struct StartpageView: View {
             }
         }
         .padding(3 * s)
-        .glassEffect(.regular, in: .capsule)
+        .glidifyGlassSurface(in: Capsule())
         .padding(.horizontal, 28 * s)
         .padding(.top, 10 * s)
         .padding(.bottom, 2 * s)
@@ -431,7 +431,7 @@ struct StartpageView: View {
         let visible = Array(items.prefix(cap))
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10 * s), count: quickPickColumnCount)
 
-        return GlassEffectContainer(spacing: 10 * s) {
+        return GlidifyGlassContainer(spacing: 10 * s) {
             LazyVGrid(columns: columns, spacing: 10 * s) {
                 ForEach(visible) { item in
                     quickPickTile(for: item, scale: s)
@@ -535,7 +535,7 @@ struct StartpageView: View {
                 count: topTracksColumnCount,
             )
             LazyVGrid(columns: columns, spacing: 2 * s) {
-                ForEach(tracks.enumerated(), id: \.element.id) { index, track in
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                     TopTrackRow(rank: index + 1, track: track)
                         .onTapGesture(count: SmartAudioPreferences.shared.playOnSingleClick ? 1 : 2) {
                             play(track)
@@ -892,7 +892,7 @@ private struct QuickPickTile: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(6 * scale)
-            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .glidifyGlassSurface(in: RoundedRectangle(cornerRadius: corner, style: .continuous), interactive: true)
             .contentShape(.rect(cornerRadius: corner))
             .scaleEffect(isHovering ? 1.015 : 1.0)
         }

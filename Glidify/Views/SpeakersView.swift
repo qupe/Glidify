@@ -76,7 +76,7 @@ struct SpeakersView: View {
         .formStyle(.grouped)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: deviceAnimationKey)
         .scrollContentBackground(.hidden)
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
         .playerBarClearance()
     }
 }

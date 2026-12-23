@@ -267,7 +267,7 @@ struct TrackTable<Header: View>: View {
                 viewportWidth = width
             }
         }
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
         .accessibilityIdentifier("scroll.trackTable.\(currentSection)")
         .onReceive(NotificationCenter.default.publisher(for: .scrollToCurrentTrack)) { _ in
             scrollTriggerId = UUID()

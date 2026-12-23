@@ -2055,12 +2055,12 @@ final class PlaybackViewModel {
     /// included: a pause from a phone arrives here exactly as one sent from this Mac.
     private func observePlayer() {
         Task { [weak self, player] in
-            for await _ in Observations({ player.connection }) {
+            for await _ in glidifyObserve({ player.connection }) {
                 self?.adoptConnectedSession()
             }
         }
         Task { [weak self, player] in
-            for await state in Observations({ player.playback }) {
+            for await state in glidifyObserve({ player.playback }) {
                 self?.handlePlaybackStateUpdate(state)
             }
         }
@@ -2068,7 +2068,7 @@ final class PlaybackViewModel {
             var lastDeviceId: String?
             var lastVolume: Double?
             var hasInitial = false
-            for await (deviceId, _) in Observations({ (player.activeDeviceId, player.activeDevice?.volumePercent) }) {
+            for await (deviceId, _) in glidifyObserve({ (player.activeDeviceId, player.activeDevice?.volumePercent) }) {
                 guard let self else { break }
                 let nextVol = self.sliderVolume
                 if hasInitial, deviceId != lastDeviceId {

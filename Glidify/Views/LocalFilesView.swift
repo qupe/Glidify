@@ -38,7 +38,7 @@ struct LocalFilesView: View {
             AppKitDocumentBridge(page: page, heightVersion: heightState.version)
                 .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
         .contentMargins(.bottom, NowPlayingBarView.barClearance(scale: s))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: s) { _, newScale in

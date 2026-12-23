@@ -232,7 +232,7 @@ struct CompactSidebarTopBarNav: View {
         }
         .padding(.horizontal, 8 * scale)
         .frame(height: 34 * scale)
-        .glassEffect(.regular, in: .capsule)
+        .glidifyGlassSurface(in: Capsule())
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: selection)
         .animation(.spring(response: 0.20, dampingFraction: 0.80), value: hoveredKey)
     }
@@ -299,7 +299,7 @@ struct TopBarGlassCircleButton: View {
                 .font(.system(size: 13.5 * scale, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 34 * scale, height: 34 * scale)
-                .glassEffect(.regular, in: .circle)
+                .glidifyGlassSurface(in: Circle())
                 .contentShape(.circle)
                 .scaleEffect(isHovered ? 1.07 : 1.0)
                 .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
@@ -352,7 +352,7 @@ private struct AlbumSortPicker: View {
             .background {
                 Capsule()
                     .fill(.clear)
-                    .glassEffect(.regular, in: .capsule)
+                    .glidifyGlassSurface(in: Capsule())
             }
             .background(LiquidGlassMenuAnchor(box: anchorBox))
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: albumService.sort)
@@ -570,7 +570,7 @@ struct DetailTopBarActionsPill: View {
             // trailing icons (e.g. Home) to the capsule's left edge during width collapse animations.
             Capsule()
                 .fill(.clear)
-                .glassEffect(.regular, in: .capsule)
+                .glidifyGlassSurface(in: Capsule())
         }
         .animation(animateLayoutChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: layoutState)
         .onAppear {
@@ -963,7 +963,7 @@ struct TopBarSearchPill: View {
             // icons or text during width changes.
             Capsule()
                 .fill(.clear)
-                .glassEffect(.regular, in: .capsule)
+                .glidifyGlassSurface(in: Capsule())
         }
         .overlay {
             Capsule()

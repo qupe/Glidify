@@ -277,7 +277,7 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
     init(request: GlidifyDialogRequest) {
         self.request = request
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -536,7 +536,7 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
         let match = (window?.effectiveAppearance ?? effectiveAppearance).bestMatch(from: [.darkAqua, .aqua])
         isDark = match == .darkAqua
 
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         }
 
@@ -1116,7 +1116,7 @@ private final class GlidifyGlassDialogButton: NSView {
         self.height = height
         self.fontSize = fontSize
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -1176,7 +1176,7 @@ private final class GlidifyGlassDialogButton: NSView {
 
     func applyAppearance(isDark: Bool) {
         self.isDark = isDark
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         }
         updateVisualState(animated: false)
@@ -1199,7 +1199,7 @@ private final class GlidifyGlassDialogButton: NSView {
         super.layout()
         let radius = bounds.height * 0.5
         glassView.frame = bounds
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = radius
         } else {
             glassView.layer?.cornerRadius = radius
@@ -1310,7 +1310,7 @@ private final class GlidifyGlassDialogButton: NSView {
             }
         }
 
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.tintColor = glassTint
         }
 

@@ -110,7 +110,7 @@ struct AppKitDocumentBridge<Page: AppKitScrollHostedPage>: NSViewRepresentable {
 }
 
 /// Copies Favorites' (`AppKitTwoColPaneView` + `FavoritesListView`) exact Tahoe top bar,
-/// `.safeAreaBar(edge: .top)`, and `.scrollEdgeEffectStyle(.hard, for: .top)` verbatim.
+/// `.safeAreaBar(edge: .top)`, and `.glidifyScrollEdgeHardTop()` verbatim.
 struct AppKitFavoritesMatchedScrollHost<Page: AppKitScrollHostedPage>: View {
     let page: Page
     let heightState: AppKitPageHeightState
@@ -132,11 +132,11 @@ struct AppKitFavoritesMatchedScrollHost<Page: AppKitScrollHostedPage>: View {
             AppKitDocumentBridge(page: page, heightVersion: heightState.version)
                 .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.hard, for: .top)
+        .glidifyScrollEdgeHardTop()
         .accessibilityIdentifier(accessibilityId)
         .contentMargins(.bottom, dockClearance)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .top, spacing: 0) {
+        .glidifySafeAreaBarTop {
             DetailTopBar(
                 searchText: $searchText,
                 leadingTrafficLightOffset: trafficClearance,
@@ -207,7 +207,7 @@ final class AppKitNativeSegmentedControl: NSView {
         self.labels = labels
         self.selectedIndex = max(0, min(selected, max(0, labels.count - 1)))
 
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -255,7 +255,7 @@ final class AppKitNativeSegmentedControl: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         isDarkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if #available(macOS 26.0, *), let glass = bgView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let glass = bgView as? NSGlassEffectView {
             glass.appearance = effectiveAppearance
         }
         updateAppearanceColors(animated: false)
@@ -462,7 +462,7 @@ final class AppKitNativeSegmentedControl: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         bgView.frame = bounds
-        if #available(macOS 26.0, *), let glass = bgView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let glass = bgView as? NSGlassEffectView {
             glass.cornerRadius = radius
         } else {
             bgView.layer?.cornerRadius = radius
@@ -667,7 +667,7 @@ final class AppKitTopEdgeScrim: NSView {
         blurClipView.wantsLayer = true
         blurClipView.layer?.backgroundColor = NSColor.clear.cgColor
         blurClipView.layer?.masksToBounds = true
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.cornerRadius = 0
@@ -703,7 +703,7 @@ final class AppKitTopEdgeScrim: NSView {
         CATransaction.setDisableActions(true)
         blurClipView.frame = bounds
         overlayView.frame = bounds
-        if #available(macOS 26.0, *), blurEffectView is NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, blurEffectView is NSGlassEffectView {
             // Overscan past all 4 clipped edges so glass bevel/specular rims stay outside barHeight.
             blurEffectView?.frame = bounds.insetBy(dx: -36, dy: -36)
         } else {
@@ -1749,7 +1749,7 @@ final class AppKitCapsuleButton: NSButton {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.tintColor = nil
@@ -1825,7 +1825,7 @@ final class AppKitCapsuleButton: NSButton {
         baseFillColor = baseFill.cgColor
         hoverFillColor = activeHover.cgColor
 
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         }
         washView.layer?.backgroundColor = isHovered ? hoverFillColor : baseFillColor
@@ -1833,7 +1833,7 @@ final class AppKitCapsuleButton: NSButton {
         washView.layer?.borderWidth = baseBorder.alphaComponent > 0 ? 0.75 : 0
         let radius = (15 * s).rounded()
         washView.layer?.cornerRadius = radius
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = radius
         } else {
             glassView.layer?.cornerRadius = radius
@@ -1869,7 +1869,7 @@ final class AppKitCapsuleButton: NSButton {
         let s = uiScale
         let radius = bounds.height * 0.5
         glassView.frame = bounds
-        if #available(macOS 26.0, *), let g = glassView as? NSGlassEffectView {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassView as? NSGlassEffectView {
             g.cornerRadius = radius
         } else {
             glassView.layer?.cornerRadius = radius

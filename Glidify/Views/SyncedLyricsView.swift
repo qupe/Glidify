@@ -667,7 +667,7 @@ private struct LyricsGlassActionButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .glassEffect(.regular, in: .capsule)
+            .glidifyGlassSurface(in: Capsule())
             .overlay(
                 Capsule()
                     .fill(.white.opacity(configuration.isPressed ? 0.14 : (isHovered ? 0.08 : 0.0)))
@@ -1009,7 +1009,7 @@ private struct FloatingLyricInsightCard: View {
         .padding(.horizontal, compact ? 12 : 16)
         .padding(.vertical, compact ? 10 : 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .glidifyGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)

@@ -196,7 +196,7 @@ struct EqualizerFullScreenInlineView: View {
     @ViewBuilder
     private func cardsStack(accentRGB: EQSRGB, accentColor: Color) -> some View {
         let available = fxAvailable
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             // Single shared Liquid Glass backdrop pass across all 4 cards (spacing 0 keeps them distinct).
             GlassEffectContainer(spacing: 0) {
                 VStack(spacing: 12) {
@@ -1193,7 +1193,7 @@ private struct EQGlassActionPill: View {
 private extension View {
     @ViewBuilder
     func eqLiquidGlassCard() -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             glassEffect(.regular, in: .rect(cornerRadius: 22))
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1215,7 +1215,7 @@ private extension View {
 
     @ViewBuilder
     func eqDropdownGlassSurface() -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(Color(red: 0.08, green: 0.08, blue: 0.10).opacity(0.32)),

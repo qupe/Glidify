@@ -78,7 +78,7 @@ SWIFT_FLAGS=(
     -enable-upcoming-feature InferIsolatedConformances
     -enable-upcoming-feature MemberImportVisibility
     -sdk "$SDK_PATH"
-    -target arm64-apple-macosx26.0
+    -target arm64-apple-macosx15.4
     -module-cache-path "$MOD_CACHE"
 )
 
@@ -142,7 +142,7 @@ done < "$OBJ_LIST"
 
 swiftc \
     -sdk "$SDK_PATH" \
-    -target arm64-apple-macosx26.0 \
+    -target arm64-apple-macosx15.4 \
     "${OBJ_FILES[@]}" \
     -o "$MACOS_DIR/Glidify"
 

@@ -16,9 +16,11 @@ if [[ "${ARCH}" != "arm64" ]]; then
     exit 1
 fi
 
-MACOS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
-if [[ -z "${MACOS_MAJOR}" || "${MACOS_MAJOR}" -lt 26 ]]; then
-    echo "error: Glidify requires macOS 26 (Tahoe) or newer; detected $(sw_vers -productVersion)." >&2
+MACOS_VER="$(sw_vers -productVersion)"
+MACOS_MAJOR="$(echo "${MACOS_VER}" | cut -d. -f1)"
+MACOS_MINOR="$(echo "${MACOS_VER}" | cut -d. -f2)"
+if [[ -z "${MACOS_MAJOR}" || "${MACOS_MAJOR}" -lt 15 || ( "${MACOS_MAJOR}" -eq 15 && "${MACOS_MINOR:-0}" -lt 4 ) ]]; then
+    echo "error: Glidify requires macOS 15.4 (Sequoia) or newer; detected ${MACOS_VER}." >&2
     exit 1
 fi
 

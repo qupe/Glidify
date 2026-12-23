@@ -592,7 +592,7 @@ private struct SleepTimerPillStepper: View {
 private extension View {
     @ViewBuilder
     func liquidGlassCapsule() -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             glassEffect(.regular, in: .capsule)
         } else {
             background(
@@ -605,7 +605,7 @@ private extension View {
 
     @ViewBuilder
     func liquidGlassInteractiveOverlay(enabled: Bool) -> some View {
-        if #available(macOS 26.0, *), enabled {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, enabled {
             glassEffect(.regular.interactive(), in: .capsule)
         } else {
             self

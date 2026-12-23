@@ -680,7 +680,7 @@ private final class MenuPanelController {
         rootView.layer?.backgroundColor = NSColor.clear.cgColor
 
         let bgView: NSView
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
             let glass = NSGlassEffectView(frame: rootView.bounds)
             glass.style = .regular
             glass.tintColor = nil

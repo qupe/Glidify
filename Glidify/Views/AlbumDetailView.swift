@@ -47,7 +47,7 @@ struct AlbumDetailView: View {
                     InlineLoadError(failure: failure) { await loadAlbum() }
                         .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else {
                 ScrollView {
@@ -59,7 +59,7 @@ struct AlbumDetailView: View {
                     )
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             }
         }
@@ -110,7 +110,7 @@ struct AlbumDetailView: View {
                     }
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else if let failure, tracks.isEmpty {
                 ScrollView {
@@ -120,7 +120,7 @@ struct AlbumDetailView: View {
                     }
                     .padding(.leading, libraryLeadingInset)
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
+                .glidifyScrollEdgeHardTop()
                 .transition(.opacity)
             } else {
                 TrackTable(
