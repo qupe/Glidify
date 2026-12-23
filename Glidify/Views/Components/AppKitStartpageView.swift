@@ -1950,6 +1950,7 @@ private final class AppKitQuickPickTileView: NSView {
         let corner = (12 * s).rounded()
         if #available(macOS 26.0, *), let g = glassHost as? NSGlassEffectView {
             g.cornerRadius = corner
+            g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         } else {
             glassHost?.layer?.cornerRadius = corner
         }

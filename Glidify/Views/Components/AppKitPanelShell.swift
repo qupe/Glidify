@@ -2004,7 +2004,7 @@ final class AppKitPanelShellView: NSView {
         super.init(frame: .zero)
 
         wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        updateAppearanceColors()
         layer?.masksToBounds = true
 
         let profileNames: [(ProfiledHostingView, String)] = [
@@ -2411,6 +2411,7 @@ final class AppKitPanelShellView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateAppearanceColors()
         guard let window else { return }
         let nc = NotificationCenter.default
         let key = ObjectIdentifier(liveResizeLockKey)
@@ -2426,6 +2427,20 @@ final class AppKitPanelShellView: NSView {
                 }
             },
         ]
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
+    private func updateAppearanceColors() {
+        let prev = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        CATransaction.setDisableActions(prev)
     }
 
     private func scheduleTopBarUpdate(reserved: CGFloat?, searchW: CGFloat?, compactTop: Bool? = nil) {
@@ -3618,10 +3633,9 @@ final class AppKitResizeDividerView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         layer?.masksToBounds = true
         layer?.addSublayer(lineLayer)
-        updateLineColor()
+        updateAppearanceColors()
     }
 
     required init?(coder _: NSCoder) {
@@ -3638,6 +3652,16 @@ final class AppKitResizeDividerView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
+    private func updateAppearanceColors() {
+        let prev = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        CATransaction.setDisableActions(prev)
         updateLineColor()
     }
 
@@ -3690,13 +3714,17 @@ final class AppKitResizeDividerView: NSView {
 
     private func updateLineColor() {
         let active = isHovering || dragStartWindowX != nil
-        let sep = NSColor.separatorColor.usingColorSpace(.sRGB) ?? NSColor.separatorColor
-        let color = active
-            ? NSColor.labelColor.withAlphaComponent(0.28)
-            : sep.withAlphaComponent(sep.alphaComponent * 0.65)
+        var resolvedColor: CGColor = NSColor.separatorColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let sep = NSColor.separatorColor.usingColorSpace(.sRGB) ?? NSColor.separatorColor
+            let color = active
+                ? NSColor.labelColor.withAlphaComponent(0.28)
+                : sep.withAlphaComponent(sep.alphaComponent * 0.65)
+            resolvedColor = color.cgColor
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        lineLayer.backgroundColor = color.cgColor
+        lineLayer.backgroundColor = resolvedColor
         CATransaction.commit()
     }
 }

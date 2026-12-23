@@ -289,6 +289,19 @@ private final class MenuSession {
     private var isDismissing = false
     private let onDismiss: (MenuSession) -> Void
 
+    private static func resolveIsDark(anchorView: NSView?, parentWindow: NSWindow) -> Bool {
+        if let raw = UserDefaults.standard.string(forKey: AppearanceMode.storageKey),
+           let mode = AppearanceMode(rawValue: raw)
+        {
+            if mode == .light { return false }
+            if mode == .dark { return true }
+        }
+        let sourceAppearance = anchorView?.effectiveAppearance
+            ?? parentWindow.contentView?.effectiveAppearance
+            ?? NSApp.effectiveAppearance
+        return (sourceAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
+    }
+
     init(
         parentWindow: NSWindow,
         anchorView: NSView? = nil,
@@ -299,7 +312,7 @@ private final class MenuSession {
         self.parentWindow = parentWindow
         self.anchorView = anchorView
         self.letPassAnchorClick = letPassAnchorClick
-        self.isDark = (parentWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
+        self.isDark = Self.resolveIsDark(anchorView: anchorView, parentWindow: parentWindow)
         self.retainedObjects = retainedObjects
         self.onDismiss = onDismiss
     }
@@ -714,7 +727,7 @@ private final class MenuPanelController {
             case let .header(title):
                 let label = NSTextField(labelWithString: title)
                 label.font = headerFont
-                label.textColor = isDark ? NSColor.white.withAlphaComponent(0.48) : NSColor.secondaryLabelColor
+                label.textColor = isDark ? NSColor.white.withAlphaComponent(0.48) : NSColor.black.withAlphaComponent(0.52)
                 label.frame = NSRect(x: Self.outerPad + 10, y: cursorY + 2, width: width - (Self.outerPad + 10) * 2, height: 16)
                 label.lineBreakMode = .byTruncatingTail
                 docView.addSubview(label)
@@ -969,9 +982,9 @@ private final class MenuRowView: NSView {
         if destructive {
             textColor = enabled ? .systemRed : NSColor.systemRed.withAlphaComponent(0.45)
         } else if !enabled {
-            textColor = isDark ? NSColor.white.withAlphaComponent(0.36) : NSColor.secondaryLabelColor.withAlphaComponent(0.55)
+            textColor = isDark ? NSColor.white.withAlphaComponent(0.36) : NSColor.black.withAlphaComponent(0.36)
         } else {
-            textColor = isDark ? NSColor.white.withAlphaComponent(0.94) : NSColor.labelColor.withAlphaComponent(0.92)
+            textColor = isDark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.90)
         }
         self.textColor = textColor
         self.label = NSTextField(labelWithString: title)
@@ -1017,7 +1030,7 @@ private final class MenuRowView: NSView {
         if isSubmenu {
             let chevron = NSImageView(frame: NSRect(x: bounds.width - 19, y: (bounds.height - 12) * 0.5, width: 12, height: 12))
             chevron.imageScaling = .scaleProportionallyDown
-            chevron.contentTintColor = isDark ? NSColor.white.withAlphaComponent(enabled ? 0.55 : 0.25) : NSColor.secondaryLabelColor
+            chevron.contentTintColor = isDark ? NSColor.white.withAlphaComponent(enabled ? 0.55 : 0.25) : NSColor.black.withAlphaComponent(enabled ? 0.45 : 0.22)
             chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold))
             addSubview(chevron)

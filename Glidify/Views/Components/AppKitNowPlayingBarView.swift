@@ -880,6 +880,9 @@ final class AppKitNowPlayingBarView: NSView {
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let colorScheme: ColorScheme = isDark ? .dark : .light
+        if #available(macOS 26.0, *), let g = glassBackground as? NSGlassEffectView {
+            g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
         let accentSwiftUI = AccentColorState.shared.option.resolvedColor(for: colorScheme)
         let accent = NSColor(accentSwiftUI)
         seekSlider.setAccent(accentSwiftUI)
@@ -2072,7 +2075,7 @@ final class AppKitNowPlayingBarView: NSView {
         let targetFrame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
         let startFrame = targetFrame.offsetBy(dx: 0, dy: -8)
 
-        let isDark = (parentWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
+        let isDark = (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
         let panel = NSPanel(
             contentRect: startFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -2246,6 +2249,7 @@ final class AppKitNowPlayingBarView: NSView {
         let targetFrame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
         let startFrame = targetFrame.offsetBy(dx: 0, dy: -8)
 
+        let isDark = (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
         let panel = NSPanel(
             contentRect: startFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -2255,7 +2259,7 @@ final class AppKitNowPlayingBarView: NSView {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         panel.level = .floating
         panel.hidesOnDeactivate = true
         panel.collectionBehavior = [.transient, .moveToActiveSpace]
@@ -2271,6 +2275,7 @@ final class AppKitNowPlayingBarView: NSView {
             glass.style = .regular
             glass.tintColor = nil
             glass.cornerRadius = corner
+            glass.appearance = panel.appearance
             glass.autoresizingMask = [.width, .height]
             bgView = glass
         } else {
@@ -2562,6 +2567,13 @@ private final class DockIconButton: NSView {
         refreshSymbolForCurrentScale()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        lastSymKey = ""
+        refreshSymbolForCurrentScale()
+        updateVisualState(animated: false)
+    }
+
     private func refreshSymbolForCurrentScale() {
         guard lastPointSize > 0 else {
             iconLayer.contentsScale = window?.backingScaleFactor ?? 2.0
@@ -2714,7 +2726,11 @@ private final class DockIconButton: NSView {
         scale: CGFloat,
         animateSymbolTransition: Bool,
     ) {
-        let tintRGB = tint.usingColorSpace(.sRGB) ?? tint
+        var resolvedTint = tint
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedTint = tint.usingColorSpace(.sRGB) ?? tint
+        }
+        let tintRGB = resolvedTint
         let tintHex = String(
             format: "%02x%02x%02x%02x",
             Int((tintRGB.redComponent * 255).rounded()),
@@ -2755,13 +2771,16 @@ private final class DockIconButton: NSView {
             iconLayer.contents = hit
         } else if let symbol {
             let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+                .applying(NSImage.SymbolConfiguration(paletteColors: [resolvedTint]))
             if let img = symbol.withSymbolConfiguration(cfg) {
                 var proposed = NSRect(origin: .zero, size: img.size)
-                let cg = img.cgImage(forProposedRect: &proposed, context: nil, hints: [
-                    .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
-                ])
-                if let cg {
+                var renderedCG: CGImage?
+                effectiveAppearance.performAsCurrentDrawingAppearance {
+                    renderedCG = img.cgImage(forProposedRect: &proposed, context: nil, hints: [
+                        .ctm: NSAffineTransform(transform: AffineTransform(scale: scale)),
+                    ])
+                }
+                if let cg = renderedCG {
                     Self.cgImageCache[key] = cg
                     iconLayer.contents = cg
                 } else {
@@ -2846,16 +2865,19 @@ private final class DockIconButton: NSView {
 
     private func updateVisualState(animated: Bool) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let bg: NSColor = if isPressed {
-            NSColor.labelColor.withAlphaComponent(0.18)
-        } else if isHovered {
-            isActive ? accentColor.withAlphaComponent(isDark ? 0.30 : 0.22) : NSColor.labelColor.withAlphaComponent(0.10)
-        } else if isActive {
-            accentColor.withAlphaComponent(isDark ? 0.24 : 0.16)
-        } else {
-            .clear
+        var targetBg: CGColor = NSColor.clear.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let bg: NSColor = if isPressed {
+                NSColor.labelColor.withAlphaComponent(0.18)
+            } else if isHovered {
+                isActive ? accentColor.withAlphaComponent(isDark ? 0.30 : 0.22) : NSColor.labelColor.withAlphaComponent(0.10)
+            } else if isActive {
+                accentColor.withAlphaComponent(isDark ? 0.24 : 0.16)
+            } else {
+                .clear
+            }
+            targetBg = bg.cgColor
         }
-        let targetBg = bg.cgColor
         let targetBorder = NSColor.clear.cgColor
         let t = targetTransform()
 

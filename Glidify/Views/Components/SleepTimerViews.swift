@@ -272,8 +272,11 @@ struct SleepTimerBarPopoverView: View {
     let onDismiss: () -> Void
 
     private static let quickPresets = [15, 30, 45, 60]
+    @Environment(\.colorScheme) private var colorScheme
     @State private var minutesDirection: Double = 1
     @State private var plusPulse = false
+
+    private var ink: Color { colorScheme == .dark ? .white : .black }
 
     var body: some View {
         ZStack {
@@ -295,7 +298,6 @@ struct SleepTimerBarPopoverView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
         .frame(width: 268, height: 186)
-        .preferredColorScheme(.dark)
     }
 
     private var pickerContent: some View {
@@ -373,7 +375,7 @@ struct SleepTimerBarPopoverView: View {
 
             Text(sleepTimer.fadeMode.title)
                 .font(.system(size: 10.5, weight: .regular))
-                .foregroundStyle(.white.opacity(0.48))
+                .foregroundStyle(ink.opacity(0.52))
         }
     }
 
@@ -382,10 +384,10 @@ struct SleepTimerBarPopoverView: View {
             HStack(spacing: 8) {
                 Image(systemName: "moon.zzz.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.90))
+                    .foregroundStyle(ink.opacity(0.90))
                 Text(sleepTimer.formattedRemaining ?? "")
                     .font(.system(size: 30, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ink)
                     .contentTransition(.numericText(countsDown: true))
                     .scaleEffect(plusPulse ? 1.08 : 1.0)
                     .animation(.spring(response: 0.28, dampingFraction: 0.72), value: sleepTimer.remainingSeconds)
@@ -394,7 +396,7 @@ struct SleepTimerBarPopoverView: View {
 
             Text(sleepTimer.isEndOfTrack ? String(localized: "sleep_timer.status_end_of_track") : sleepTimer.activeFadeMode.caption)
                 .font(.system(size: 11.5, weight: .regular))
-                .foregroundStyle(.white.opacity(0.58))
+                .foregroundStyle(ink.opacity(0.60))
                 .multilineTextAlignment(.center)
 
             HStack(spacing: 8) {
@@ -455,19 +457,22 @@ private struct PresetCapsuleButton: View {
     let isSelected: Bool
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let ink: Color = isDark ? .white : .black
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(isSelected ? 0.98 : (isHovering ? 0.92 : 0.72)))
+                .foregroundStyle(ink.opacity(isSelected ? 0.96 : (isHovering ? 0.90 : 0.72)))
                 .frame(maxWidth: .infinity)
                 .frame(height: 29)
                 .background {
                     Capsule()
-                        .fill(.white.opacity(isSelected ? 0.24 : (isHovering ? 0.14 : 0.08)))
-                        .overlay(Capsule().strokeBorder(.white.opacity(isSelected ? 0.28 : (isHovering ? 0.18 : 0.08)), lineWidth: 0.75))
+                        .fill(ink.opacity(isSelected ? (isDark ? 0.24 : 0.14) : (isHovering ? (isDark ? 0.14 : 0.08) : (isDark ? 0.08 : 0.05))))
+                        .overlay(Capsule().strokeBorder(ink.opacity(isSelected ? (isDark ? 0.28 : 0.18) : (isHovering ? (isDark ? 0.18 : 0.12) : 0.08)), lineWidth: 0.75))
                 }
                 .scaleEffect(isHovering ? 1.03 : 1.0)
         }
@@ -488,24 +493,27 @@ private struct GlassActionCapsuleButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let ink: Color = isDark ? .white : .black
         Button(action: action) {
             label()
-                .foregroundStyle(.white.opacity(!isEnabled ? 0.34 : (isHovering ? 1.0 : (emphasized ? 0.96 : 0.84))))
+                .foregroundStyle(ink.opacity(!isEnabled ? 0.34 : (isHovering ? 1.0 : (emphasized ? 0.96 : 0.84))))
                 .padding(.horizontal, horizontalPadding)
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .frame(height: height)
                 .background {
                     if emphasized {
                         Capsule()
-                            .fill(.white.opacity(!isEnabled ? 0.05 : (isHovering ? 0.26 : 0.19)))
-                            .overlay(Capsule().strokeBorder(.white.opacity(!isEnabled ? 0.08 : (isHovering ? 0.34 : 0.24)), lineWidth: 0.75))
+                            .fill(ink.opacity(!isEnabled ? 0.05 : (isHovering ? (isDark ? 0.26 : 0.16) : (isDark ? 0.19 : 0.11))))
+                            .overlay(Capsule().strokeBorder(ink.opacity(!isEnabled ? 0.08 : (isHovering ? (isDark ? 0.34 : 0.20) : (isDark ? 0.24 : 0.14))), lineWidth: 0.75))
                     } else {
                         Capsule()
-                            .fill(.white.opacity(isHovering ? 0.16 : 0.09))
-                            .overlay(Capsule().strokeBorder(.white.opacity(isHovering ? 0.22 : 0.12), lineWidth: 0.75))
+                            .fill(ink.opacity(isHovering ? (isDark ? 0.16 : 0.09) : (isDark ? 0.09 : 0.05)))
+                            .overlay(Capsule().strokeBorder(ink.opacity(isHovering ? (isDark ? 0.22 : 0.14) : (isDark ? 0.12 : 0.08)), lineWidth: 0.75))
                     }
                 }
                 .liquidGlassInteractiveOverlay(enabled: emphasized && isEnabled)
@@ -530,16 +538,18 @@ private struct SleepTimerPillStepper: View {
     let onDecrement: () -> Void
     let onIncrement: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredSide: String?
 
     var body: some View {
+        let ink: Color = colorScheme == .dark ? .white : .black
         HStack(spacing: 0) {
-            stepperButton(id: "minus", symbol: "minus", enabled: canDecrement, action: onDecrement)
+            stepperButton(id: "minus", symbol: "minus", enabled: canDecrement, ink: ink, action: onDecrement)
 
             ZStack {
                 Text(valueText)
                     .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ink)
                     .id(valueText)
                     .transition(
                         .asymmetric(
@@ -552,21 +562,21 @@ private struct SleepTimerPillStepper: View {
             .frame(height: height - 8)
             .clipped()
 
-            stepperButton(id: "plus", symbol: "plus", enabled: canIncrement, action: onIncrement)
+            stepperButton(id: "plus", symbol: "plus", enabled: canIncrement, ink: ink, action: onIncrement)
         }
         .padding(.horizontal, horizontalPadding - 8)
         .frame(height: height)
         .liquidGlassCapsule()
     }
 
-    private func stepperButton(id: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func stepperButton(id: String, symbol: String, enabled: Bool, ink: Color, action: @escaping () -> Void) -> some View {
         let hovered = (hoveredSide == id && enabled)
         return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(!enabled ? 0.26 : (hovered ? 1.0 : 0.84)))
+                .foregroundStyle(ink.opacity(!enabled ? 0.26 : (hovered ? 1.0 : 0.84)))
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(.white.opacity(hovered ? 0.16 : 0)))
+                .background(Circle().fill(ink.opacity(hovered ? (colorScheme == .dark ? 0.16 : 0.09) : 0)))
                 .scaleEffect(hovered ? 1.10 : 1.0)
                 .contentShape(.circle)
         }
