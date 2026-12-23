@@ -527,7 +527,11 @@ final class SoloistEngine {
             UserDefaults.standard.set(clamped, forKey: Self.lastVolumeKey)
         }
         if let isActive = event.isActive {
+            let becameActive = (isActive && !isActiveDevice)
             isActiveDevice = isActive
+            if becameActive {
+                AudioSettingsController.shared.pushToEngine()
+            }
         }
         guard let loggedIn = event.loggedIn else { return }
         if loggedIn, (deviceId?.isEmpty ?? true) {

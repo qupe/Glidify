@@ -187,6 +187,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         var lastPitchSemitones: Double = 0
         var isPitchActive = false
         var pitchUnit: SendableAudioUnit?
+        var latestGeneration: UInt64 = 0
     }
 
     // Lock-free access from IOProc uses short critical sections (copying a few floats/doubles).
@@ -223,6 +224,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
     private var activeOutputUID: String?
     private var activeSampleRate: Double = 48000
     private var isRunning = false
+    private var activeGeneration: UInt64 = 0
     private var watchingDefaultOutput = false
 
     @MainActor private(set) var status: TapStatus = .bypassed {
@@ -236,6 +238,8 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
     @MainActor private var generation: UInt64 = 0
     @MainActor private var desiredPID: pid_t = 0
     @MainActor private var desiredOutputUID: String?
+    @MainActor private var desiredNeedsTap = false
+    @MainActor private var retryTask: Task<Void, Never>?
 
     private init() {
         scratchL.initialize(repeating: 0, count: Self.maxFrames)
@@ -274,11 +278,15 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
 
         let targetPID = soloistPID ?? 0
         let needsTap = parameters.needsTap
+        desiredNeedsTap = needsTap
 
         if !needsTap {
+            cancelRetryLoop()
             desiredPID = 0
             desiredOutputUID = outputDeviceUID
             generation &+= 1
+            let nextGen = generation
+            stateLock.withLock { $0.latestGeneration = nextGen }
             status = .bypassed
             tapQueue.async { [weak self] in
                 self?.stopSync()
@@ -287,9 +295,12 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         }
 
         guard targetPID > 0 else {
+            cancelRetryLoop()
             desiredPID = 0
             desiredOutputUID = outputDeviceUID
             generation &+= 1
+            let nextGen = generation
+            stateLock.withLock { $0.latestGeneration = nextGen }
             status = .waitingForSoloist
             tapQueue.async { [weak self] in
                 self?.stopSync()
@@ -298,6 +309,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         }
 
         if desiredPID == targetPID, desiredOutputUID == outputDeviceUID, status == .active {
+            cancelRetryLoop()
             if abs(parameters.pitchSemitones) >= 0.05 {
                 tapQueue.async { [weak self] in
                     guard let self, self.isRunning, self.pitchUnit == nil else { return }
@@ -311,10 +323,44 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         desiredOutputUID = outputDeviceUID
         generation &+= 1
         let expectedGen = generation
+        stateLock.withLock { $0.latestGeneration = expectedGen }
         let wantedOutput = outputDeviceUID
 
         tapQueue.async { [weak self] in
             self?.startSync(for: targetPID, outputUID: wantedOutput, expectedGeneration: expectedGen)
+        }
+    }
+
+    @MainActor
+    private func cancelRetryLoop() {
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// Retries `.waitingForSoloist` until Soloist opens its CoreAudio output stream and
+    /// `translatePID` succeeds (pure read-only HAL lookup, zero TCC prompt spam).
+    @MainActor
+    private func ensureRetryLoop() {
+        guard retryTask == nil, desiredNeedsTap, desiredPID > 0, status == .waitingForSoloist else { return }
+        retryTask = Task { @MainActor [weak self] in
+            defer { self?.retryTask = nil }
+            var attempts = 0
+            while let self, !Task.isCancelled, self.desiredNeedsTap, self.status == .waitingForSoloist, self.desiredPID > 0 {
+                let delayMs = attempts < 30 ? 350 : 1000
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, self.desiredNeedsTap, self.status == .waitingForSoloist, self.desiredPID > 0 else { return }
+                attempts += 1
+                let pid = self.desiredPID
+                let wantedOutput = self.desiredOutputUID
+                let expectedGen = self.generation
+                self.tapQueue.async { [weak self] in
+                    guard let self,
+                          self.stateLock.withLock({ $0.latestGeneration == expectedGen }),
+                          Self.translatePID(pid) != nil
+                    else { return }
+                    self.startSync(for: pid, outputUID: wantedOutput, expectedGeneration: expectedGen)
+                }
+            }
         }
     }
 
@@ -330,6 +376,10 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
 
     /// Immediate clean shutdown on app termination so the tap never lingers.
     func shutdown() {
+        stateLock.withLock { $0.latestGeneration &+= 1 }
+        Task { @MainActor [weak self] in
+            self?.cancelRetryLoop()
+        }
         tapQueue.sync {
             stopSync()
         }
@@ -338,7 +388,10 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
     // MARK: - CoreAudio Tap Lifecycle (tapQueue)
 
     private func startSync(for pid: pid_t, outputUID: String?, expectedGeneration: UInt64) {
+        guard stateLock.withLock({ $0.latestGeneration == expectedGeneration }) else { return }
         if isRunning, activePID == pid, activeOutputUID == outputUID {
+            activeGeneration = expectedGeneration
+            publishStatus(.active, expectedGeneration: expectedGeneration)
             return
         }
         stopSync()
@@ -439,11 +492,21 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             return
         }
 
+        guard stateLock.withLock({ $0.latestGeneration == expectedGeneration }) else {
+            AudioDeviceStop(createdAgg, procID)
+            AudioDeviceDestroyIOProcID(createdAgg, procID)
+            destroyPitchUnit()
+            AudioHardwareDestroyAggregateDevice(createdAgg)
+            AudioHardwareDestroyProcessTap(createdTap)
+            return
+        }
+
         tapID = createdTap
         aggregateDeviceID = createdAgg
         ioProcID = procID
         activePID = pid
         activeOutputUID = outputUID
+        activeGeneration = expectedGeneration
         isRunning = true
         installDefaultOutputWatcherIfNeeded()
         debugLog("AudioFX", "Started DSP tap for pid \(pid) -> \(resolvedOutputUID) @ \(Int(sr)) Hz")
@@ -467,6 +530,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         tapID = kAudioObjectUnknown
         activePID = 0
         activeOutputUID = nil
+        activeGeneration = 0
         isRunning = false
         stateLock.withLock { st in
             st.spectrumBands = (0, 0, 0, 0, 0, 0)
@@ -500,9 +564,15 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             guard let self else { return }
             if self.generation == expectedGeneration {
                 self.status = next
+                if next == .waitingForSoloist {
+                    self.ensureRetryLoop()
+                } else {
+                    self.cancelRetryLoop()
+                }
             } else if next == .active {
                 self.tapQueue.async { [weak self] in
-                    self?.stopSync()
+                    guard let self, self.activeGeneration == expectedGeneration else { return }
+                    self.stopSync()
                 }
             }
         }
@@ -525,6 +595,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
                 guard let self, self.desiredOutputUID == nil else { return }
                 self.generation &+= 1
                 let gen = self.generation
+                self.stateLock.withLock { $0.latestGeneration = gen }
                 self.tapQueue.async { [weak self] in
                     self?.stopSync()
                     self?.startSync(for: pid, outputUID: nil, expectedGeneration: gen)

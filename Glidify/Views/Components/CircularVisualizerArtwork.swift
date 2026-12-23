@@ -398,33 +398,133 @@ private struct CircularVisualizerBody: View, Animatable {
                     .offset(y: 12 * (1.0 - CGFloat(p)))
                     .allowsHitTesting(false)
 
-                Group {
-                    ZStack {
-                        if let image {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } else {
-                            Color.white.opacity(0.085)
-                        }
+                CoverArtworkCrossfadeView(image: image, artKey: artKey)
+                    .frame(width: renderedSize, height: renderedSize)
+                    .clipShape(shape)
+                    .overlay {
+                        shape
+                            .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0)
+                            .allowsHitTesting(false)
                     }
-                    .id(artKey ?? "empty")
-                    .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.42), value: artKey)
-                }
-                .frame(width: renderedSize, height: renderedSize)
-                .clipShape(shape)
-                .overlay {
-                    shape
-                        .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0)
-                        .allowsHitTesting(false)
-                }
-                .scaleEffect(isPlaying ? 1.0 : 0.95)
-                .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
+                    .scaleEffect(isPlaying ? 1.0 : 0.95)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
             }
         }
         .frame(width: liveSize, height: liveSize)
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Opaque Zero-Dip Artwork Crossfade (prevents bar feet bleeding through during skips)
+
+private struct CoverArtworkCrossfadeView: View {
+    let image: Image?
+    let artKey: String?
+
+    @State private var previousImage: Image?
+    @State private var currentImage: Image?
+    @State private var currentKey: String?
+    @State private var reveal: Double = 1.0
+    @State private var cleanupTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.08, green: 0.08, blue: 0.10)
+
+            if let previousImage {
+                previousImage
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .transaction { $0.animation = nil }
+            }
+
+            if let currentImage {
+                currentImage
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .opacity(reveal)
+            }
+        }
+        .onAppear {
+            if currentImage == nil, let image {
+                currentImage = image
+                currentKey = artKey
+                reveal = 1.0
+            }
+        }
+        .onChange(of: artKey) { _, newKey in
+            transition(to: image, key: newKey)
+        }
+        .onChange(of: image != nil) { _, hasImage in
+            if hasImage && currentImage == nil {
+                transition(to: image, key: artKey)
+            } else if !hasImage && artKey == nil {
+                transition(to: nil, key: nil)
+            }
+        }
+        .onDisappear {
+            cleanupTask?.cancel()
+            cleanupTask = nil
+        }
+    }
+
+    private func transition(to nextImage: Image?, key nextKey: String?) {
+        guard nextKey != currentKey || (nextImage == nil) != (currentImage == nil) else { return }
+        cleanupTask?.cancel()
+
+        // First load on empty state or clearing artwork
+        guard let nextImage else {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                previousImage = currentImage
+                currentImage = nil
+                currentKey = nextKey
+                reveal = 1.0
+            }
+            cleanupTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(360))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    previousImage = nil
+                }
+            }
+            return
+        }
+
+        if currentImage == nil {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                currentImage = nextImage
+                currentKey = nextKey
+                reveal = 0.0
+            }
+            withAnimation(.easeInOut(duration: 0.38)) {
+                reveal = 1.0
+            }
+            return
+        }
+
+        // Crossfade new cover over opaque previous cover so reveal never dips transparent.
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            previousImage = currentImage
+            currentImage = nextImage
+            currentKey = nextKey
+            reveal = 0.0
+        }
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.42)) {
+                reveal = 1.0
+            }
+        }
+        cleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(460))
+            guard !Task.isCancelled else { return }
+            previousImage = nil
+        }
     }
 }
 

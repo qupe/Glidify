@@ -118,7 +118,8 @@ struct FullScreenPlayerView: View {
             let lyricsFontScale = min(max(geometry.size.width / 1280, 1.0), 1.22) * s
 
             let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
-            let activeImage = resolvedImage ?? instant?.image
+            let activeImage = resolvedImage ?? instant?.image ?? cachedArtImage
+            let activeArtKey = (resolvedImage != nil ? cachedArtURL : instant?.key) ?? cachedArtURL
             let activeBlurred = (cachedArtURL != nil ? cachedBlurredArtImage : nil) ?? instant?.blurred ?? activeImage
             let activePalette = cachedArtURL != nil ? palette : (instant?.palette ?? palette)
 
@@ -126,7 +127,7 @@ struct FullScreenPlayerView: View {
                 SpicyMeshBackdrop(
                     palette: activePalette,
                     artImage: activeBlurred,
-                    artKey: cachedArtURL ?? instant?.key,
+                    artKey: activeArtKey,
                     isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
                 )
                 .frame(width: geometry.size.width, height: geometry.size.height)
@@ -195,7 +196,7 @@ struct FullScreenPlayerView: View {
                         playerColumn(
                             artSize: artSize,
                             image: activeImage,
-                            artKey: cachedArtURL ?? instant?.key,
+                            artKey: activeArtKey,
                             palette: activePalette,
                         )
                         Spacer(minLength: 24)
