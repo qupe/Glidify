@@ -13,6 +13,7 @@ struct LoggedInContentRouterView: View {
     @Environment(SearchService.self) private var searchService
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
 
     let onLogout: () -> Void
     /// The toolbar field's text, which filters Favorites while it shows.
@@ -83,6 +84,14 @@ struct LoggedInContentRouterView: View {
                 LocalFilesView.localBackdropPalette
             } else if route == "queue" {
                 resolvedStartpagePalette
+            } else if route == "profile" {
+                if let url = store.userProfile?.imageURL,
+                   let cached = DetailHeaderPaletteMemory.shared.cachedPalette(for: url)
+                {
+                    cached
+                } else {
+                    DetailHeaderPaletteMemory.shared.sectionPalette(for: .profile) ?? UserProfileView.fallbackPalette(for: colorScheme)
+                }
             } else {
                 nil
             }

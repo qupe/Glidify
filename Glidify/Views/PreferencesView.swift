@@ -468,6 +468,8 @@ struct SettingsCapsuleButton: View {
             }
         }
         .buttonStyle(SettingsCapsuleButtonStyle(role: role, size: size, isActive: isActive))
+        .focusable(false)
+        .focusEffectDisabled()
     }
 }
 
@@ -1038,6 +1040,8 @@ private struct GeneralSettingsView: View {
                 }
             }
 
+            UpdatesSettingsSection()
+
             SettingsCard(title: "preferences.debug.section", systemImage: "waveform.path.ecg") {
                 SettingsToggleRow(
                     title: "preferences.debug.perf_hud",
@@ -1057,6 +1061,136 @@ private struct GeneralSettingsView: View {
             } trailing: {
                 SettingsStatusBadge("preferences.debug.badge", color: .secondary, showDot: false)
             }
+        }
+    }
+}
+
+// MARK: - Updates
+
+private struct UpdatesSettingsSection: View {
+    private let updater = AppUpdater.shared
+    @State private var showNotes = true
+
+    private var badgeInfo: (text: String, color: Color) {
+        switch updater.state {
+        case .checking:
+            (String(localized: "updates.status.checking"), .secondary)
+        case let .downloading(progress):
+            (String(localized: "updates.downloading \(Int((progress * 100).rounded()))"), .blue)
+        case .verifying:
+            (String(localized: "updates.verifying"), .blue)
+        case .installing:
+            (String(localized: "updates.installing"), .blue)
+        case .upToDate:
+            (String(localized: "updates.up_to_date"), .green)
+        case let .available(release):
+            (String(localized: "updates.status.available \(release.version)"), .orange)
+        case .failed:
+            (String(localized: "updates.status.error"), .red)
+        case .idle:
+            (String(localized: "updates.status.idle"), .secondary)
+        }
+    }
+
+    private var currentVersionLabel: String {
+        "v\(AppUpdater.currentVersion) (\(AppUpdater.currentBuild))"
+    }
+
+    var body: some View {
+        let badge = badgeInfo
+        SettingsCard(
+            title: "updates.section",
+            systemImage: "arrow.triangle.2.circlepath",
+            footer: "updates.footer",
+        ) {
+            SettingsRow(
+                title: "updates.current_version",
+                subtitle: updater.availableRelease != nil ? "updates.new_version_ready" : "updates.check_subtitle",
+            ) {
+                HStack(spacing: 8) {
+                    Text(verbatim: currentVersionLabel)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    if let release = updater.availableRelease, !updater.state.isBusy {
+                        SettingsCapsuleButton(
+                            release.canInstallInPlace ? "updates.install_short" : "updates.open_release",
+                            systemImage: release.canInstallInPlace ? "arrow.down.circle.fill" : "arrow.up.right",
+                            role: .primary,
+                            size: .compact,
+                        ) {
+                            updater.presentUpdatePrompt()
+                        }
+                    } else {
+                        SettingsCapsuleButton(
+                            updater.state.isBusy ? "updates.status.checking" : "updates.check_now",
+                            size: .compact,
+                        ) {
+                            Task { @MainActor in
+                                await updater.checkForUpdates(manual: true)
+                            }
+                        }
+                        .disabled(updater.state.isBusy)
+                    }
+                }
+            }
+
+            SettingsRowDivider()
+
+            SettingsToggleRow(
+                title: "updates.auto_check",
+                subtitle: "updates.auto_check_hint",
+                isOn: Bindable(updater).autoCheckEnabled,
+            )
+
+            SettingsRowDivider()
+
+            SettingsToggleRow(
+                title: "updates.include_experimental",
+                subtitle: "updates.include_experimental_hint",
+                isOn: Bindable(updater).includeExperimental,
+            )
+
+            if let release = updater.availableRelease {
+                SettingsRowDivider()
+                SetupGuideAccordion(titleKey: "updates.whats_new", isExpanded: $showNotes) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if release.noteLines.isEmpty {
+                            Text("updates.notes_empty")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(Array(release.noteLines.enumerated()), id: \.offset) { _, line in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text(verbatim: "•")
+                                        .foregroundStyle(.secondary)
+                                    Text(verbatim: line)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.primary.opacity(0.9))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        if release.canInstallInPlace {
+                            Text("updates.dialog.audio_permission_note")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 4)
+                        }
+                    }
+                }
+            }
+
+            if let err = updater.lastError {
+                SettingsRowDivider()
+                Text(verbatim: err)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red.opacity(0.9))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+            }
+        } trailing: {
+            SettingsStatusBadge(verbatim: badge.text, color: badge.color)
         }
     }
 }

@@ -1194,6 +1194,7 @@ private struct AppKitUnifiedBackdropView: View {
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
 
     private let paletteMemory = DetailHeaderPaletteMemory.shared
 
@@ -1201,6 +1202,7 @@ private struct AppKitUnifiedBackdropView: View {
     @State private var loadedStartpageArtworkKey: String?
     @State private var searchPalette: [Color]?
     @State private var loadedSearchArtworkKey: String?
+    @State private var profilePalette: [Color]?
     @State private var lastVisiblePalette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var animatePaletteMorph = true
 
@@ -1243,6 +1245,13 @@ private struct AppKitUnifiedBackdropView: View {
             return LocalFilesView.localBackdropPalette
         case .startpage, .queue:
             return resolvedStartpagePalette
+        case .profile:
+            if let url = store.userProfile?.imageURL,
+               let cached = paletteMemory.cachedPalette(for: url)
+            {
+                return cached
+            }
+            return profilePalette ?? paletteMemory.sectionPalette(for: .profile) ?? UserProfileView.fallbackPalette(for: colorScheme)
         case .albums:
             guard let id = navigationCoordinator.selectedAlbumId else { return nil }
             return paletteMemory.cachedPalette(for: store.albums[id]?.images, scale: displayScale)
@@ -1314,6 +1323,19 @@ private struct AppKitUnifiedBackdropView: View {
                 guard !Task.isCancelled else { return }
                 searchPalette = extracted
                 loadedSearchArtworkKey = key
+            }
+            .task(id: store.userProfile?.imageURL) {
+                guard let url = store.userProfile?.imageURL else {
+                    profilePalette = nil
+                    return
+                }
+                if let cached = paletteMemory.cachedPalette(for: url) {
+                    profilePalette = cached
+                    return
+                }
+                let extracted = await paletteMemory.resolve(for: url, section: .profile)
+                guard !Task.isCancelled else { return }
+                profilePalette = extracted
             }
     }
 }

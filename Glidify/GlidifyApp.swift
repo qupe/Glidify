@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             installCLIObservers()
+            AppUpdater.shared.startAutomaticChecks()
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             endSearchEditing(onClickOf: event)
@@ -365,6 +366,34 @@ struct GlidifyCommands: Commands {
     var body: some Commands {
         // Observe overrides so macOS menus update glyphs/bindings immediately after recording.
         let _ = AppShortcutStore.shared.appOverrides
+        // App menu: Check for Updates…
+        CommandGroup(after: .appInfo) {
+            Button("updates.menu_check") {
+                Task { @MainActor in
+                    let updater = AppUpdater.shared
+                    await updater.checkForUpdates(manual: true)
+                    if updater.availableRelease != nil {
+                        updater.presentUpdatePrompt()
+                    } else if let err = updater.lastError {
+                        GlidifyDialogCenter.shared.presentConfirm(
+                            title: String(localized: "updates.check_failed"),
+                            message: err,
+                            actionTitle: String(localized: "action.ok"),
+                            onConfirm: {},
+                        )
+                    } else {
+                        GlidifyDialogCenter.shared.presentConfirm(
+                            title: String(localized: "updates.up_to_date"),
+                            message: String(localized: "updates.up_to_date_message \(AppUpdater.currentVersion)"),
+                            actionTitle: String(localized: "action.ok"),
+                            onConfirm: {},
+                        )
+                    }
+                }
+            }
+            Divider()
+        }
+
         // Replace default New Window command
         CommandGroup(replacing: .newItem) {}
 

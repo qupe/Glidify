@@ -396,6 +396,11 @@ final class DetailHeaderPaletteMemory {
         return nil
     }
 
+    func cachedPalette(for url: URL?) -> [Color]? {
+        guard let url else { return nil }
+        return cacheByURL[url.absoluteString]
+    }
+
     func sectionPalette(for section: NavigationItem?) -> [Color]? {
         guard let section else { return nil }
         return sectionPalettes[section]

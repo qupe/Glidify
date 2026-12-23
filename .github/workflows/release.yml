@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "exp-*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine release channel
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == exp-* ]]; then
+            echo "channel=experimental" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build, archive, and sign manifest
+        env:
+          GLIDIFY_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GLIDIFY_RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          if [[ "${{ steps.meta.outputs.channel }}" == "experimental" ]]; then
+            ./scripts/package-release.sh --build --tag "${{ steps.meta.outputs.tag }}" --experimental
+          else
+            ./scripts/package-release.sh --build --tag "${{ steps.meta.outputs.tag }}"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            build/release/*.tar.gz \
+            build/release/update-manifest.json \
+            --title "Glidify ${{ steps.meta.outputs.tag }}" \
+            --generate-notes \
+            "${EXTRA_ARGS[@]}"
