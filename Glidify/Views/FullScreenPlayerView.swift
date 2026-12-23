@@ -84,7 +84,10 @@ struct FullScreenPlayerView: View {
     }
 
     private func syncVisualizerDemand() {
-        let active = circularVisualizerEnabled && renderLifecycle.isWindowVisible && isPlayingOnThisMac
+        let active = circularVisualizerEnabled
+            && renderLifecycle.isWindowVisible
+            && renderLifecycle.isAppActive
+            && isPlayingOnThisMac
         let local = active && playbackViewModel.isPlayingLocal
         let soloist = active && !playbackViewModel.isPlayingLocal
         audioSettings.setVisualizerDemand(soloist: soloist, local: local)
@@ -286,6 +289,7 @@ struct FullScreenPlayerView: View {
         .onChange(of: isPlayingOnThisMac) { _, _ in syncVisualizerDemand() }
         .onChange(of: playbackViewModel.isPlayingLocal) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isWindowVisible) { _, _ in syncVisualizerDemand() }
+        .onChange(of: renderLifecycle.isAppActive) { _, _ in syncVisualizerDemand() }
         .task {
             // Pre-warm EQ and Sleep Timer right after the fullscreen fade-in settles so first
             // open never pays their layout cost and first tab switch avoids NSHostingView creation.

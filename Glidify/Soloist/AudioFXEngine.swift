@@ -38,8 +38,14 @@ nonisolated struct AudioFXParameters: Equatable, Sendable {
         eqEnabled && (abs(preampDb) >= 0.01 || bandsDb.contains { abs($0) >= 0.01 })
     }
 
+    /// True when audio must be muted at the source and replaced with DSP-processed output.
+    /// When only `visualizerActive` is true, the tap runs read-only (`.unmuted`) with zero glitch.
+    var needsAudioFX: Bool {
+        hasActiveEQ || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999
+    }
+
     var needsTap: Bool {
-        hasActiveEQ || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999 || visualizerActive
+        needsAudioFX || visualizerActive
     }
 
     /// Evaluates the exact combined magnitude response (in dB) of the 6-band RBJ biquad EQ
@@ -190,6 +196,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         var needsCoeffRefresh = true
         var lastPitchSemitones: Double = 0
         var isPitchActive = false
+        var isTapMuted = false
         var pitchUnit: SendableAudioUnit?
         var latestGeneration: UInt64 = 0
     }
@@ -228,6 +235,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
     private var activeOutputUID: String?
     private var activeSampleRate: Double = 48000
     private var isRunning = false
+    private var activeMuteOutput = false
     private var activeGeneration: UInt64 = 0
     private var watchingDefaultOutput = false
 
@@ -242,6 +250,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
     @MainActor private var generation: UInt64 = 0
     @MainActor private var desiredPID: pid_t = 0
     @MainActor private var desiredOutputUID: String?
+    @MainActor private var desiredMuteOutput = false
     @MainActor private var desiredNeedsTap = false
     @MainActor private var retryTask: Task<Void, Never>?
 
@@ -312,9 +321,10 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             return
         }
 
-        if desiredPID == targetPID, desiredOutputUID == outputDeviceUID, status == .active {
+        let wantedMuteOutput = parameters.needsAudioFX
+        if desiredPID == targetPID, desiredOutputUID == outputDeviceUID, desiredMuteOutput == wantedMuteOutput, status == .active {
             cancelRetryLoop()
-            if abs(parameters.pitchSemitones) >= 0.05 {
+            if wantedMuteOutput, abs(parameters.pitchSemitones) >= 0.05 {
                 tapQueue.async { [weak self] in
                     guard let self, self.isRunning, self.pitchUnit == nil else { return }
                     self.setupPitchUnit(sampleRate: self.activeSampleRate)
@@ -325,13 +335,14 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
 
         desiredPID = targetPID
         desiredOutputUID = outputDeviceUID
+        desiredMuteOutput = wantedMuteOutput
         generation &+= 1
         let expectedGen = generation
         stateLock.withLock { $0.latestGeneration = expectedGen }
         let wantedOutput = outputDeviceUID
 
         tapQueue.async { [weak self] in
-            self?.startSync(for: targetPID, outputUID: wantedOutput, expectedGeneration: expectedGen)
+            self?.startSync(for: targetPID, outputUID: wantedOutput, muteOutput: wantedMuteOutput, expectedGeneration: expectedGen)
         }
     }
 
@@ -356,13 +367,14 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
                 attempts += 1
                 let pid = self.desiredPID
                 let wantedOutput = self.desiredOutputUID
+                let wantedMute = self.desiredMuteOutput
                 let expectedGen = self.generation
                 self.tapQueue.async { [weak self] in
                     guard let self,
                           self.stateLock.withLock({ $0.latestGeneration == expectedGen }),
                           Self.translatePID(pid) != nil
                     else { return }
-                    self.startSync(for: pid, outputUID: wantedOutput, expectedGeneration: expectedGen)
+                    self.startSync(for: pid, outputUID: wantedOutput, muteOutput: wantedMute, expectedGeneration: expectedGen)
                 }
             }
         }
@@ -391,9 +403,9 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
 
     // MARK: - CoreAudio Tap Lifecycle (tapQueue)
 
-    private func startSync(for pid: pid_t, outputUID: String?, expectedGeneration: UInt64) {
+    private func startSync(for pid: pid_t, outputUID: String?, muteOutput: Bool, expectedGeneration: UInt64) {
         guard stateLock.withLock({ $0.latestGeneration == expectedGeneration }) else { return }
-        if isRunning, activePID == pid, activeOutputUID == outputUID {
+        if isRunning, activePID == pid, activeOutputUID == outputUID, activeMuteOutput == muteOutput {
             activeGeneration = expectedGeneration
             publishStatus(.active, expectedGeneration: expectedGeneration)
             return
@@ -413,8 +425,9 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         }
 
         let tapDesc = CATapDescription(stereoMixdownOfProcesses: [processObjectID])
-        // Mute raw Soloist output so only the EQ/FX-processed stream reaches the speakers.
-        tapDesc.muteBehavior = .mutedWhenTapped
+        // Listen-only (`.unmuted`) for visualizer-only mode so raw Soloist audio plays untouched
+        // with zero micro-dropout when toggling/refocusing; mute raw output only when DSP FX run.
+        tapDesc.muteBehavior = muteOutput ? .mutedWhenTapped : .unmuted
         tapDesc.isPrivate = true
         tapDesc.name = "Glidify Audio FX Tap"
 
@@ -510,10 +523,12 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         ioProcID = procID
         activePID = pid
         activeOutputUID = outputUID
+        activeMuteOutput = muteOutput
         activeGeneration = expectedGeneration
         isRunning = true
+        stateLock.withLock { $0.isTapMuted = muteOutput }
         installDefaultOutputWatcherIfNeeded()
-        debugLog("AudioFX", "Started DSP tap for pid \(pid) -> \(resolvedOutputUID) @ \(Int(sr)) Hz")
+        debugLog("AudioFX", "Started \(muteOutput ? "DSP" : "listen-only") tap for pid \(pid) -> \(resolvedOutputUID) @ \(Int(sr)) Hz")
         publishStatus(.active, expectedGeneration: expectedGeneration)
     }
 
@@ -534,9 +549,11 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         tapID = kAudioObjectUnknown
         activePID = 0
         activeOutputUID = nil
+        activeMuteOutput = false
         activeGeneration = 0
         isRunning = false
         stateLock.withLock { st in
+            st.isTapMuted = false
             st.spectrumBands = (0, 0, 0, 0, 0, 0)
             st.lastAudioTime = 0
         }
@@ -593,16 +610,17 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, tapQueue) { [weak self] _, _ in
             guard let self, self.isRunning, self.activeOutputUID == nil else { return }
             let pid = self.activePID
-            let stillNeedsTap = self.stateLock.withLock { $0.params.needsTap }
+            let (stillNeedsTap, wantedMute) = self.stateLock.withLock { ($0.params.needsTap, $0.params.needsAudioFX) }
             guard stillNeedsTap else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.desiredOutputUID == nil else { return }
+                self.desiredMuteOutput = wantedMute
                 self.generation &+= 1
                 let gen = self.generation
                 self.stateLock.withLock { $0.latestGeneration = gen }
                 self.tapQueue.async { [weak self] in
                     self?.stopSync()
-                    self?.startSync(for: pid, outputUID: nil, expectedGeneration: gen)
+                    self?.startSync(for: pid, outputUID: nil, muteOutput: wantedMute, expectedGeneration: gen)
                 }
             }
         }
@@ -756,6 +774,16 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             let src = firstInData.assumingMemoryBound(to: Float.self)
             scratchL.update(from: src, count: frameCount)
             scratchR.update(from: src, count: frameCount)
+        }
+
+        // Listen-only (`.unmuted`) tap: Soloist plays directly to CoreAudio, so leave output
+        // completely silent (already zeroed above) to avoid doubling/phasing, and only feed FFT.
+        let (isMuted, srForTap, vizForTap) = stateLock.withLock { ($0.isTapMuted, $0.sampleRate, $0.params.visualizerActive) }
+        if !isMuted {
+            if vizForTap {
+                SpectrumAnalyzer.shared.pushStereo(left: scratchL, right: scratchR, count: frameCount, sampleRate: srForTap)
+            }
+            return
         }
 
         // 2) Pull & smoothly ramp parameters inside a tiny lock.
