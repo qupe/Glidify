@@ -303,7 +303,9 @@ private struct CircularVisualizerBody: View, Animatable {
     var body: some View {
         let liveSize = max(120, animatableSize)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldRun)) { context in
+        // Use native display cadence (`minimumInterval: nil`) instead of `1.0 / 60.0`: on 60Hz panels,
+        // `1.0 / 60.0` drops every frame that arrives ~0.2ms early -> uneven 30/60 (~40fps) cadence.
+        TimelineView(.animation(minimumInterval: nil, paused: !shouldRun)) { context in
             let _ = driver.step(
                 at: context.date.timeIntervalSinceReferenceDate,
                 showRing: visualizerEnabled,
@@ -313,9 +315,6 @@ private struct CircularVisualizerBody: View, Animatable {
                 targetColorB: targetB,
                 targetLightMix: targetLight,
             )
-            // Capture value-type snapshots outside `Canvas` so SwiftUI's AttributeGraph
-            // sees changed inputs on every frame instead of comparing the same `driver`
-            // class pointer and stopping redraws once `p`/`sb`/`lm` settle.
             let p = driver.ringPresence
             let sb = driver.styleBlend
             let lm = driver.lightMix
@@ -325,11 +324,14 @@ private struct CircularVisualizerBody: View, Animatable {
             let colA = driver.colorA
             let colB = driver.colorB
             let canvasSide = liveSize * 1.28
-            let renderedSize = liveSize * (1.0 - 0.28 * CGFloat(p))
+            let coverScale = max(0.01, 1.0 - 0.28 * CGFloat(p))
+            let renderedSize = liveSize * coverScale
             let artHalf = Double(renderedSize) * 0.5
             let outerRadius = Double(liveSize) * 0.514
-            let cornerR = 14.0 + (Double(renderedSize) * 0.5 - 14.0) * p
-            let shape = RoundedRectangle(cornerRadius: CGFloat(cornerR), style: .continuous)
+            // Scale a constant-size cover via GPU `.scaleEffect` with `.circular` cornerRadius so
+            // Square <-> Circle never reallocates the 640x640 artwork texture or squircle mask per frame.
+            let unscaledCornerR = 14.0 + (Double(liveSize) * 0.5 - 14.0) * p
+            let shape = RoundedRectangle(cornerRadius: CGFloat(unscaledCornerR), style: .circular)
 
             let darkShadowOp = 0.20 * (1.0 - sb) + 0.10 * sb
             let lightShadowOp = 0.28 * (1.0 - sb) + 0.16 * sb
@@ -375,8 +377,7 @@ private struct CircularVisualizerBody: View, Animatable {
                 .frame(width: canvasSide, height: canvasSide)
                 .allowsHitTesting(false)
 
-                // Zero-cost soft radial shadow behind the cover (replaces dynamic `.shadow()` offscreen
-                // Gaussian blur that stalled frame times during Square <-> Circle morphing!).
+                // Constant-size radial shadow scaled on GPU (zero gradient re-rasterization during morph).
                 Circle()
                     .fill(
                         RadialGradient(
@@ -387,21 +388,23 @@ private struct CircularVisualizerBody: View, Animatable {
                             ],
                             center: .center,
                             startRadius: 0,
-                            endRadius: renderedSize * 0.68,
+                            endRadius: liveSize * 0.68,
                         ),
                     )
-                    .frame(width: renderedSize * 1.36, height: renderedSize * 1.36)
+                    .frame(width: liveSize * 1.36, height: liveSize * 1.36)
+                    .scaleEffect(coverScale)
                     .offset(y: 12 * (1.0 - CGFloat(p)))
                     .allowsHitTesting(false)
 
                 CoverArtworkCrossfadeView(image: image, artKey: artKey)
-                    .frame(width: renderedSize, height: renderedSize)
+                    .frame(width: liveSize, height: liveSize)
                     .clipShape(shape)
                     .overlay {
                         shape
-                            .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0)
+                            .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0 / coverScale)
                             .allowsHitTesting(false)
                     }
+                    .scaleEffect(coverScale)
                     .scaleEffect(isPlaying ? 1.0 : 0.95)
                     .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
             }
