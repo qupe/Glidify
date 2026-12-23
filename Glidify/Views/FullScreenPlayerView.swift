@@ -18,14 +18,9 @@ struct FullScreenPlayerView: View {
     @AppStorage("fullScreenShowLyrics") private var showLyrics = true
     @AppStorage("fullScreenCircularVisualizer") private var circularVisualizerEnabled = false
     @AppStorage("fullScreenVisualizerStyle") private var visualizerStyleRaw = CircularVisualizerStyle.bars.rawValue
-    @AppStorage(CircularVisualizerColorMode.storageKey) private var visualizerColorModeRaw = CircularVisualizerColorMode.artworkEdge.rawValue
 
     private var activeVisualizerStyle: CircularVisualizerStyle {
         CircularVisualizerStyle(rawValue: visualizerStyleRaw) ?? .bars
-    }
-
-    private var activeVisualizerColorMode: CircularVisualizerColorMode {
-        CircularVisualizerColorMode(rawValue: visualizerColorModeRaw) ?? .artworkEdge
     }
 
     @State private var cachedArtImage: Image?
@@ -391,9 +386,9 @@ struct FullScreenPlayerView: View {
                 isPlaying: effectiveIsPlaying,
                 visualizerEnabled: showCircularVisualizer,
                 style: activeVisualizerStyle,
-                colorMode: activeVisualizerColorMode,
                 isAnimatingEnabled: renderLifecycle.isWindowVisible,
             )
+            .padding(.bottom, 12)
 
             VStack(spacing: 16) {
                 trackHeader

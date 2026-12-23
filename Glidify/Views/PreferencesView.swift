@@ -14,7 +14,7 @@ struct PreferencesView: View {
         TabView {
             Tab("preferences.general", systemImage: "gearshape") {
                 GeneralSettingsView()
-                    .settingsPage(height: 845)
+                    .settingsPage(height: 805)
             }
 
             Tab("preferences.playback", systemImage: "speaker.wave.3") {
@@ -63,7 +63,6 @@ private struct GeneralSettingsView: View {
     @AppStorage(MenuBarPlayerController.enabledStorageKey) private var showMenuBarPlayer = true
     @AppStorage(MenuBarPlayerLayoutMode.storageKey) private var menuBarLayoutRaw = MenuBarPlayerLayoutMode.compact.rawValue
     @AppStorage(MenuBarPlayerBackdropStyle.storageKey) private var menuBarBackdropRaw = MenuBarPlayerBackdropStyle.tint.rawValue
-    @AppStorage(CircularVisualizerColorMode.storageKey) private var visualizerColorModeRaw = CircularVisualizerColorMode.artworkEdge.rawValue
     @State private var accentState = AccentColorState.shared
     @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
@@ -128,16 +127,6 @@ private struct GeneralSettingsView: View {
             }
             .pickerStyle(.segmented)
             .disabled(!barAppearanceState.isTintEnabled)
-
-            Picker("preferences.visualizer_color", selection: Binding(
-                get: { CircularVisualizerColorMode(rawValue: visualizerColorModeRaw) ?? .artworkEdge },
-                set: { visualizerColorModeRaw = $0.rawValue },
-            )) {
-                ForEach(CircularVisualizerColorMode.allCases) { mode in
-                    Text(mode.titleKey).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
 
             LabeledContent("preferences.scale") {
                 VStack(alignment: .trailing, spacing: 8) {
