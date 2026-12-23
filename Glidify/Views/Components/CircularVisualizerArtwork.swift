@@ -292,10 +292,10 @@ nonisolated private func extractArtworkRimColors(from data: Data, count: Int) ->
     }
     guard drawn else { return nil }
 
-    // Sample the outer artwork zone (just inside borders/logos) with 3 angular offsets.
+    // Sample closely along the circular rim with small angular spread to ignore thin border lettering.
     // Bitmap row 0 is visual top (sin = -1), matching the flipped NSView angle formula pixel-for-pixel.
-    let radii: [(r: Double, w: Double)] = [(0.36, 0.25), (0.42, 0.45), (0.47, 0.30)]
-    let angOffsets: [Double] = [-0.035, 0.0, 0.035]
+    let radii: [(r: Double, w: Double)] = [(0.40, 0.25), (0.45, 0.45), (0.485, 0.30)]
+    let angOffsets: [Double] = [-0.05, 0.0, 0.05]
     var rBins = [Double](repeating: 0, count: count)
     var gBins = [Double](repeating: 0, count: count)
     var bBins = [Double](repeating: 0, count: count)
@@ -325,10 +325,9 @@ nonisolated private func extractArtworkRimColors(from data: Data, count: Int) ->
         }
     }
 
-    // Balanced circular blur (~14 deg Gaussian sigma): melts sharp text/seams while carrying
-    // local hue, brightness, and saturation smoothly onto neighboring bars and aura sectors.
+    // Gentle circular smoothing (~10 deg Gaussian sigma): blends small dark text while keeping exact rim direction.
     var rScratch = rBins, gScratch = gBins, bScratch = bBins
-    for _ in 0 ..< 12 {
+    for _ in 0 ..< 6 {
         for i in 0 ..< count {
             let l = (i + count - 1) % count
             let r = (i + 1) % count
@@ -341,12 +340,12 @@ nonisolated private func extractArtworkRimColors(from data: Data, count: Int) ->
         swap(&bBins, &bScratch)
     }
 
-    // Light 14% pull toward the ring mean keeps the circle cohesive without flattening real contrast.
+    // Light 8% mean pull softens isolated border speckles without flattening directional colors.
     let invCount = 1.0 / Double(count)
     let meanR = rBins.reduce(0, +) * invCount
     let meanG = gBins.reduce(0, +) * invCount
     let meanB = bBins.reduce(0, +) * invCount
-    let meanPull = 0.14
+    let meanPull = 0.08
 
     let colors = (0 ..< count).map { i in
         let rr = rBins[i] + (meanR - rBins[i]) * meanPull
@@ -1152,8 +1151,6 @@ private final class VisualizerRingNSView: NSView {
 
         let lm = s.lightMix
         let brightPeak = min(1.0, 0.56 + 0.44 * s.avgEnergy)
-        let satCap = 0.72 - 0.24 * lm
-        let briFloor = 0.16 + 0.14 * lm
         let halfStep = Double.pi / Double(count)
         let wedgeOverlap = 0.014
         let wedgeRadius = s.outerRadius * 1.15
@@ -1166,16 +1163,12 @@ private final class VisualizerRingNSView: NSView {
         auraCtx.addPath(blob)
         auraCtx.clip()
 
-        // 1) 64 opaque angular wedges staying faithful to the cover's real lightness (no milky blowout on dark art).
+        // 1) 64 opaque angular wedges matching the exact rim pixels so the cover itself stretches outward.
         for i in 0 ..< count {
             let centerAngle = Double.pi * 0.5 - (Double(i) + 0.5) / Double(count) * Double.pi * 2.0
             let a0 = centerAngle + halfStep + wedgeOverlap
             let a1 = centerAngle - halfStep - wedgeOverlap
-            let raw = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sin(centerAngle))
-            let col = raw.with(
-                saturation: min(satCap, raw.s * (0.86 - 0.14 * lm)),
-                brightness: max(briFloor, min(0.96, 0.08 + raw.b * 0.88 + 0.04 * lm)),
-            )
+            let col = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sin(centerAngle))
             let rgb = col.rgbComponents()
             auraCtx.setFillColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
             auraCtx.beginPath()
@@ -1186,13 +1179,13 @@ private final class VisualizerRingNSView: NSView {
             auraCtx.fillPath()
         }
 
-        // 2) Gentle outward brightening only (0 -> 8% -> 18%) so dark covers never turn into a white halo.
+        // 2) Gentle outward brightening only (0 -> 9% -> 20%) so the cover grows outward and catches light.
         if let outerLiftGrad = CGGradient(
             colorSpace: Self.srgbSpace,
             colorComponents: [
                 1, 1, 1, 0.0,
-                1, 1, 1, CGFloat(0.08 + 0.04 * lm),
-                1, 1, 1, CGFloat(0.18 + 0.06 * lm),
+                1, 1, 1, CGFloat(0.09 + 0.04 * lm),
+                1, 1, 1, CGFloat(0.20 + 0.06 * lm),
             ],
             locations: [0.0, 0.55, 1.0],
             count: 3,
@@ -1229,8 +1222,8 @@ private final class VisualizerRingNSView: NSView {
 
         guard let img = scratchCtx.makeImage() else { return }
         auraLayer.isHidden = false
-        // High baseline opacity (0.86..0.98) prevents a dark backdrop seam behind the feathered cover rim.
-        auraLayer.opacity = Float(min(0.98, (0.86 + 0.12 * brightPeak) * alpha))
+        // Near-opaque (0.94..1.00) so the cover edge flows into Aura with zero dark backdrop seam.
+        auraLayer.opacity = Float(min(1.0, (0.94 + 0.06 * brightPeak) * alpha))
         auraLayer.contents = img
     }
 }
@@ -1284,21 +1277,20 @@ private final class VisualizerBarsSubView: NSView {
         let half = count / 2
 
         let lm = s.lightMix
-        let satCap = 0.72 - 0.24 * lm
-        let briFloor = 0.22 + 0.16 * lm
         let glowOpacity = (0.08 + (0.11 - 0.08) * lm) * alpha
-        let mainAlpha = (0.86 + (0.95 - 0.86) * lm) * alpha
+        let mainAlpha = (0.94 + 0.06 * lm) * alpha
         let hasEdgeColors = s.edgeColors.count == count
         let footR = s.artHalf * 0.88
-        let haloStartR = s.artHalf * 0.94
+        let haloStartR = s.artHalf * 0.96
         let halfStep = Double.pi / Double(count)
         let wedgeOverlap = 0.014
-        let collarOuterR = s.artHalf * 1.055
+        let collarOuterR = s.artHalf * 1.005
 
-        // Precompute per-bar geometry with root colors matching the artwork rim seamlessly.
+        // Uniform-width crisp rounded-capsule bars starting deep beneath the solid cover edge (zero neck/flare kink).
         struct BarSegment {
             let p0: CGPoint
             let p1: CGPoint
+            let gradStart: CGPoint
             let haloStart: CGPoint
             let angle: Double
             let rootRGB: (r: CGFloat, g: CGFloat, b: CGFloat)
@@ -1320,21 +1312,20 @@ private final class VisualizerBarsSubView: NSView {
             let cosA = cos(angle), sinA = sin(angle)
             let p0 = CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR))
             let p1 = CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR))
+            let gradStart = CGPoint(x: center.x + CGFloat(cosA * s.artHalf * 0.985), y: center.y + CGFloat(sinA * s.artHalf * 0.985))
             let haloStart = CGPoint(x: center.x + CGFloat(cosA * haloStartR), y: center.y + CGFloat(sinA * haloStartR))
-            let raw = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sinA)
-            let root = raw.with(
-                saturation: min(satCap, raw.s * (0.88 - 0.16 * lm)),
-                brightness: max(briFloor, min(0.96, 0.12 + raw.b * 0.84 + 0.06 * lm)),
-            )
+            // Exact rim color at the root (zero brightness jump), softly brightening outward along the bar.
+            let root = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sinA)
             let tip = root.with(
-                saturation: root.s * 0.74,
-                brightness: min(1.0, root.b + 0.14 + (1.0 - root.b) * 0.24),
+                saturation: root.s * 0.78,
+                brightness: min(1.0, root.b + 0.14 + (1.0 - root.b) * 0.22),
             )
             let rRGB = root.rgbComponents()
             let tRGB = tip.rgbComponents()
             segments.append(BarSegment(
                 p0: p0,
                 p1: p1,
+                gradStart: gradStart,
                 haloStart: haloStart,
                 angle: angle,
                 rootRGB: rRGB,
@@ -1349,12 +1340,11 @@ private final class VisualizerBarsSubView: NSView {
             ))
         }
 
-        // Seamless rim cushion behind the emerging bar roots: fills the gaps under the 94..99.5%
-        // feathered cover edge with matching angular colors so no dark shadow ring shows through.
+        // Tight seam seal strictly inside the 94..99.5% feather band (no hazy ring outside the circle).
         ctx.saveGState()
         ctx.setAlpha(CGFloat(mainAlpha))
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        let wedgeR = collarOuterR * 1.04
+        let wedgeR = collarOuterR * 1.02
         for seg in segments {
             let a0 = seg.angle + halfStep + wedgeOverlap
             let a1 = seg.angle - halfStep - wedgeOverlap
@@ -1371,11 +1361,10 @@ private final class VisualizerBarsSubView: NSView {
             colorSpace: Self.srgbSpace,
             colorComponents: [
                 0, 0, 0, 1.0,
-                0, 0, 0, 0.48,
                 0, 0, 0, 0.0,
             ],
-            locations: [0.0, 0.50, 1.0],
-            count: 3,
+            locations: [0.0, 1.0],
+            count: 2,
         ) {
             ctx.drawRadialGradient(
                 maskGrad,
@@ -1389,11 +1378,11 @@ private final class VisualizerBarsSubView: NSView {
         ctx.endTransparencyLayer()
         ctx.restoreGState()
 
-        // Soft zero-blur additive halo faded from alpha 0 at the rim (no round glowing root dots).
+        // Soft zero-blur additive halo faded from alpha 0 at the rim.
         ctx.saveGState()
         ctx.setBlendMode(.plusLighter)
         ctx.setAlpha(CGFloat(glowOpacity))
-        ctx.setLineWidth(CGFloat(barWidth + 4.0))
+        ctx.setLineWidth(CGFloat(barWidth + 3.6))
         ctx.setLineCap(.round)
         for seg in segments {
             ctx.saveGState()
@@ -1414,7 +1403,7 @@ private final class VisualizerBarsSubView: NSView {
         }
         ctx.restoreGState()
 
-        // Main bar bodies tucked deeply beneath the solid cover edge (0.88 * artHalf) -> brightened round tips.
+        // Clean uniform-width bars emerging directly from the exact rim colors toward brightened round tips.
         ctx.saveGState()
         ctx.setBlendMode(.normal)
         ctx.setAlpha(CGFloat(mainAlpha))
@@ -1433,7 +1422,7 @@ private final class VisualizerBarsSubView: NSView {
                 locations: [0.0, 1.0],
                 count: 2,
             ) {
-                ctx.drawLinearGradient(grad, start: CGPoint(x: center.x + CGFloat(cos(seg.angle) * s.artHalf * 0.96), y: center.y + CGFloat(sin(seg.angle) * s.artHalf * 0.96)), end: seg.p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.drawLinearGradient(grad, start: seg.gradStart, end: seg.p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             ctx.restoreGState()
         }
