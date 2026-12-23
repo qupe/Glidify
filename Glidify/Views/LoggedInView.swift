@@ -312,10 +312,9 @@ struct LoggedInView: View {
                 }
             }
         } else if hasMountedFullScreen {
-            withAnimation(.easeInOut(duration: 0.18)) {
+            withAnimation(.easeInOut(duration: 0.18), completionCriteria: .removed) {
                 fullScreenOpacity = 0
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+            } completion: {
                 guard fullScreenAnimToken == token, !windowState.isFullScreenPlayer else { return }
                 isFullScreenLayerHidden = true
             }
