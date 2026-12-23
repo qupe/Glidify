@@ -682,7 +682,7 @@
 "onboarding.step.connect" = "Connexion";
 "onboarding.step.soloist" = "Soloist";
 "onboarding.step.extras" = "Extras";
-"onboarding.welcome.headline" = "Votre Spotify, natif sur macOS.";
+"onboarding.welcome.headline" = "Un client macOS natif pour Spotify.";
 "onboarding.welcome.subtitle" = "Connectez votre compte Spotify pour charger votre bibliothèque, vos playlists et vos paroles synchronisées. L’autorisation s’ouvre dans votre navigateur.";
 "onboarding.welcome.waiting" = "Confirmez la connexion dans votre navigateur…";
 "onboarding.action.continue" = "Continuer";
@@ -799,3 +799,11 @@
 "profile.copied" = "Copié";
 "profile.section.session" = "Compte et app";
 "profile.logout_hint" = "Déconnecter ce compte Spotify sur ce Mac.";
+
+/* App Language */
+"preferences.language" = "Langue";
+"preferences.language.hint" = "Choisissez la langue de l’interface de Glidify.";
+"preferences.language.restart_hint" = "Redémarrez Glidify pour appliquer la langue partout.";
+"preferences.language.restart" = "Redémarrer";
+"preferences.language.system" = "Langue du système";
+"preferences.language.auto_short" = "Auto";

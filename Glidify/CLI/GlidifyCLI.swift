@@ -42,6 +42,10 @@ enum GlidifyCLI {
             return runConfig(args: Array(args.dropFirst()))
         case "open":
             return runOpen(args: Array(args.dropFirst()))
+        case "player":
+            return runPlayer(args: Array(args.dropFirst()))
+        case "status", "play", "pause", "toggle", "next", "prev", "previous", "seek", "volume", "shuffle", "repeat":
+            return runPlayer(args: args)
         default:
             writeError("Unknown command '\(command)'. Run 'glidify help' for usage.")
             return 2
@@ -488,6 +492,41 @@ enum GlidifyCLI {
         return 0
     }
 
+    // MARK: - player
+
+    private static func runPlayer(args: [String]) -> Int32 {
+        let filtered = args.filter { $0 != "--pretty" }
+        let pretty = args.contains("--pretty")
+        guard let sub = filtered.first?.lowercased() else {
+            writeError("Usage: glidify player <status|play|pause|toggle|next|prev|seek|volume|shuffle|repeat> [arg]")
+            return 2
+        }
+        let arg = filtered.count > 1 ? filtered[1] : nil
+        let allowed = ["status", "play", "pause", "toggle", "next", "prev", "previous", "seek", "volume", "shuffle", "repeat"]
+        guard allowed.contains(sub) else {
+            writeError("Unknown player command '\(sub)'. Allowed: \(allowed.joined(separator: "|")).")
+            return 2
+        }
+
+        let running = !NSRunningApplication.runningApplications(withBundleIdentifier: GlidifyCLIConstants.defaultBundleId).isEmpty
+        guard running else {
+            writeError("Glidify is not running. Start it with 'glidify open app' first.")
+            return 1
+        }
+
+        guard let response = GlidifyCLIIPC.send(.init(command: sub, arg: arg)) else {
+            writeError("Could not reach running Glidify instance over local IPC socket.")
+            return 1
+        }
+
+        if response.ok, let status = response.status {
+            printJSON(status, pretty: pretty)
+            return 0
+        }
+        writeError(response.error ?? "Player command failed.")
+        return 2
+    }
+
     // MARK: - Helpers
 
     private static func printJSON<T: Encodable>(_ value: T, pretty: Bool) {
@@ -511,6 +550,12 @@ enum GlidifyCLI {
           glidify config list [--pretty]       List allowlisted settings and current values
           glidify config get <key>             Read one setting
           glidify config set <key> <value>     Update one setting (live-applied if running)
+          glidify status [--pretty]            Show current track, progress, volume, and modes
+          glidify play | pause | toggle        Control playback
+          glidify next | prev                  Skip to next or previous track
+          glidify seek <sec|+N|-N>             Jump to position or shift by seconds
+          glidify volume [0..100|+N|-N]        Read or change volume percent
+          glidify shuffle | repeat             Toggle shuffle or cycle repeat mode
           glidify open <target>                Focus Glidify or open a setup screen:
                                                app | onboarding | settings | general |
                                                soloist | playback | lyrics | storage |

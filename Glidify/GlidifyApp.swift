@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             installCLIObservers()
+            GlidifyCLIControlServer.shared.start()
             AppUpdater.shared.startAutomaticChecks()
         }
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
@@ -70,6 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             Self.handlePriorityPlaybackKey(event)
         }
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        GlidifyCLIControlServer.shared.stop()
     }
 
     @MainActor

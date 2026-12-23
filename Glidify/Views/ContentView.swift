@@ -13,8 +13,22 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @AppStorage(OnboardingView.completedKey) private var hasCompletedOnboarding = false
-    @State private var showSplash = !GlidifyApp.hostsUnitTests
-    @State private var isPreviewingOnboarding = CommandLine.arguments.contains("--preview-onboarding")
+    @State private var showSplash: Bool = {
+        if GlidifyApp.hostsUnitTests { return false }
+        if UserDefaults.standard.bool(forKey: AppLanguageState.skipSplashOnceKey) {
+            UserDefaults.standard.removeObject(forKey: AppLanguageState.skipSplashOnceKey)
+            return false
+        }
+        return true
+    }()
+    @State private var isPreviewingOnboarding: Bool = {
+        if CommandLine.arguments.contains("--preview-onboarding") { return true }
+        if UserDefaults.standard.bool(forKey: AppLanguageState.reopenOnboardingKey) {
+            UserDefaults.standard.removeObject(forKey: AppLanguageState.reopenOnboardingKey)
+            return true
+        }
+        return false
+    }()
     @State private var didHandleLaunchOpenSettings = false
 
     private var shouldShowOnboarding: Bool {

@@ -796,6 +796,7 @@ private struct GeneralSettingsView: View {
     @State private var accentState = AccentColorState.shared
     @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
+    @State private var languageState = AppLanguageState.shared
     private let startpagePrefs = StartpagePreferences.shared
     private let debugPrefs = DebugHUDPreferences.shared
 
@@ -823,6 +824,37 @@ private struct GeneralSettingsView: View {
                         ),
                     ) { mode in
                         Text(mode.titleKey)
+                    }
+                }
+
+                SettingsRowDivider()
+
+                VStack(spacing: 0) {
+                    SettingsRow(
+                        title: "preferences.language",
+                        subtitle: languageState.needsRestart ? "preferences.language.restart_hint" : "preferences.language.hint",
+                    ) {
+                        HStack(spacing: 8) {
+                            SettingsPillPicker(
+                                options: AppLanguage.allCases,
+                                selection: Bindable(languageState).selection,
+                            ) { lang in
+                                Text(verbatim: lang.shortLabel)
+                            }
+
+                            if languageState.needsRestart {
+                                SettingsCapsuleButton(
+                                    "preferences.language.restart",
+                                    systemImage: "arrow.clockwise",
+                                    role: .primary,
+                                    size: .compact,
+                                ) {
+                                    languageState.restartApp(reopenSettingsTab: "general")
+                                }
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                            }
+                        }
+                        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: languageState.needsRestart)
                     }
                 }
 

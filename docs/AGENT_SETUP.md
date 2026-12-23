@@ -42,13 +42,22 @@ Compact, low-token instructions for installing, checking, and configuring Glidif
    - `shortcuts.global_enabled`: `true|false`
    - `soloist.cache_mb`: `0` (unlimited) or `100..16384`
 
-4. **Hand off manual steps cleanly** by opening the exact screen so the user types secrets directly into Glidify:
+4. **Control playback over local IPC** (private `0600` Unix socket, zero open TCP ports):
+   ```bash
+   ~/.local/bin/glidify status --pretty
+   ~/.local/bin/glidify play | pause | toggle | next | prev
+   ~/.local/bin/glidify seek 90         # or +15 / -10
+   ~/.local/bin/glidify volume 60       # or +10 / -10 (omit arg to read)
+   ~/.local/bin/glidify shuffle | repeat
+   ```
+
+5. **Hand off manual steps cleanly** by opening the exact screen so the user types secrets directly into Glidify:
    - Not signed in (`spotify_signed_in == false`): run `~/.local/bin/glidify open onboarding` and tell the user to click **Connect with Spotify** and approve in the browser.
    - Soloist missing/expired (`soloist_installed == false`, `soloist_expired == true`, or `soloist_key_saved == false`): run `~/.local/bin/glidify open soloist`. Remind them that Spotify's Soloist build expires 90 days after its build date (Glidify auto-renews it during the last 30 days) and that first-time pairing requires picking **Glidify** once in the Spotify phone app on the same Wi-Fi network.
    - Optional Genius token (`genius_token_saved == false`): run `~/.local/bin/glidify open lyrics`.
    - Optional Discord Rich Presence (`discord_app_id_saved == false`): run `~/.local/bin/glidify open integrations`.
 
-5. **Re-check once the user confirms**:
+6. **Re-check once the user confirms**:
    ```bash
    ~/.local/bin/glidify doctor
    ```

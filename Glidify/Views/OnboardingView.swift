@@ -97,6 +97,12 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .overlay(alignment: .topTrailing) {
+            OnboardingLanguageSwitcher(isPreviewMode: isPreviewMode, isCompact: step != .connect)
+                .padding(.top, step != .connect ? 34 : 30)
+                .padding(.trailing, 24)
+                .animation(.easeOut(duration: 0.20), value: step != .connect)
+        }
         .frame(minWidth: 680, minHeight: 540)
         .onChange(of: isSplashVisible, initial: true) { _, splashActive in
             if !splashActive && !didTriggerHeroReveal {
@@ -327,6 +333,119 @@ struct GlidifyBrandLogoLockup: View {
                     wordmarkSettled = true
                 }
             }
+        }
+    }
+}
+
+// MARK: - Language Switcher
+
+private struct OnboardingLanguageSwitcher: View {
+    let isPreviewMode: Bool
+    var isCompact: Bool = false
+
+    private let languageState = AppLanguageState.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hoveredLang: AppLanguage?
+    @State private var isCompactHovered = false
+
+    var body: some View {
+        if isCompact {
+            Menu {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        guard languageState.selection != lang else { return }
+                        languageState.selectAndRestartImmediately(lang, reopenOnboarding: isPreviewMode)
+                    } label: {
+                        if languageState.selection == lang {
+                            Label(lang.nativeName, systemImage: "checkmark")
+                        } else {
+                            Text(verbatim: lang.nativeName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11, weight: .medium))
+                    Text(verbatim: AppLanguage.effectiveLanguage().rawValue.uppercased())
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(isCompactHovered ? Color.primary : Color.primary.opacity(0.84))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(
+                    Capsule()
+                        .fill(
+                            isCompactHovered
+                                ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+                                : .clear,
+                        ),
+                )
+                .modifier(SettingsGlassCapsuleSurface())
+                .scaleEffect(isCompactHovered ? 1.04 : 1.0)
+                .contentShape(.capsule)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .focusable(false)
+            .focusEffectDisabled()
+            .onHover { hovering in
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) {
+                    isCompactHovered = hovering
+                }
+            }
+            .help(languageState.selection.nativeName)
+        } else {
+            HStack(spacing: 2) {
+                Image(systemName: "globe")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+
+                ForEach(AppLanguage.allCases) { lang in
+                    let isSelected = languageState.selection == lang
+                    let isHovered = hoveredLang == lang
+                    Button {
+                        if isSelected { return }
+                        languageState.selectAndRestartImmediately(lang, reopenOnboarding: isPreviewMode)
+                    } label: {
+                        Text(verbatim: lang == .system ? lang.shortLabel : lang.rawValue.uppercased())
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.92) : Color.secondary))
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
+                                } else if isHovered {
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
+                                }
+                            }
+                            .scaleEffect(!isSelected && isHovered ? 1.05 : 1.0)
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .focusEffectDisabled()
+                    .onHover { hovering in
+                        withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                            if hovering {
+                                hoveredLang = lang
+                            } else if hoveredLang == lang {
+                                hoveredLang = nil
+                            }
+                        }
+                    }
+                    .help(lang.nativeName)
+                    .accessibilityLabel(Text(verbatim: lang.nativeName))
+                }
+            }
+            .padding(3)
+            .modifier(SettingsGlassCapsuleSurface())
         }
     }
 }
