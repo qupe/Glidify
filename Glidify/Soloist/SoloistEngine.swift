@@ -47,6 +47,10 @@ final class SoloistEngine {
     private(set) var isReinstalling = false
     private(set) var reinstallError: String?
 
+    /// While onboarding pre-downloads and verifies the Soloist build before a key is entered.
+    private(set) var isPreinstalling = false
+    private(set) var preinstallError: String?
+
     /// The quality Spotify streams to Soloist at, once read, and why the last change failed.
     /// Spotify stores it for the device (`PlaybackSettings`), so the phone can change it too.
     private(set) var audioQuality: AudioQuality?
@@ -402,6 +406,33 @@ final class SoloistEngine {
         audioQualityError = nil
         restartsInARow = 0
         status = .off
+    }
+
+    /// Downloads and verifies Spotify's Soloist build without requiring a key yet, so onboarding
+    /// can prepare this Mac while the user generates a key in the Spotify Developer Dashboard.
+    func preinstallBuild() async {
+        guard !isPreinstalling, !isReinstalling else { return }
+        let now = Date()
+        if let existing = SoloistInstaller.current(in: Self.root),
+           existing.isUsable(at: now),
+           FileManager.default.fileExists(atPath: SoloistInstaller.executable(of: existing, in: Self.root).path)
+        {
+            build = existing
+            preinstallError = nil
+            return
+        }
+        isPreinstalling = true
+        preinstallError = nil
+        defer { isPreinstalling = false }
+        do {
+            try Self.makePrivateDirectories()
+            let installed = try await SoloistInstaller.install(into: Self.root)
+            SoloistInstaller.removeBuilds(in: Self.root, except: installed)
+            build = installed
+        } catch {
+            debugLog("Soloist", "Preinstall failed: \(error)")
+            preinstallError = error.localizedDescription
+        }
     }
 
     /// Downloads the current build again and restarts Soloist with it, deleting every other

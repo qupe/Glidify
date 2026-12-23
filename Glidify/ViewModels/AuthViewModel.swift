@@ -114,7 +114,12 @@ final class AuthViewModel {
         #endif
         isLoading = true
         Task {
-            isSignedIn = await KeymasterSession.shared.hasGrant
+            let signedIn = await KeymasterSession.shared.hasGrant
+            // Mark existing configured installations as onboarded so updates do not re-prompt.
+            if signedIn && SoloistEngine.isSetUp && !UserDefaults.standard.bool(forKey: OnboardingView.completedKey) {
+                UserDefaults.standard.set(true, forKey: OnboardingView.completedKey)
+            }
+            isSignedIn = signedIn
             isLoading = false
         }
     }

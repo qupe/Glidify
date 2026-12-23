@@ -154,7 +154,7 @@ private struct SettingsTabBar: View {
     }
 }
 
-private struct SettingsGlassCapsuleSurface: ViewModifier {
+struct SettingsGlassCapsuleSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -204,7 +204,7 @@ private struct SettingsGlassCircleSurface: ViewModifier {
 
 // MARK: - Shared Glidify Settings Controls
 
-private struct SettingsCard<Content: View, Trailing: View>: View {
+struct SettingsCard<Content: View, Trailing: View>: View {
     let title: LocalizedStringKey
     let systemImage: String
     var footer: LocalizedStringKey?
@@ -256,7 +256,7 @@ private struct SettingsCard<Content: View, Trailing: View>: View {
     }
 }
 
-private extension SettingsCard where Trailing == EmptyView {
+extension SettingsCard where Trailing == EmptyView {
     init(
         title: LocalizedStringKey,
         systemImage: String,
@@ -267,7 +267,7 @@ private extension SettingsCard where Trailing == EmptyView {
     }
 }
 
-private struct SettingsRowDivider: View {
+struct SettingsRowDivider: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -277,7 +277,7 @@ private struct SettingsRowDivider: View {
     }
 }
 
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey?
     var literalTitle: String?
@@ -311,7 +311,7 @@ private struct SettingsRow<Control: View>: View {
     }
 }
 
-private extension SettingsRow {
+extension SettingsRow {
     init(
         verbatim title: String,
         subtitle: LocalizedStringKey? = nil,
@@ -321,7 +321,7 @@ private extension SettingsRow {
     }
 }
 
-private struct SettingsToggleRow: View {
+struct SettingsToggleRow: View {
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey?
     @Binding var isOn: Bool
@@ -336,13 +336,13 @@ private struct SettingsToggleRow: View {
     }
 }
 
-private enum SettingsButtonRole {
+enum SettingsButtonRole {
     case primary
     case secondary
     case destructive
 }
 
-private enum SettingsButtonSize {
+enum SettingsButtonSize {
     case regular
     case compact
 
@@ -368,7 +368,7 @@ private enum SettingsButtonSize {
     }
 }
 
-private struct SettingsCapsuleButton: View {
+struct SettingsCapsuleButton: View {
     var titleKey: LocalizedStringKey?
     var literalTitle: String?
     var systemImage: String?
@@ -433,7 +433,7 @@ private struct SettingsCapsuleButton: View {
     }
 }
 
-private struct SettingsCapsuleButtonStyle: ButtonStyle {
+struct SettingsCapsuleButtonStyle: ButtonStyle {
     let role: SettingsButtonRole
     let size: SettingsButtonSize
     let isActive: Bool
@@ -488,7 +488,7 @@ private struct SettingsCapsuleButtonStyle: ButtonStyle {
     }
 }
 
-private struct SettingsLinkCapsule: View {
+struct SettingsLinkCapsule: View {
     let titleKey: LocalizedStringKey
     let destination: URL
 
@@ -634,11 +634,14 @@ private struct SettingsPillPicker<T: Hashable>: View {
     }
 }
 
-private struct SettingsStatusBadge: View {
+struct SettingsStatusBadge: View {
     var titleKey: LocalizedStringKey?
     var literalTitle: String?
     let color: Color
     var showDot: Bool = true
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ titleKey: LocalizedStringKey, color: Color, showDot: Bool = true) {
         self.titleKey = titleKey
@@ -655,30 +658,47 @@ private struct SettingsStatusBadge: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        let isDark = colorScheme == .dark
+        let textColor: Color = color == .secondary
+            ? .secondary
+            : .primary.opacity(isDark ? 0.90 : 0.85)
+        let wash = (isDark ? Color.white : Color.black).opacity(isDark ? 0.07 : 0.045)
+        let badgeAnim: Animation = reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(response: 0.28, dampingFraction: 0.86)
+        let textID = literalTitle ?? "\(String(describing: titleKey))"
+
+        HStack(spacing: 5.5) {
             if showDot {
                 Circle()
-                    .fill(color)
-                    .frame(width: 6, height: 6)
+                    .fill(color.opacity(color == .secondary ? 0.72 : 0.95))
+                    .frame(width: 5.5, height: 5.5)
+                    .transition(.scale(scale: 0.35).combined(with: .opacity))
             }
-            if let literalTitle {
-                Text(verbatim: literalTitle)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .lineLimit(1)
-            } else if let titleKey {
-                Text(titleKey)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .lineLimit(1)
+            Group {
+                if let literalTitle {
+                    Text(verbatim: literalTitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if let titleKey {
+                    Text(titleKey)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
+            .contentTransition(.opacity)
         }
-        .foregroundStyle(color.opacity(0.95))
-        .padding(.horizontal, 8)
-        .frame(height: 20)
-        .background(
-            Capsule()
-                .fill(color.opacity(0.13))
-                .overlay(Capsule().strokeBorder(color.opacity(0.24), lineWidth: 0.6)),
-        )
+        .foregroundStyle(textColor)
+        .padding(.horizontal, 9)
+        .frame(height: 22)
+        .background(Capsule().fill(wash))
+        .clipShape(Capsule())
+        .modifier(SettingsGlassCapsuleSurface())
+        .animation(badgeAnim, value: textID)
+        .animation(badgeAnim, value: showDot)
+        .animation(badgeAnim, value: color)
     }
 }
 
@@ -704,7 +724,7 @@ private struct SettingsKeycapBadge: View {
     }
 }
 
-private struct SettingsSecureField: View {
+struct SettingsSecureField: View {
     let placeholder: LocalizedStringKey
     @Binding var text: String
     @Environment(\.colorScheme) private var colorScheme

@@ -10,20 +10,44 @@ import SwiftUI
 struct ContentView: View {
     /// The app's, not the window's, like the session it ends; see `GlidifyApp`.
     @Environment(AuthViewModel.self) private var viewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(OnboardingView.completedKey) private var hasCompletedOnboarding = false
     @State private var showSplash = !GlidifyApp.hostsUnitTests
+    @State private var isPreviewingOnboarding = CommandLine.arguments.contains("--preview-onboarding")
+
+    private var shouldShowOnboarding: Bool {
+        if viewModel.isLoading {
+            return false
+        }
+        return isPreviewingOnboarding || !viewModel.isSignedIn || !hasCompletedOnboarding
+    }
 
     var body: some View {
         ZStack {
             Group {
                 if viewModel.isLoading {
                     Color.clear
-                        .frame(minWidth: 500, minHeight: 400)
-                } else if viewModel.isSignedIn, let session = viewModel.sessions.current {
+                        .frame(minWidth: 680, minHeight: 540)
+                } else if !shouldShowOnboarding, viewModel.isSignedIn, let session = viewModel.sessions.current {
                     // Started as the account signed in (`AuthViewModel.startSession`); read here only.
                     LoggedInView(session: session, onLogout: { Task { await viewModel.logout() } })
+                        .transition(.opacity)
                 } else {
-                    loginView
-                        .frame(minWidth: 500, minHeight: 400)
+                    OnboardingView(
+                        authViewModel: viewModel,
+                        isPreviewMode: isPreviewingOnboarding,
+                        isSplashVisible: showSplash,
+                        onFinish: {
+                            let anim: Animation = reduceMotion
+                                ? .easeOut(duration: 0.20)
+                                : .spring(response: 0.46, dampingFraction: 0.88)
+                            withAnimation(anim) {
+                                hasCompletedOnboarding = true
+                                isPreviewingOnboarding = false
+                            }
+                        },
+                    )
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
                 }
             }
 
@@ -35,65 +59,6 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
-    }
-
-    /// The whole login: one authorization, which signs the user in *and* makes this Mac a
-    /// playback device.
-    ///
-    /// It used to be two screens. The first ran an OAuth against a Spotify app the user had to
-    /// register themselves, because the Web API would not answer without one; the second ran
-    /// this grant, because Spotify lets neither client id do the other's job. Nothing calls the
-    /// Web API any more, so the first screen — and the Client ID field on it — has nothing left
-    /// to authorize.
-    private var loginView: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "music.note.list")
-                .imageScale(.large)
-                .font(.system(size: 60))
-                .foregroundStyle(.tint)
-
-            Text("app.name")
-                .font(.largeTitle)
-                .bold()
-
-            Text("auth.connect.description")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(width: 320)
-
-            // Enabled while waiting, where it cancels rather than starting a second grant:
-            // a browser tab closed without authorizing sends nothing, so this is the only
-            // way back from the wait short of the listener's timeout.
-            Button {
-                if viewModel.isAuthorizing {
-                    viewModel.cancelAuthorization()
-                } else {
-                    viewModel.startAuthorization()
-                }
-            } label: {
-                HStack {
-                    if viewModel.isAuthorizing {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .scaleEffect(0.8)
-                    }
-                    Text(
-                        viewModel.isAuthorizing
-                            ? "auth.connect_cancel"
-                            : "auth.connect.button",
-                    )
-                }
-                .frame(minWidth: 200)
-            }
-            .buttonStyle(.borderedProminent)
-
-            if let error = viewModel.errorMessage {
-                Text(error)
-                    .foregroundStyle(.red)
-                    .font(.caption)
-            }
-        }
-        .padding(40)
     }
 }
 
