@@ -171,7 +171,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
             }
             st.writeIndex = w
             st.available = min(Self.ringCapacity, st.available + stride)
-            if energySum > 1e-6 {
+            if energySum > 1e-9 {
                 st.lastAudioTime = now
             }
         }
@@ -195,7 +195,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
             }
             st.writeIndex = w
             st.available = min(Self.ringCapacity, st.available + stride)
-            if energySum > 1e-6 {
+            if energySum > 1e-9 {
                 st.lastAudioTime = now
             }
         }
@@ -260,7 +260,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                 }
             }
             if !anyMoving {
-                runningPeakRef = 0.08
+                runningPeakRef = max(0.015, runningPeakRef * 0.992)
             }
             lock.withLock { st in
                 guard st.generation == gen else { return }
@@ -368,11 +368,16 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
             if weighted > framePeak { framePeak = weighted }
         }
 
-        // Responsive AGC tuned for flat 0 dB Spotify playback (-14 LUFS) so bars and aura feel
-        // energetic without needing +12 dB EQ gain, while letting kicks punch above the average.
-        let floorRef: Float = 0.010
-        if framePeak > runningPeakRef {
-            runningPeakRef = runningPeakRef * 0.85 + framePeak * 0.15
+        // Volume-independent AGC: post-volume Soloist taps drop sharply at low app volume,
+        // so keep `floorRef` low enough to normalize ~3–100% volume consistently, catch sudden
+        // transients immediately (prevents Space-press spikes), and track sudden volume drops cleanly.
+        let floorRef: Float = 0.0005
+        if framePeak > runningPeakRef * 1.6 {
+            runningPeakRef = runningPeakRef * 0.35 + framePeak * 0.65
+        } else if framePeak > runningPeakRef {
+            runningPeakRef = runningPeakRef * 0.62 + framePeak * 0.38
+        } else if framePeak < runningPeakRef * 0.45 && framePeak > floorRef {
+            runningPeakRef = max(floorRef, runningPeakRef * 0.86 + framePeak * 0.14)
         } else {
             runningPeakRef = max(floorRef, runningPeakRef * 0.985 + framePeak * 0.015)
         }

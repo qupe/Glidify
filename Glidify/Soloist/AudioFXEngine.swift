@@ -34,8 +34,12 @@ nonisolated struct AudioFXParameters: Equatable, Sendable {
     static let filterFrequencies: [Double] = [92, 165, 400, 1000, 2400, 4800]
     static let bandQs: [Double] = [0.707, 0.80, 0.80, 0.82, 0.65, 0.707]
 
+    var hasActiveEQ: Bool {
+        eqEnabled && (abs(preampDb) >= 0.01 || bandsDb.contains { abs($0) >= 0.01 })
+    }
+
     var needsTap: Bool {
-        eqEnabled || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999 || visualizerActive
+        hasActiveEQ || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999 || visualizerActive
     }
 
     /// Evaluates the exact combined magnitude response (in dB) of the 6-band RBJ biquad EQ
