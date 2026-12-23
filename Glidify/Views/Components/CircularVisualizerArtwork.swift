@@ -204,7 +204,7 @@ nonisolated private func buildBlurredRimImage(from decoded: CGImage, colorSpace:
         }
     }
 
-    // Radial smoothstep mask: full crisp 0..92% artwork, delicate rim blur across 92..99.5% only.
+    // Radial smoothstep mask: full crisp 0..90% artwork, soft rim blur across 90..99.5% so fade hits blurred pixels.
     let invDim = 1.0 / Double(dim)
     for y in 0 ..< dim {
         let dy = (Double(y) + 0.5) * invDim - 0.5
@@ -213,13 +213,13 @@ nonisolated private func buildBlurredRimImage(from decoded: CGImage, colorSpace:
             let dx = (Double(x) + 0.5) * invDim - 0.5
             let rn = sqrt(dx * dx + dy * dy) * 2.0
             let off = rowOff + x * 4
-            if rn <= 0.92 {
+            if rn <= 0.90 {
                 dst[off] = 0
                 dst[off + 1] = 0
                 dst[off + 2] = 0
                 dst[off + 3] = 0
             } else if rn < 0.995 {
-                let t = (rn - 0.92) / (0.995 - 0.92)
+                let t = (rn - 0.90) / (0.995 - 0.90)
                 let maskA = t * t * (3.0 - 2.0 * t)
                 dst[off] = UInt8(Double(dst[off]) * maskA + 0.5)
                 dst[off + 1] = UInt8(Double(dst[off + 1]) * maskA + 0.5)
@@ -1153,7 +1153,7 @@ private final class VisualizerRingNSView: NSView {
         let lm = s.lightMix
         let brightPeak = min(1.0, 0.56 + 0.44 * s.avgEnergy)
         let satCap = 0.72 - 0.24 * lm
-        let briFloor = 0.18 + 0.14 * lm
+        let briFloor = 0.16 + 0.14 * lm
         let halfStep = Double.pi / Double(count)
         let wedgeOverlap = 0.014
         let wedgeRadius = s.outerRadius * 1.15
@@ -1174,7 +1174,7 @@ private final class VisualizerRingNSView: NSView {
             let raw = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sin(centerAngle))
             let col = raw.with(
                 saturation: min(satCap, raw.s * (0.86 - 0.14 * lm)),
-                brightness: max(briFloor, min(0.96, 0.10 + raw.b * 0.86 + 0.04 * lm)),
+                brightness: max(briFloor, min(0.96, 0.08 + raw.b * 0.88 + 0.04 * lm)),
             )
             let rgb = col.rgbComponents()
             auraCtx.setFillColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
@@ -1229,7 +1229,8 @@ private final class VisualizerRingNSView: NSView {
 
         guard let img = scratchCtx.makeImage() else { return }
         auraLayer.isHidden = false
-        auraLayer.opacity = Float(min(0.94, (0.72 + 0.22 * brightPeak) * alpha))
+        // High baseline opacity (0.86..0.98) prevents a dark backdrop seam behind the feathered cover rim.
+        auraLayer.opacity = Float(min(0.98, (0.86 + 0.12 * brightPeak) * alpha))
         auraLayer.contents = img
     }
 }
@@ -1284,21 +1285,25 @@ private final class VisualizerBarsSubView: NSView {
 
         let lm = s.lightMix
         let satCap = 0.72 - 0.24 * lm
-        let briFloor = 0.32 + 0.22 * lm
+        let briFloor = 0.22 + 0.16 * lm
         let glowOpacity = (0.08 + (0.11 - 0.08) * lm) * alpha
-        let mainAlpha = (0.84 + (0.94 - 0.84) * lm) * alpha
+        let mainAlpha = (0.86 + (0.95 - 0.86) * lm) * alpha
         let hasEdgeColors = s.edgeColors.count == count
-        let softFootR = s.artHalf * 0.93
-        let rootFullR = s.artHalf * 0.995
-        let haloStartR = s.artHalf * 0.95
+        let footR = s.artHalf * 0.88
+        let haloStartR = s.artHalf * 0.94
+        let halfStep = Double.pi / Double(count)
+        let wedgeOverlap = 0.014
+        let collarOuterR = s.artHalf * 1.055
 
-        // Precompute per-bar geometry with softly fading roots emerging from the dissolved artwork edge.
+        // Precompute per-bar geometry with root colors matching the artwork rim seamlessly.
         struct BarSegment {
             let p0: CGPoint
             let p1: CGPoint
             let haloStart: CGPoint
-            let midLoc: CGFloat
-            let components: [CGFloat]
+            let angle: Double
+            let rootRGB: (r: CGFloat, g: CGFloat, b: CGFloat)
+            let bodyComponents: [CGFloat]
+            let haloComponents: [CGFloat]
         }
         var segments: [BarSegment] = []
         segments.reserveCapacity(count)
@@ -1311,21 +1316,19 @@ private final class VisualizerBarsSubView: NSView {
             let available = max(8.0, maxTipR - restTipR)
             let targetTipR = restTipR + available * min(1.0, s.bars[i] * (1.0 - 0.10 * t)) * reachScale
             let drawnTipR = s.artHalf + (targetTipR - s.artHalf) * s.presence
-            guard drawnTipR > softFootR + 0.5 else { continue }
+            guard drawnTipR > footR + 0.5 else { continue }
             let cosA = cos(angle), sinA = sin(angle)
-            let p0 = CGPoint(x: center.x + CGFloat(cosA * softFootR), y: center.y + CGFloat(sinA * softFootR))
+            let p0 = CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR))
             let p1 = CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR))
             let haloStart = CGPoint(x: center.x + CGFloat(cosA * haloStartR), y: center.y + CGFloat(sinA * haloStartR))
-            let span = max(1.0, drawnTipR - softFootR)
-            let midLoc = CGFloat(max(0.18, min(0.68, (rootFullR - softFootR) / span)))
             let raw = hasEdgeColors ? s.edgeColors[i] : s.colorA.blended(to: s.colorB, t: 0.5 - 0.5 * sinA)
             let root = raw.with(
                 saturation: min(satCap, raw.s * (0.88 - 0.16 * lm)),
-                brightness: max(briFloor, min(0.96, 0.22 + raw.b * 0.74 + 0.08 * lm)),
+                brightness: max(briFloor, min(0.96, 0.12 + raw.b * 0.84 + 0.06 * lm)),
             )
             let tip = root.with(
                 saturation: root.s * 0.74,
-                brightness: min(1.0, root.b + 0.12 + (1.0 - root.b) * 0.22),
+                brightness: min(1.0, root.b + 0.14 + (1.0 - root.b) * 0.24),
             )
             let rRGB = root.rgbComponents()
             let tRGB = tip.rgbComponents()
@@ -1333,31 +1336,85 @@ private final class VisualizerBarsSubView: NSView {
                 p0: p0,
                 p1: p1,
                 haloStart: haloStart,
-                midLoc: midLoc,
-                components: [
-                    rRGB.r, rRGB.g, rRGB.b, 0.0,
+                angle: angle,
+                rootRGB: rRGB,
+                bodyComponents: [
                     rRGB.r, rRGB.g, rRGB.b, 1.0,
+                    tRGB.r, tRGB.g, tRGB.b, 1.0,
+                ],
+                haloComponents: [
+                    tRGB.r, tRGB.g, tRGB.b, 0.0,
                     tRGB.r, tRGB.g, tRGB.b, 1.0,
                 ],
             ))
         }
 
-        // Soft zero-blur additive halo stroke kept outside the dissolved center.
+        // Seamless rim cushion behind the emerging bar roots: fills the gaps under the 94..99.5%
+        // feathered cover edge with matching angular colors so no dark shadow ring shows through.
+        ctx.saveGState()
+        ctx.setAlpha(CGFloat(mainAlpha))
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        let wedgeR = collarOuterR * 1.04
+        for seg in segments {
+            let a0 = seg.angle + halfStep + wedgeOverlap
+            let a1 = seg.angle - halfStep - wedgeOverlap
+            ctx.setFillColor(red: seg.rootRGB.r, green: seg.rootRGB.g, blue: seg.rootRGB.b, alpha: 1.0)
+            ctx.beginPath()
+            ctx.move(to: center)
+            ctx.addLine(to: CGPoint(x: center.x + CGFloat(cos(a0) * wedgeR), y: center.y + CGFloat(sin(a0) * wedgeR)))
+            ctx.addLine(to: CGPoint(x: center.x + CGFloat(cos(a1) * wedgeR), y: center.y + CGFloat(sin(a1) * wedgeR)))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        ctx.setBlendMode(.destinationIn)
+        if let maskGrad = CGGradient(
+            colorSpace: Self.srgbSpace,
+            colorComponents: [
+                0, 0, 0, 1.0,
+                0, 0, 0, 0.48,
+                0, 0, 0, 0.0,
+            ],
+            locations: [0.0, 0.50, 1.0],
+            count: 3,
+        ) {
+            ctx.drawRadialGradient(
+                maskGrad,
+                startCenter: center,
+                startRadius: CGFloat(s.artHalf * 0.94),
+                endCenter: center,
+                endRadius: CGFloat(collarOuterR),
+                options: [.drawsBeforeStartLocation],
+            )
+        }
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+
+        // Soft zero-blur additive halo faded from alpha 0 at the rim (no round glowing root dots).
         ctx.saveGState()
         ctx.setBlendMode(.plusLighter)
         ctx.setAlpha(CGFloat(glowOpacity))
         ctx.setLineWidth(CGFloat(barWidth + 4.0))
         ctx.setLineCap(.round)
         for seg in segments {
-            ctx.setStrokeColor(red: seg.components[8], green: seg.components[9], blue: seg.components[10], alpha: 1.0)
+            ctx.saveGState()
             ctx.beginPath()
             ctx.move(to: seg.haloStart)
             ctx.addLine(to: seg.p1)
-            ctx.strokePath()
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            if let grad = CGGradient(
+                colorSpace: Self.srgbSpace,
+                colorComponents: seg.haloComponents,
+                locations: [0.0, 1.0],
+                count: 2,
+            ) {
+                ctx.drawLinearGradient(grad, start: seg.haloStart, end: seg.p1, options: [.drawsAfterEndLocation])
+            }
+            ctx.restoreGState()
         }
         ctx.restoreGState()
 
-        // Main bar bodies fading smoothly out of the dissolved cover edge toward brightened round tips.
+        // Main bar bodies tucked deeply beneath the solid cover edge (0.88 * artHalf) -> brightened round tips.
         ctx.saveGState()
         ctx.setBlendMode(.normal)
         ctx.setAlpha(CGFloat(mainAlpha))
@@ -1372,11 +1429,11 @@ private final class VisualizerBarsSubView: NSView {
             ctx.clip()
             if let grad = CGGradient(
                 colorSpace: Self.srgbSpace,
-                colorComponents: seg.components,
-                locations: [0.0, seg.midLoc, 1.0],
-                count: 3,
+                colorComponents: seg.bodyComponents,
+                locations: [0.0, 1.0],
+                count: 2,
             ) {
-                ctx.drawLinearGradient(grad, start: seg.p0, end: seg.p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.drawLinearGradient(grad, start: CGPoint(x: center.x + CGFloat(cos(seg.angle) * s.artHalf * 0.96), y: center.y + CGFloat(sin(seg.angle) * s.artHalf * 0.96)), end: seg.p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             ctx.restoreGState()
         }
