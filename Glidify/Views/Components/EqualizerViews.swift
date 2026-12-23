@@ -1336,95 +1336,131 @@ private struct EQResponseCurveView: View, Animatable {
         let nodeHaloColor = accentRGB.withAlpha(0.38 * p).color
         let zeroAxisColor = Color.white.opacity(eqLerp(0.12, 0.22, p))
 
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            let midY = h * 0.5
-            let reach = h * 0.5 - 9
-            guard bands.count >= 2 else { return }
+        ZStack {
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                let midY = h * 0.5
+                let reach = h * 0.5 - 9
+                guard bands.count >= 2 else { return }
 
-            var axis = Path()
-            axis.move(to: CGPoint(x: 0, y: midY))
-            axis.addLine(to: CGPoint(x: w, y: midY))
-            ctx.stroke(
-                axis,
-                with: .color(zeroAxisColor),
-                style: StrokeStyle(lineWidth: 1, dash: [3.5, 3.5]),
-            )
-
-            var line = Path()
-            var area = Path()
-            area.move(to: CGPoint(x: 0, y: midY))
-            for step in 0 ... Self.sampleSteps {
-                let u = Double(step) / Double(Self.sampleSteps)
-                let db = Self.blackmanBellLevel(values: bands, normalizedX: u)
-                let point = CGPoint(
-                    x: CGFloat(u) * w,
-                    y: midY - CGFloat(db / Self.scaleDb) * reach,
+                var axis = Path()
+                axis.move(to: CGPoint(x: 0, y: midY))
+                axis.addLine(to: CGPoint(x: w, y: midY))
+                ctx.stroke(
+                    axis,
+                    with: .color(zeroAxisColor),
+                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 3.5]),
                 )
-                if step == 0 {
-                    line.move(to: point)
-                } else {
-                    line.addLine(to: point)
+
+                var line = Path()
+                var area = Path()
+                area.move(to: CGPoint(x: 0, y: midY))
+                for step in 0 ... Self.sampleSteps {
+                    let u = Double(step) / Double(Self.sampleSteps)
+                    let db = Self.blackmanBellLevel(values: bands, normalizedX: u)
+                    let point = CGPoint(
+                        x: CGFloat(u) * w,
+                        y: midY - CGFloat(db / Self.scaleDb) * reach,
+                    )
+                    if step == 0 {
+                        line.move(to: point)
+                    } else {
+                        line.addLine(to: point)
+                    }
+                    area.addLine(to: point)
                 }
-                area.addLine(to: point)
-            }
-            area.addLine(to: CGPoint(x: w, y: midY))
-            area.closeSubpath()
+                area.addLine(to: CGPoint(x: w, y: midY))
+                area.closeSubpath()
 
-            ctx.fill(
-                area,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        fillTint.opacity(fillOpacity),
-                        fillTint.opacity(0.02),
-                        fillTint.opacity(fillOpacity * 0.88),
-                    ]),
-                    startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: h),
-                ),
-            )
-
-            if p > 0.005 {
-                ctx.stroke(
-                    line,
-                    with: .color(auraOuter),
-                    style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round),
+                ctx.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            fillTint.opacity(fillOpacity),
+                            fillTint.opacity(0.02),
+                            fillTint.opacity(fillOpacity * 0.88),
+                        ]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: 0, y: h),
+                    ),
                 )
-                ctx.stroke(
-                    line,
-                    with: .color(auraInner),
-                    style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round),
-                )
-            }
 
-            ctx.stroke(
-                line,
-                with: .color(strokeColor),
-                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round),
-            )
-
-            let count = bands.count
-            for index in 0 ..< count {
-                let uDot = (Double(index) + 0.5) / Double(count)
-                let x = w * CGFloat(uDot)
-                let y = midY - CGFloat(Self.blackmanBellLevel(values: bands, normalizedX: uDot) / Self.scaleDb) * reach
-                let isHot = hotBand == index
-                if p > 0.01 {
-                    let haloR: CGFloat = isHot ? 9.0 : 6.4
-                    ctx.fill(
-                        Path(ellipseIn: CGRect(x: x - haloR, y: y - haloR, width: haloR * 2, height: haloR * 2)),
-                        with: .color(nodeHaloColor),
+                if p > 0.005 {
+                    ctx.stroke(
+                        line,
+                        with: .color(auraOuter),
+                        style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round),
+                    )
+                    ctx.stroke(
+                        line,
+                        with: .color(auraInner),
+                        style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round),
                     )
                 }
-                let r: CGFloat = isHot ? 4.6 : 3.3
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
-                    with: .color(isHot ? hotNodeColor : nodeColor),
+
+                ctx.stroke(
+                    line,
+                    with: .color(strokeColor),
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round),
                 )
+            }
+
+            // Separate node views so active highlight color/size fades smoothly on press/release
+            // while dot position stays locked to the live curve with zero drag lag.
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                let midY = h * 0.5
+                let reach = h * 0.5 - 9
+                let count = bands.count
+                if count >= 2 {
+                    ForEach(0 ..< count, id: \.self) { index in
+                        let uDot = (Double(index) + 0.5) / Double(count)
+                        let x = w * CGFloat(uDot)
+                        let y = midY - CGFloat(Self.blackmanBellLevel(values: bands, normalizedX: uDot) / Self.scaleDb) * reach
+                        EQCurveNodeDot(
+                            isHot: hotBand == index,
+                            showHalo: p > 0.01,
+                            normalColor: nodeColor,
+                            hotColor: hotNodeColor,
+                            haloColor: nodeHaloColor,
+                        )
+                        .position(x: x, y: y)
+                    }
+                }
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+private struct EQCurveNodeDot: View {
+    let isHot: Bool
+    let showHalo: Bool
+    let normalColor: Color
+    let hotColor: Color
+    let haloColor: Color
+
+    var body: some View {
+        ZStack {
+            if showHalo {
+                Circle()
+                    .fill(haloColor)
+                    .frame(width: 12.8, height: 12.8)
+                    .scaleEffect(isHot ? (9.0 / 6.4) : 1.0)
+            }
+            ZStack {
+                Circle()
+                    .fill(normalColor)
+                Circle()
+                    .fill(hotColor)
+                    .opacity(isHot ? 1.0 : 0.0)
+            }
+            .frame(width: 6.6, height: 6.6)
+            .scaleEffect(isHot ? (4.6 / 3.3) : 1.0)
+        }
+        .animation(.easeInOut(duration: 0.20), value: isHot)
     }
 }
 
