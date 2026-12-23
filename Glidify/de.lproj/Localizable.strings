@@ -640,3 +640,6 @@
 "lyrics.settings.dictionary_all_pairs" = "Alle FreeDict-Wörterbücher";
 "lyrics.settings.dictionary_use" = "Verwenden";
 "lyrics.settings.dictionary_active" = "Aktiv";
+"preferences.visualizer_color" = "Visualizer-Farben";
+"preferences.visualizer_color.artwork_edge" = "Cover-Rand";
+"preferences.visualizer_color.classic" = "Klassisch";

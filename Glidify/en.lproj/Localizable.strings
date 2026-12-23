@@ -640,3 +640,6 @@
 "lyrics.settings.dictionary_all_pairs" = "All FreeDict Dictionaries";
 "lyrics.settings.dictionary_use" = "Use";
 "lyrics.settings.dictionary_active" = "Active";
+"preferences.visualizer_color" = "Visualizer Colors";
+"preferences.visualizer_color.artwork_edge" = "Artwork Edge";
+"preferences.visualizer_color.classic" = "Classic";
