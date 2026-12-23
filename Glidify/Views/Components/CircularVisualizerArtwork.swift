@@ -111,6 +111,7 @@ private final class VisualizerRingDriver {
     private(set) var isSettled = true
 
     private var didSeedVisuals = false
+    private var audioWakeProgress: Double = 0
     private var rawBands: [Float] = Array(repeating: 0, count: SpectrumAnalyzer.bandCount)
     private var resampled: [Double] = Array(repeating: 0, count: halfCount)
     private var scratch: [Double] = Array(repeating: 0, count: barCount)
@@ -160,6 +161,15 @@ private final class VisualizerRingDriver {
         }
 
         let audioFresh = showRing && isPlaying && SpectrumAnalyzer.shared.copyBands(into: &rawBands)
+        if showRing && isPlaying {
+            if audioFresh {
+                // Smoothstep ramp-in from 0 over ~0.62s so first Play/enable blooms gently instead of spiking.
+                audioWakeProgress = min(1.0, audioWakeProgress + dt / 0.62)
+            }
+        } else {
+            audioWakeProgress = max(0.0, audioWakeProgress - dt / 0.22)
+        }
+        let wakeEase = audioWakeProgress * audioWakeProgress * (3.0 - 2.0 * audioWakeProgress)
         if audioFresh {
             resampleBassExpanded(from: rawBands, into: &resampled)
         } else {
@@ -169,7 +179,7 @@ private final class VisualizerRingDriver {
         var maxBar = 0.0
         var sumEnergy = 0.0
         for i in 0 ..< Self.halfCount {
-            let target = audioFresh ? min(1.0, resampled[i]) : 0.0
+            let target = audioFresh ? min(1.0, resampled[i] * wakeEase) : 0.0
             let prev = displayBars[i]
             let tau = target > prev ? 0.026 : 0.090
             let next = prev + (target - prev) * (1.0 - exp(-dt / tau))

@@ -67,7 +67,9 @@ struct NowPlayingInspector: View {
 
                         if showInspectorLyrics {
                             InspectorLyricsCard(track: track, isPlaying: playbackViewModel.isPlaying)
+                                .frame(minWidth: 0, maxWidth: .infinity)
                                 .frame(height: lyricsCardHeight)
+                                .clipped()
                                 .padding(.horizontal, 14)
                                 .padding(.bottom, 16)
                                 .transition(.opacity)
@@ -77,6 +79,7 @@ struct NowPlayingInspector: View {
 
                         upNext
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 18)
                     .animation(.easeInOut(duration: 0.25), value: showInspectorLyrics)
                     .background {
@@ -103,7 +106,8 @@ struct NowPlayingInspector: View {
                 ContentUnavailableView("inspector.nothing_playing", systemImage: "music.note")
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .onGeometryChange(for: CGSize.self) { proxy in
             CGSize(
                 width: (proxy.size.width / 8).rounded() * 8,

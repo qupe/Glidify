@@ -34,7 +34,7 @@ struct SyncedLyricsView: View {
     @State private var lastScrolledLineId: String?
     @State private var activeIndex: Int?
     @State private var activeInsightLine: String?
-    @State private var maxSubtitleWidth: CGFloat = 460
+    @State private var maxSubtitleWidth: CGFloat = 220
     @State private var offlineDownloadConfig: TranslationSession.Configuration?
     @State private var dualAnimStart: Date?
     @State private var dualAnimOpening: Bool = LyricsPreferences.shared.dualSubtitlesEnabled
@@ -129,7 +129,13 @@ struct SyncedLyricsView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .onAppear {
+            if !compact && maxSubtitleWidth < 300 {
+                maxSubtitleWidth = 460
+            }
+        }
         .task(id: trackId) {
             lastScrolledLineId = nil
             activeIndex = nil
@@ -322,7 +328,7 @@ struct SyncedLyricsView: View {
                                 compact: compact,
                                 fontScale: fontScale,
                                 offsetMs: currentOffsetMs,
-                                maxSubtitleWidth: maxSubtitleWidth,
+                                maxSubtitleWidth: compact ? min(maxSubtitleWidth, 280) : maxSubtitleWidth,
                                 subtitleLineHeight: subtitleLineHeight,
                                 dualSubtitleText: subtitle,
                                 showsDualSkeleton: showDualSkeleton,
@@ -1746,6 +1752,9 @@ private struct WordWrapLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         ensureLayout(maxWidth: maxWidth, subviews: subviews, cache: &cache)
+        if let proposedWidth = proposal.width {
+            return CGSize(width: min(cache.totalSize.width, proposedWidth), height: cache.totalSize.height)
+        }
         return cache.totalSize
     }
 
@@ -1865,10 +1874,11 @@ private struct DualHeightScaleLayout: Layout {
             cache.natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         }
         let natural = cache.natural
+        let clampedWidth = proposal.width.map { min(natural.width, $0) } ?? natural.width
         if fraction >= 0.999 {
-            return natural
+            return CGSize(width: clampedWidth, height: natural.height)
         }
-        return CGSize(width: natural.width, height: (natural.height * fraction * 2.0).rounded() * 0.5)
+        return CGSize(width: clampedWidth, height: (natural.height * fraction * 2.0).rounded() * 0.5)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
@@ -1988,7 +1998,7 @@ private struct DualSubtitleSkeleton: View, Equatable {
             ForEach(Array(widths.enumerated()), id: \.offset) { _, width in
                 Capsule()
                     .fill(.white.opacity(max(0.09, min(0.20, opacity * 0.24))))
-                    .frame(width: width, height: barHeight)
+                    .frame(width: min(width, maxWidth), height: barHeight)
                     .frame(height: lineHeight, alignment: .center)
             }
         }
