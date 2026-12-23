@@ -1336,8 +1336,10 @@ private final class VisualizerBarsSubView: NSView {
             let cosA = cos(angle), sinA = sin(angle)
             let p0 = CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR))
             let p1 = CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR))
-            // Keep gradient vector strictly outward (+10pt min) so opening frames never invert or flash colors.
-            let gradEndR = max(gradStartR + 10.0, drawnTipR)
+            // Anchor gradient to full bar travel so short resting bars stay rim-matched instead of
+            // compressing the entire root->tip brightening into 10pt zebra stripes.
+            let gradSpan = max(28.0, maxTipR - gradStartR)
+            let gradEndR = max(gradStartR + gradSpan, drawnTipR)
             let gradStart = CGPoint(x: center.x + CGFloat(cosA * gradStartR), y: center.y + CGFloat(sinA * gradStartR))
             let gradEnd = CGPoint(x: center.x + CGFloat(cosA * gradEndR), y: center.y + CGFloat(sinA * gradEndR))
             let haloStart = CGPoint(x: center.x + CGFloat(cosA * haloStartR), y: center.y + CGFloat(sinA * haloStartR))
