@@ -52,6 +52,10 @@ struct LoggedInView: View {
 
     @State private var searchText = ""
     @State private var mountedLibrarySections: Set<NavigationItem> = []
+    @State private var hasMountedFullScreen = false
+    @State private var fullScreenOpacity: Double = 0
+    @State private var isFullScreenLayerHidden = true
+    @State private var fullScreenAnimToken = 0
     private let scaleState = UIScaleState.shared
 
     /// Preferred sidebar & inner library column widths persisted cleanly across launches and tab switches.
@@ -167,13 +171,19 @@ struct LoggedInView: View {
                 }
             }
 
-            if windowState.isFullScreenPlayer {
-                FullScreenPlayerView()
+            if hasMountedFullScreen || windowState.isFullScreenPlayer {
+                FullScreenPlayerView(isLayerHidden: isFullScreenLayerHidden)
                     .layoutFirewall()
                     .ignoresSafeArea(.all)
-                    .allowsHitTesting(!windowState.isCommandPalettePresented && windowState.addTracksPlaylistId == nil && GlidifyDialogCenter.shared.current == nil)
+                    .opacity(fullScreenOpacity)
+                    .allowsHitTesting(
+                        windowState.isFullScreenPlayer
+                            && !windowState.isCommandPalettePresented
+                            && windowState.addTracksPlaylistId == nil
+                            && GlidifyDialogCenter.shared.current == nil,
+                    )
+                    .accessibilityHidden(!windowState.isFullScreenPlayer)
                     .zIndex(10)
-                    .transition(.opacity)
             }
 
             if windowState.isCommandPalettePresented && !windowState.isMiniPlayerMode {
@@ -245,7 +255,9 @@ struct LoggedInView: View {
         .background(
             WindowChromeConfigurator(),
         )
-        .animation(.easeOut(duration: 0.22), value: windowState.isFullScreenPlayer)
+        .onChange(of: windowState.isFullScreenPlayer, initial: true) { _, isOpen in
+            updateFullScreenVisibility(isOpen: isOpen)
+        }
         .background(Color.clear)
         .background(MouseNavigationButtons(coordinator: navigationCoordinator))
         // Inside the environment below, so the modifier reads the services from it.
@@ -275,6 +287,41 @@ struct LoggedInView: View {
         }
         .onChange(of: session.store.deletedEntitySelections) {
             navigationCoordinator.invalidateUnviewableRoutes()
+        }
+    }
+
+    private func updateFullScreenVisibility(isOpen: Bool) {
+        fullScreenAnimToken &+= 1
+        let token = fullScreenAnimToken
+        if isOpen {
+            let needsFirstMount = !hasMountedFullScreen
+            hasMountedFullScreen = true
+            isFullScreenLayerHidden = false
+            if needsFirstMount {
+                fullScreenOpacity = 0
+                // Let AppKit construct NSGlassEffectView / NSScrollView / CGContexts before fading in.
+                DispatchQueue.main.async {
+                    guard fullScreenAnimToken == token, windowState.isFullScreenPlayer else { return }
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        fullScreenOpacity = 1
+                    }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    fullScreenOpacity = 1
+                }
+            }
+        } else if hasMountedFullScreen {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                fullScreenOpacity = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                guard fullScreenAnimToken == token, !windowState.isFullScreenPlayer else { return }
+                isFullScreenLayerHidden = true
+            }
+        } else {
+            fullScreenOpacity = 0
+            isFullScreenLayerHidden = true
         }
     }
 

@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct FullScreenPlayerView: View {
+    var isLayerHidden: Bool = false
     @Environment(AppStore.self) private var store
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(PlaybackViewModel.self) private var playbackViewModel
@@ -83,8 +84,26 @@ struct FullScreenPlayerView: View {
         circularVisualizerEnabled && isPlayingOnThisMac
     }
 
+    private var isFullScreenVisible: Bool {
+        windowState.isFullScreenPlayer || !isLayerHidden
+    }
+
+    private var isFullScreenActive: Bool {
+        isFullScreenVisible && renderLifecycle.isWindowVisible
+    }
+
+    private var artworkTaskKey: String {
+        let urlStr = track?.images.variants.first?.url.absoluteString ?? ""
+        return "\(windowState.isFullScreenPlayer)|\(urlStr)"
+    }
+
+    private var lyricsTaskKey: String {
+        "\(windowState.isFullScreenPlayer)|\(track?.id ?? "")"
+    }
+
     private func syncVisualizerDemand() {
         let active = circularVisualizerEnabled
+            && isFullScreenVisible
             && renderLifecycle.isWindowVisible
             && renderLifecycle.isAppActive
             && isPlayingOnThisMac
@@ -96,6 +115,21 @@ struct FullScreenPlayerView: View {
     private var isCurrentTrackFavorited: Bool {
         guard let trackId = playbackViewModel.currentTrackId else { return false }
         return store.isFavorite(trackId)
+    }
+
+    private func activeVisualState() -> (image: Image?, artKey: String?, blurred: Image?, palette: [Color]) {
+        let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
+        let resolved = resolvedImage
+        let hasResolved = (resolved != nil)
+        let activeImage = resolved ?? instant?.image ?? cachedArtImage
+        let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? cachedArtURL
+        let activeBlurred: Image? = if hasResolved {
+            cachedBlurredArtImage ?? activeImage
+        } else {
+            instant?.blurred ?? instant?.image ?? cachedBlurredArtImage ?? activeImage
+        }
+        let activePalette = hasResolved ? palette : (instant?.palette ?? palette)
+        return (activeImage, activeArtKey, activeBlurred, activePalette)
     }
 
     var body: some View {
@@ -120,21 +154,19 @@ struct FullScreenPlayerView: View {
             let rightPaneMaxWidth = min(max(geometry.size.width * 0.44, 480), 860)
             let lyricsFontScale = min(max(geometry.size.width / 1280, 1.0), 1.22) * s
 
-            let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
-            let hasResolved = (resolvedImage != nil)
-            let activeImage = resolvedImage ?? instant?.image ?? cachedArtImage
-            let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? cachedArtURL
-            let activeBlurred = hasResolved
-                ? (cachedBlurredArtImage ?? activeImage)
-                : (instant.map { $0.blurred ?? $0.image } ?? cachedBlurredArtImage ?? activeImage)
-            let activePalette = hasResolved ? palette : (instant?.palette ?? palette)
+            let visual = activeVisualState()
+            let activeImage = visual.image
+            let activeArtKey = visual.artKey
+            let activeBlurred = visual.blurred
+            let activePalette = visual.palette
 
             ZStack {
                 SpicyMeshBackdrop(
                     palette: activePalette,
                     artImage: activeBlurred,
                     artKey: activeArtKey,
-                    isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
+                    isPlaying: effectiveIsPlaying && isFullScreenActive,
+                    isActive: isFullScreenVisible,
                 )
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .contentShape(.rect)
@@ -152,7 +184,7 @@ struct FullScreenPlayerView: View {
                         Spacer(minLength: 0)
                         ZStack {
                             if hasLyricsForTrack {
-                                SyncedLyricsView(track: track, fontScale: lyricsFontScale)
+                                SyncedLyricsView(track: track, fontScale: lyricsFontScale, isHostVisible: isFullScreenVisible)
                                     .frame(width: rightPaneMaxWidth, height: geometry.size.height * 0.86)
                                     .opacity(lyricsVisible ? 1 : 0)
                                     .offset(x: lyricsVisible ? 0 : 24)
@@ -163,7 +195,7 @@ struct FullScreenPlayerView: View {
                                 EqualizerFullScreenInlineView(
                                     settings: audioSettings,
                                     palette: activePalette,
-                                    isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
+                                    isPlaying: effectiveIsPlaying && isFullScreenActive,
                                     isVisible: isEqualizerMode && isWideEnoughForSplit,
                                 )
                                 .frame(width: rightPaneMaxWidth, height: geometry.size.height)
@@ -225,7 +257,7 @@ struct FullScreenPlayerView: View {
                         EqualizerFullScreenInlineView(
                             settings: audioSettings,
                             palette: activePalette,
-                            isPlaying: effectiveIsPlaying && renderLifecycle.isWindowVisible,
+                            isPlaying: effectiveIsPlaying && isFullScreenActive,
                             isVisible: isEqualizerMode && !isWideEnoughForSplit,
                         )
                         .frame(maxWidth: min(geometry.size.width - 48, 480), maxHeight: geometry.size.height)
@@ -268,12 +300,14 @@ struct FullScreenPlayerView: View {
         .ignoresSafeArea()
         // Hidden Esc shortcut handler: leaves Sleep Timer first before exiting full screen.
         .background {
-            Button("") {
-                handleExitOrBack()
+            if windowState.isFullScreenPlayer {
+                Button("") {
+                    handleExitOrBack()
+                }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .allowsHitTesting(false)
             }
-            .keyboardShortcut(.cancelAction)
-            .opacity(0)
-            .allowsHitTesting(false)
         }
         .onAppear {
             if !didInitializeMode {
@@ -288,16 +322,18 @@ struct FullScreenPlayerView: View {
         .onDisappear {
             audioSettings.setVisualizerDemand(soloist: false, local: false)
         }
+        .onChange(of: windowState.isFullScreenPlayer) { _, _ in syncVisualizerDemand() }
+        .onChange(of: isLayerHidden) { _, _ in syncVisualizerDemand() }
         .onChange(of: circularVisualizerEnabled) { _, _ in syncVisualizerDemand() }
         .onChange(of: isPlayingOnThisMac) { _, _ in syncVisualizerDemand() }
         .onChange(of: playbackViewModel.isPlayingLocal) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isWindowVisible) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isAppActive) { _, _ in syncVisualizerDemand() }
-        .task {
-            // Pre-warm EQ and Sleep Timer right after the fullscreen fade-in settles so first
-            // open never pays their layout cost and first tab switch avoids NSHostingView creation.
-            try? await Task.sleep(for: .milliseconds(450))
-            guard !Task.isCancelled else { return }
+        .task(id: windowState.isFullScreenPlayer) {
+            guard windowState.isFullScreenPlayer else { return }
+            // Pre-warm EQ and Sleep Timer well after the open fade settles so first open stays locked 60/120fps.
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, windowState.isFullScreenPlayer else { return }
             if !mountedModes.contains(.equalizer) {
                 mountedModes.insert(.equalizer)
             }
@@ -305,11 +341,12 @@ struct FullScreenPlayerView: View {
                 mountedModes.insert(.sleepTimer)
             }
         }
-        .task(id: track?.images) {
+        .task(id: artworkTaskKey) {
+            guard windowState.isFullScreenPlayer else { return }
             await loadArtworkIfNeeded()
         }
-        .task(id: track?.id) {
-            guard let track, !LocalTrackURI.isLocal(track.uri) else { return }
+        .task(id: lyricsTaskKey) {
+            guard windowState.isFullScreenPlayer, let track, !LocalTrackURI.isLocal(track.uri) else { return }
             await lyricsStore.loadIfNeeded(
                 trackId: track.id,
                 imageURL: track.images.variants.first?.url,
@@ -347,6 +384,7 @@ struct FullScreenPlayerView: View {
         let effectiveMode: FullScreenPlayerMode = (activeMode == .lyrics && !hasLyricsForTrack) ? .artwork : activeMode
         return FullScreenTopControlsBar(
             mode: effectiveMode,
+            isHidden: isLayerHidden,
             hasLyrics: hasLyricsForTrack,
             dualLyricsEnabled: lyricsPrefs.dualSubtitlesEnabled,
             showVisualizerToggle: isPlayingOnThisMac,
@@ -386,7 +424,7 @@ struct FullScreenPlayerView: View {
                 isPlaying: effectiveIsPlaying,
                 visualizerEnabled: showCircularVisualizer,
                 style: activeVisualizerStyle,
-                isAnimatingEnabled: renderLifecycle.isWindowVisible,
+                isAnimatingEnabled: isFullScreenActive,
             )
             .padding(.bottom, 12)
 
@@ -672,6 +710,7 @@ private struct SpicyMeshBackdrop: View {
     let artImage: Image?
     let artKey: String?
     let isPlaying: Bool
+    let isActive: Bool
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
@@ -680,8 +719,8 @@ private struct SpicyMeshBackdrop: View {
 
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
-        let active = isPlaying && AppRenderLifecycle.shared.isWindowVisible
-        let running = active || (isTransitioning && AppRenderLifecycle.shared.isWindowVisible)
+        let active = isPlaying && isActive && AppRenderLifecycle.shared.isWindowVisible
+        let running = active || (isTransitioning && isActive && AppRenderLifecycle.shared.isWindowVisible)
 
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !running)) { context in
             let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: 0.0)
@@ -742,6 +781,11 @@ private struct SpicyMeshBackdrop: View {
             transition.snap(palette: palette, image: artImage)
         }
         .onChange(of: artKey) { _, _ in
+            guard isActive else {
+                transition.snap(palette: palette, image: artImage)
+                isTransitioning = false
+                return
+            }
             transition.begin(toPalette: palette, toImage: artImage, duration: 0.75)
             // Keep TimelineView running briefly so paused track switches crossfade immediately instead of freezing.
             isTransitioning = true

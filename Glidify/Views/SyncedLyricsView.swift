@@ -17,6 +17,7 @@ struct SyncedLyricsView: View {
     let track: Track?
     var compact: Bool = false
     var fontScale: CGFloat = 1.0
+    var isHostVisible: Bool = true
 
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(WindowState.self) private var windowState
@@ -27,7 +28,9 @@ struct SyncedLyricsView: View {
     private let renderLifecycle = AppRenderLifecycle.shared
 
     private var isRenderActive: Bool {
-        renderLifecycle.isWindowVisible && !renderLifecycle.isPanelReflowing && (!compact || (windowState.effectiveInspectorPresented && !windowState.isFullScreenPlayer))
+        renderLifecycle.isWindowVisible
+            && !renderLifecycle.isPanelReflowing
+            && (compact ? (windowState.effectiveInspectorPresented && !windowState.isFullScreenPlayer) : isHostVisible)
     }
 
     @State private var resumeTask: Task<Void, Never>?

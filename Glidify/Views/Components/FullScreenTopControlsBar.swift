@@ -21,6 +21,7 @@ enum FullScreenPlayerMode: Int, CaseIterable {
 
 struct FullScreenTopControlsBar: NSViewRepresentable {
     let mode: FullScreenPlayerMode
+    var isHidden: Bool = false
     let hasLyrics: Bool
     let dualLyricsEnabled: Bool
     let showVisualizerToggle: Bool
@@ -41,6 +42,9 @@ struct FullScreenTopControlsBar: NSViewRepresentable {
     }
 
     func updateNSView(_ view: FullScreenTopControlsNSView, context _: Context) {
+        if view.isHidden != isHidden {
+            view.isHidden = isHidden
+        }
         view.onSelectMode = onSelectMode
         view.onToggleDualLyrics = onToggleDualLyrics
         view.onToggleVisualizer = onToggleVisualizer

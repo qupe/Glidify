@@ -244,15 +244,13 @@ final class WindowState {
         if isMiniPlayerMode {
             exitMiniPlayerMode()
         }
-        withAnimation(.spring(response: 0.44, dampingFraction: 0.88)) {
-            isFullScreenPlayer = true
-        }
+        // Unanimated state flip: LoggedInView's persistent FullScreen overlay runs its own GPU
+        // opacity fade so AppKitPanelShell never receives a cascading SwiftUI animation transaction.
+        isFullScreenPlayer = true
     }
 
     func exitFullScreenPlayer() {
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.90)) {
-            isFullScreenPlayer = false
-        }
+        isFullScreenPlayer = false
     }
 
     func toggleNativeFullScreen(window preferredWindow: NSWindow? = nil) {
