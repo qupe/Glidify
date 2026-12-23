@@ -102,6 +102,7 @@
 "full_screen_player.exit" = "Quitter le lecteur plein écran";
 "full_screen_player.native_fullscreen" = "Plein écran Mac";
 "full_screen_player.lyrics" = "Paroles";
+"full_screen_player.visualizer" = "Visualiseur circulaire";
 "floating_lyrics.menu" = "Paroles flottantes";
 "floating_lyrics.click_through" = "Mode transparent aux clics";
 "floating_lyrics.click_through_hint" = "Clics traversants actifs — ⇧⌥⌘L, barre des menus ou ⌘K";

@@ -23,6 +23,8 @@ nonisolated struct AudioFXParameters: Equatable, Sendable {
     var pitchSemitones: Double = 0.0
     /// Smooth transient fade multiplier used by Crossfade when the tap is active (0...1).
     var crossfadeGain: Double = 1.0
+    /// Keeps the CoreAudio tap alive in pass-through mode when the fullscreen visualizer is visible.
+    var visualizerActive: Bool = false
 
     /// UI display frequencies matching Spotify's 6-band graphic EQ.
     static let bandFrequencies: [Double] = [60, 150, 400, 1000, 2400, 15000]
@@ -33,7 +35,7 @@ nonisolated struct AudioFXParameters: Equatable, Sendable {
     static let bandQs: [Double] = [0.707, 0.80, 0.80, 0.82, 0.65, 0.707]
 
     var needsTap: Bool {
-        eqEnabled || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999
+        eqEnabled || normalizeEnabled || abs(pitchSemitones) >= 0.05 || crossfadeGain < 0.999 || visualizerActive
     }
 
     /// Evaluates the exact combined magnitude response (in dB) of the 6-band RBJ biquad EQ
@@ -682,7 +684,7 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
         }
 
         // 2) Pull & smoothly ramp parameters inside a tiny lock.
-        let (eqEnabled, normalizeEnabled, targetPreamp, targetCrossfade, targetPitch, sampleRate, normGainIn, rmsIn, coeffsChanged) = stateLock.withLock { st in
+        let (eqEnabled, normalizeEnabled, visualizerActive, targetPreamp, targetCrossfade, targetPitch, sampleRate, normGainIn, rmsIn, coeffsChanged) = stateLock.withLock { st in
             let p = st.params
             let targetBands: [Double] = p.eqEnabled ? p.bandsDb : [0, 0, 0, 0, 0, 0]
             var changed = false
@@ -707,9 +709,8 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             st.currentPreampLinear = nextPreamp
             let nextCrossfade = st.currentCrossfadeGain + (p.crossfadeGain - st.currentCrossfadeGain) * 0.25
             st.currentCrossfadeGain = abs(nextCrossfade - p.crossfadeGain) < 0.001 ? p.crossfadeGain : nextCrossfade
-            return (p.eqEnabled, p.normalizeEnabled, nextPreamp, st.currentCrossfadeGain, p.pitchSemitones, st.sampleRate, st.normalizerGain, st.rmsSlow, changed)
+            return (p.eqEnabled, p.normalizeEnabled, p.visualizerActive, nextPreamp, st.currentCrossfadeGain, p.pitchSemitones, st.sampleRate, st.normalizerGain, st.rmsSlow, changed)
         }
-        _ = sampleRate
         if coeffsChanged {
             stateLock.withLock { st in
                 for i in 0 ..< 6 {
@@ -761,6 +762,10 @@ nonisolated final class AudioFXEngine: @unchecked Sendable {
             b3 += abs(meterLp4 - meterLp3)
             b4 += abs(meterLp5 - meterLp4)
             b5 += abs(mono - meterLp5)
+        }
+
+        if visualizerActive {
+            SpectrumAnalyzer.shared.pushStereo(left: scratchL, right: scratchR, count: frameCount, sampleRate: sampleRate)
         }
 
         // 4) Slow RMS loudness normalizer (target -15 dBFS RMS, silence gate -52 dBFS).

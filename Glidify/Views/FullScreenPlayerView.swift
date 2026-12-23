@@ -16,6 +16,12 @@ struct FullScreenPlayerView: View {
     @Environment(\.displayScale) private var displayScale
 
     @AppStorage("fullScreenShowLyrics") private var showLyrics = true
+    @AppStorage("fullScreenCircularVisualizer") private var circularVisualizerEnabled = false
+    @AppStorage("fullScreenVisualizerStyle") private var visualizerStyleRaw = CircularVisualizerStyle.bars.rawValue
+
+    private var activeVisualizerStyle: CircularVisualizerStyle {
+        CircularVisualizerStyle(rawValue: visualizerStyleRaw) ?? .bars
+    }
 
     @State private var cachedArtImage: Image?
     @State private var cachedBlurredArtImage: Image?
@@ -57,6 +63,30 @@ struct FullScreenPlayerView: View {
 
     private var effectiveIsPlaying: Bool {
         optimisticIsPlaying ?? playbackViewModel.isPlaying
+    }
+
+    private var isPlayingOnThisMac: Bool {
+        if playbackViewModel.isPlayingLocal {
+            return true
+        }
+        if let activeId = player.activeDeviceId, !activeId.isEmpty {
+            if let soloistId = SoloistEngine.shared.readyDeviceId {
+                return activeId == soloistId
+            }
+            return false
+        }
+        return SoloistEngine.shared.isActiveDevice
+    }
+
+    private var showCircularVisualizer: Bool {
+        circularVisualizerEnabled && isPlayingOnThisMac
+    }
+
+    private func syncVisualizerDemand() {
+        let active = circularVisualizerEnabled && renderLifecycle.isWindowVisible && isPlayingOnThisMac
+        let local = active && playbackViewModel.isPlayingLocal
+        let soloist = active && !playbackViewModel.isPlayingLocal
+        audioSettings.setVisualizerDemand(soloist: soloist, local: local)
     }
 
     private var isCurrentTrackFavorited: Bool {
@@ -159,7 +189,7 @@ struct FullScreenPlayerView: View {
                 HStack(spacing: showRightPane ? columnSpacing : 0) {
                     VStack(spacing: 0) {
                         Spacer(minLength: 28)
-                        playerColumn(artSize: artSize)
+                        playerColumn(artSize: artSize, palette: activePalette)
                         Spacer(minLength: 24)
                     }
                     .frame(maxWidth: showRightPane ? artSize + 40 : .infinity)
@@ -225,7 +255,15 @@ struct FullScreenPlayerView: View {
                 lastNonTimerMode = initial
                 mountedModes.insert(initial)
             }
+            syncVisualizerDemand()
         }
+        .onDisappear {
+            audioSettings.setVisualizerDemand(soloist: false, local: false)
+        }
+        .onChange(of: circularVisualizerEnabled) { _, _ in syncVisualizerDemand() }
+        .onChange(of: isPlayingOnThisMac) { _, _ in syncVisualizerDemand() }
+        .onChange(of: playbackViewModel.isPlayingLocal) { _, _ in syncVisualizerDemand() }
+        .onChange(of: renderLifecycle.isWindowVisible) { _, _ in syncVisualizerDemand() }
         .task {
             // Pre-warm EQ and Sleep Timer right after the fullscreen fade-in settles so first
             // open never pays their layout cost and first tab switch avoids NSHostingView creation.
@@ -282,11 +320,21 @@ struct FullScreenPlayerView: View {
             mode: effectiveMode,
             hasLyrics: hasLyricsForTrack,
             dualLyricsEnabled: lyricsPrefs.dualSubtitlesEnabled,
+            showVisualizerToggle: isPlayingOnThisMac,
+            visualizerEnabled: circularVisualizerEnabled,
+            visualizerStyle: activeVisualizerStyle,
             isSleepTimerActive: sleepTimer.isActive,
             isNativeFullScreen: windowState.isNativeFullScreen,
             sleepTimerTooltip: sleepTimer.isActive ? sleepTimer.statusLabel : String(localized: "sleep_timer.title"),
             onSelectMode: { selectMode($0) },
             onToggleDualLyrics: { lyricsPrefs.dualSubtitlesEnabled.toggle() },
+            onToggleVisualizer: { circularVisualizerEnabled.toggle() },
+            onSelectVisualizerStyle: { style in
+                visualizerStyleRaw = style.rawValue
+                if !circularVisualizerEnabled {
+                    circularVisualizerEnabled = true
+                }
+            },
             onToggleNativeFullScreen: { windowState.toggleNativeFullScreen() },
             onExit: { handleExitOrBack() },
         )
@@ -294,14 +342,17 @@ struct FullScreenPlayerView: View {
 
     // MARK: - Player Column
 
-    private func playerColumn(artSize: CGFloat) -> some View {
+    private func playerColumn(artSize: CGFloat, palette activePalette: [Color]) -> some View {
         VStack(spacing: 24) {
-            FullScreenArtwork(
+            CircularVisualizerArtwork(
                 image: cachedArtImage,
                 artKey: cachedArtURL,
                 size: artSize,
-                glowColor: palette.first ?? .white,
+                palette: activePalette,
                 isPlaying: effectiveIsPlaying,
+                visualizerEnabled: showCircularVisualizer,
+                style: activeVisualizerStyle,
+                isAnimatingEnabled: renderLifecycle.isWindowVisible,
             )
 
             VStack(spacing: 16) {
@@ -723,60 +774,6 @@ private struct SpicyMeshBackdrop: View {
                 endRadius: r,
             ),
         )
-    }
-}
-
-// MARK: - Full-Screen Artwork
-
-private struct FullScreenArtwork: View {
-    let image: Image?
-    let artKey: String?
-    let size: CGFloat
-    let glowColor: Color
-    let isPlaying: Bool
-
-    var body: some View {
-        ZStack {
-            Group {
-                if let image {
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } else {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(.white.opacity(0.085))
-                }
-            }
-            .id(artKey ?? "empty")
-            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-        }
-        .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: 14))
-        .animation(.easeInOut(duration: 0.55), value: artKey)
-        .shadow(color: .black.opacity(0.48), radius: 30, x: 0, y: 16)
-        .background {
-            // Keep the halo in .background so it never inflates layout height and never
-            // pushes the title, artist and progress bar downward beneath the cover art.
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: glowColor.opacity(0.75), location: 0.0),
-                            .init(color: glowColor.opacity(0.28), location: 0.52),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: size * 0.72,
-                    ),
-                )
-                .frame(width: size * 1.44, height: size * 1.44)
-                .opacity(0.46)
-                .allowsHitTesting(false)
-        }
-        .scaleEffect(isPlaying ? 1.0 : 0.94)
-        .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
-        .allowsHitTesting(false)
     }
 }
 

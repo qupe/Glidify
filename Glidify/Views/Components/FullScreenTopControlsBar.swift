@@ -23,11 +23,16 @@ struct FullScreenTopControlsBar: NSViewRepresentable {
     let mode: FullScreenPlayerMode
     let hasLyrics: Bool
     let dualLyricsEnabled: Bool
+    let showVisualizerToggle: Bool
+    let visualizerEnabled: Bool
+    let visualizerStyle: CircularVisualizerStyle
     let isSleepTimerActive: Bool
     let isNativeFullScreen: Bool
     let sleepTimerTooltip: String
     let onSelectMode: (FullScreenPlayerMode) -> Void
     let onToggleDualLyrics: () -> Void
+    let onToggleVisualizer: () -> Void
+    let onSelectVisualizerStyle: (CircularVisualizerStyle) -> Void
     let onToggleNativeFullScreen: () -> Void
     let onExit: () -> Void
 
@@ -38,12 +43,17 @@ struct FullScreenTopControlsBar: NSViewRepresentable {
     func updateNSView(_ view: FullScreenTopControlsNSView, context _: Context) {
         view.onSelectMode = onSelectMode
         view.onToggleDualLyrics = onToggleDualLyrics
+        view.onToggleVisualizer = onToggleVisualizer
+        view.onSelectVisualizerStyle = onSelectVisualizerStyle
         view.onToggleNativeFullScreen = onToggleNativeFullScreen
         view.onExit = onExit
         view.applyState(
             mode: mode,
             hasLyrics: hasLyrics,
             dualLyricsEnabled: dualLyricsEnabled,
+            showVisualizerToggle: showVisualizerToggle,
+            visualizerEnabled: visualizerEnabled,
+            visualizerStyle: visualizerStyle,
             isSleepTimerActive: isSleepTimerActive,
             isNativeFullScreen: isNativeFullScreen,
             sleepTimerTooltip: sleepTimerTooltip,
@@ -60,6 +70,8 @@ final class FullScreenTopControlsNSView: NSView {
 
     var onSelectMode: ((FullScreenPlayerMode) -> Void)?
     var onToggleDualLyrics: (() -> Void)?
+    var onToggleVisualizer: (() -> Void)?
+    var onSelectVisualizerStyle: ((CircularVisualizerStyle) -> Void)?
     var onToggleNativeFullScreen: (() -> Void)?
     var onExit: (() -> Void)?
 
@@ -69,6 +81,10 @@ final class FullScreenTopControlsNSView: NSView {
     private let itemWidth: CGFloat = 42
     private let itemHeight: CGFloat = 34
     private let capsulePad: CGFloat = 4
+
+    // Capsule 0: Separate circular visualizer toggle (local Mac playback only)
+    private let visualizerCapsule = GlassCapsuleContainer()
+    private let visualizerBtn = CapsuleSymbolButton()
 
     // Capsule 1: Contextual toggle(s) (Dual Lyrics)
     private let togglesCapsule = GlassCapsuleContainer()
@@ -89,7 +105,10 @@ final class FullScreenTopControlsNSView: NSView {
 
     private var currentMode: FullScreenPlayerMode = .lyrics
     private var showTogglesCapsule = false
+    private var showVisualizerCapsule = false
+    private var currentVisualizerStyle: CircularVisualizerStyle = .bars
     private var hasInitialized = false
+    private var visualizerHideGeneration = 0
 
     private static let symPhoto = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
     private static let symLyrics = NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: nil)
@@ -100,16 +119,17 @@ final class FullScreenTopControlsNSView: NSView {
     private static let symMoonZzz = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
     private static let symCaptions = NSImage(systemSymbolName: "captions.bubble", accessibilityDescription: nil)
     private static let symCaptionsFill = NSImage(systemSymbolName: "captions.bubble.fill", accessibilityDescription: nil)
+    private static let symWaveform = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
     private static let symExpand = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
     private static let symCollapse = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)
     private static let symClose = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
 
-    // Constant total width prevents SwiftUI overlay jumps while the contextual toggle slides out.
+    // Constant total width prevents SwiftUI overlay jumps while contextual toggles slide out.
     var intrinsicBarSize: CGSize {
         let toggleW = capsulePad * 2 + itemWidth
         let modeW = capsulePad * 2 + itemWidth * 4 + itemGap * 3
         let winW = capsulePad * 2 + itemWidth * 2 + itemGap
-        return CGSize(width: toggleW + groupGap + modeW + groupGap + winW, height: height)
+        return CGSize(width: toggleW * 2 + groupGap * 2 + modeW + groupGap + winW, height: height)
     }
 
     override init(frame frameRect: NSRect) {
@@ -126,6 +146,25 @@ final class FullScreenTopControlsNSView: NSView {
     }
 
     private func setupCapsules() {
+        // Capsule 0: separate circular visualizer toggle (right-click switches visualizer style)
+        visualizerBtn.toolTip = "\(String(localized: "full_screen_player.visualizer")) — right-click for styles"
+        visualizerBtn.setAccessibilityLabel(String(localized: "full_screen_player.visualizer"))
+        visualizerBtn.onClick = { [weak self] in self?.onToggleVisualizer?() }
+        visualizerBtn.onRightClick = { [weak self] anchor in
+            guard let self else { return }
+            let items: [LiquidGlassMenuItem] = CircularVisualizerStyle.allCases.map { style in
+                .action(
+                    title: style.menuTitle,
+                    isChecked: self.currentVisualizerStyle == style,
+                ) { [weak self] in
+                    self?.onSelectVisualizerStyle?(style)
+                }
+            }
+            LiquidGlassMenu.present(items: items, relativeTo: anchor, edge: .bottom, alignTrailing: true)
+        }
+        visualizerCapsule.contentView.addSubview(visualizerBtn)
+        addSubview(visualizerCapsule)
+
         // Capsule 1: contextual toggles (placed beneath modesCapsule so it slides smoothly out from behind it)
         dualLyricsBtn.toolTip = String(localized: "lyrics.dual_subtitles")
         dualLyricsBtn.setAccessibilityLabel(String(localized: "lyrics.dual_subtitles"))
@@ -185,21 +224,36 @@ final class FullScreenTopControlsNSView: NSView {
         mode: FullScreenPlayerMode,
         hasLyrics: Bool,
         dualLyricsEnabled: Bool,
+        showVisualizerToggle: Bool,
+        visualizerEnabled: Bool,
+        visualizerStyle: CircularVisualizerStyle,
         isSleepTimerActive: Bool,
         isNativeFullScreen: Bool,
         sleepTimerTooltip: String,
     ) {
         let modeChanged = (mode != currentMode)
         currentMode = mode
+        currentVisualizerStyle = visualizerStyle
         let nextShowToggles = (mode == .lyrics && hasLyrics)
         let toggleVisibilityChanged = (nextShowToggles != showTogglesCapsule)
         showTogglesCapsule = nextShowToggles
+        let visualizerVisibilityChanged = (showVisualizerToggle != showVisualizerCapsule)
+        showVisualizerCapsule = showVisualizerToggle
 
         let activeInk = NSColor.white
         let inactiveInk = NSColor.white.withAlphaComponent(0.60)
         let disabledInk = NSColor.white.withAlphaComponent(0.28)
         let activeFill = NSColor.white.withAlphaComponent(0.22)
         let activeBorder = NSColor.white.withAlphaComponent(0.24)
+
+        visualizerBtn.configure(
+            symbol: Self.symWaveform,
+            tint: visualizerEnabled ? activeInk : NSColor.white.withAlphaComponent(0.76),
+            fillColor: visualizerEnabled ? activeFill : .clear,
+            borderColor: visualizerEnabled ? activeBorder : .clear,
+            isEnabled: showVisualizerCapsule,
+            animated: hasInitialized,
+        )
 
         dualLyricsBtn.configure(
             symbol: dualLyricsEnabled ? Self.symCaptionsFill : Self.symCaptions,
@@ -268,6 +322,7 @@ final class FullScreenTopControlsNSView: NSView {
 
         positionModePill(animated: hasInitialized && modeChanged)
         updateTogglesCapsuleVisibility(animated: hasInitialized && toggleVisibilityChanged)
+        updateVisualizerCapsuleVisibility(animated: hasInitialized && (visualizerVisibilityChanged || toggleVisibilityChanged))
         hasInitialized = true
     }
 
@@ -298,12 +353,19 @@ final class FullScreenTopControlsNSView: NSView {
         togglesCapsule.frame = NSRect(x: shownToggleX, y: 0, width: toggleW, height: height)
         dualLyricsBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
 
+        let shownVizX = showTogglesCapsule ? (shownToggleX - groupGap - toggleW) : shownToggleX
+        visualizerCapsule.frame = NSRect(x: shownVizX, y: 0, width: toggleW, height: height)
+        visualizerBtn.frame = NSRect(x: capsulePad, y: capsulePad, width: itemWidth, height: itemHeight)
+
         if !hasInitialized {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            togglesCapsule.layer?.transform = showTogglesCapsule ? CATransform3DIdentity : CATransform3DMakeTranslation(36, 0, 0)
+            togglesCapsule.layer?.transform = CATransform3DIdentity
             togglesCapsule.layer?.opacity = showTogglesCapsule ? 1 : 0
             togglesCapsule.isHidden = !showTogglesCapsule
+            visualizerCapsule.layer?.transform = CATransform3DIdentity
+            visualizerCapsule.layer?.opacity = showVisualizerCapsule ? 1 : 0
+            visualizerCapsule.isHidden = !showVisualizerCapsule
             CATransaction.commit()
         }
 
@@ -311,7 +373,7 @@ final class FullScreenTopControlsNSView: NSView {
     }
 
     private var allButtons: [CapsuleSymbolButton] {
-        [dualLyricsBtn, artworkBtn, lyricsBtn, eqBtn, sleepBtn, nativeFSBtn, exitBtn]
+        [visualizerBtn, dualLyricsBtn, artworkBtn, lyricsBtn, eqBtn, sleepBtn, nativeFSBtn, exitBtn]
     }
     private weak var hoveredButton: CapsuleSymbolButton?
     private var barTrackingArea: NSTrackingArea?
@@ -449,6 +511,83 @@ final class FullScreenTopControlsNSView: NSView {
         }
     }
 
+    private func updateVisualizerCapsuleVisibility(animated: Bool) {
+        let toggleW = capsulePad * 2 + itemWidth
+        let modeW = capsulePad * 2 + itemWidth * 4 + itemGap * 3
+        let winW = capsulePad * 2 + itemWidth * 2 + itemGap
+        let modesX = bounds.width - winW - groupGap - modeW
+        let slot1X = modesX - groupGap - toggleW
+        let shownX = showTogglesCapsule ? (slot1X - groupGap - toggleW) : slot1X
+        let hiddenX = modesX - toggleW * 0.5
+        let targetFrame = NSRect(x: shownX, y: 0, width: toggleW, height: height)
+        let targetTx: CGFloat = showVisualizerCapsule ? 0.0 : (hiddenX - shownX)
+        let targetAlpha: Float = showVisualizerCapsule ? 1.0 : 0.0
+        guard let layer = visualizerCapsule.layer else { return }
+
+        visualizerHideGeneration += 1
+        let hideToken = visualizerHideGeneration
+
+        if showVisualizerCapsule {
+            visualizerCapsule.isHidden = false
+        }
+
+        // AppKit view-backed layers default to anchorPoint = (0, 0), so animate
+        // transform.translation.x relative to the real origin `shownX` rather than
+        // position.x = midX (which shifted the capsule +toggleW/2 into togglesCapsule).
+        let canAnimate = animated && bounds.width >= intrinsicBarSize.width * 0.5
+        if canAnimate {
+            let currentTx = (layer.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat)
+                ?? (layer.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0)
+            let prevVisualX = visualizerCapsule.frame.origin.x + currentTx
+            let wasVisible = !visualizerCapsule.isHidden && (layer.presentation()?.opacity ?? layer.opacity) > 0.02
+            let fromTx = showVisualizerCapsule
+                ? (wasVisible ? (prevVisualX - shownX) : (hiddenX - shownX))
+                : (prevVisualX - shownX)
+            let fromAlpha = layer.presentation()?.opacity ?? layer.opacity
+
+            let slide = CASpringAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = fromTx
+            slide.toValue = targetTx
+            slide.mass = 1.0
+            slide.stiffness = 380.0
+            slide.damping = 31.0
+            slide.duration = slide.settlingDuration
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = fromAlpha
+            fade.toValue = targetAlpha
+            fade.duration = showVisualizerCapsule ? 0.20 : 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: "vizSlide")
+            layer.removeAnimation(forKey: "vizFade")
+            visualizerCapsule.frame = targetFrame
+            layer.transform = CATransform3DMakeTranslation(targetTx, 0, 0)
+            layer.opacity = targetAlpha
+            if !showVisualizerCapsule {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                    guard let self, !self.showVisualizerCapsule, self.visualizerHideGeneration == hideToken else { return }
+                    self.visualizerCapsule.isHidden = true
+                }
+            }
+            CATransaction.commit()
+
+            layer.add(slide, forKey: "vizSlide")
+            layer.add(fade, forKey: "vizFade")
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAllAnimations()
+            visualizerCapsule.frame = targetFrame
+            layer.transform = CATransform3DMakeTranslation(targetTx, 0, 0)
+            layer.opacity = targetAlpha
+            visualizerCapsule.isHidden = !showVisualizerCapsule
+            CATransaction.commit()
+        }
+    }
+
     private func positionModePill(animated: Bool) {
         let index: CGFloat = switch currentMode {
         case .artwork: 0
@@ -550,6 +689,7 @@ private final class CapsuleSymbolButton: NSView {
     private var lastTint: NSColor = .white
     private var lastRenderedScale: CGFloat = 0
     var onClick: (() -> Void)?
+    var onRightClick: ((NSView) -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -724,6 +864,14 @@ private final class CapsuleSymbolButton: NSView {
         guard isEnabled else { return }
         isPressed = true
         applyIconScale()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if isEnabled, let onRightClick {
+            onRightClick(self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {

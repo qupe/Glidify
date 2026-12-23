@@ -223,6 +223,8 @@ final class AudioSettingsController {
     private var fadeInStartDate: Date?
     private var fadeInDuration: TimeInterval = 1.5
     private var savedVolumeForWSFade: Double?
+    @ObservationIgnored private var isSoloistVisualizerActive = false
+    @ObservationIgnored private var isLocalVisualizerActive = false
 
     private enum CrossfadePhase {
         case idle
@@ -337,6 +339,15 @@ final class AudioSettingsController {
         pitchSemitones = 0
     }
 
+    func setVisualizerDemand(soloist: Bool, local: Bool) {
+        guard soloist != isSoloistVisualizerActive || local != isLocalVisualizerActive else { return }
+        isSoloistVisualizerActive = soloist
+        isLocalVisualizerActive = local
+        SpectrumAnalyzer.shared.setActive(soloist || local)
+        LocalAudioEngine.shared.setVisualizerTapEnabled(local)
+        pushToEngine()
+    }
+
     func pushToEngine() {
         let engine = SoloistEngine.shared
         let params = AudioFXParameters(
@@ -346,6 +357,7 @@ final class AudioSettingsController {
             normalizeEnabled: normalizeEnabled,
             pitchSemitones: pitchSemitones,
             crossfadeGain: crossfadeGain,
+            visualizerActive: isSoloistVisualizerActive,
         )
         AudioFXEngine.shared.update(
             parameters: params,

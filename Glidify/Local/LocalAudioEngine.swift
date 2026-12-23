@@ -43,6 +43,7 @@ final class LocalAudioEngine {
     private var pausedFrame: AVAudioFramePosition = 0
     private var scheduleGeneration: UInt64 = 0
     private var volumeRampTask: Task<Void, Never>?
+    @ObservationIgnored private var isVisualizerTapInstalled = false
 
     private static let volumeKey = "localPlayerVolume.v1"
 
@@ -99,6 +100,27 @@ final class LocalAudioEngine {
         let pitchCents = Float(pitchSemitones * 100.0)
         pitchNode.pitch = pitchCents
         pitchNode.bypass = abs(pitchSemitones) < 0.05
+    }
+
+    func setVisualizerTapEnabled(_ enabled: Bool) {
+        configureGraphIfNeeded()
+        if enabled {
+            guard !isVisualizerTapInstalled else { return }
+            isVisualizerTapInstalled = true
+            eqNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                guard let channelData = buffer.floatChannelData else { return }
+                let frameCount = Int(buffer.frameLength)
+                let sr = buffer.format.sampleRate
+                if buffer.format.channelCount >= 2 {
+                    SpectrumAnalyzer.shared.pushStereo(left: channelData[0], right: channelData[1], count: frameCount, sampleRate: sr)
+                } else {
+                    SpectrumAnalyzer.shared.pushMono(samples: channelData[0], count: frameCount, sampleRate: sr)
+                }
+            }
+        } else if isVisualizerTapInstalled {
+            isVisualizerTapInstalled = false
+            eqNode.removeTap(onBus: 0)
+        }
     }
 
     /// Sets the target volume, optionally ramping `playerNode.volume` smoothly while playing.
@@ -195,6 +217,11 @@ final class LocalAudioEngine {
         }
         let targetRate = max(44_100, audioFile.processingFormat.sampleRate)
         let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: targetRate, channels: 2)
+        let hadVisualizerTap = isVisualizerTapInstalled
+        if hadVisualizerTap {
+            eqNode.removeTap(onBus: 0)
+            isVisualizerTapInstalled = false
+        }
         engine.disconnectNodeOutput(playerNode)
         engine.disconnectNodeOutput(inputMixer)
         engine.disconnectNodeOutput(eqNode)
@@ -203,6 +230,9 @@ final class LocalAudioEngine {
         engine.connect(inputMixer, to: eqNode, format: stereoFormat)
         engine.connect(eqNode, to: pitchNode, format: stereoFormat)
         engine.connect(pitchNode, to: engine.mainMixerNode, format: stereoFormat)
+        if hadVisualizerTap {
+            setVisualizerTapEnabled(true)
+        }
 
         let fx = AudioSettingsController.shared
         applyAudioFX(
