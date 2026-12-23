@@ -2,98 +2,29 @@
 //  CircularVisualizerArtwork.swift
 //  Glidify
 //
-//  Clean-room MIT fullscreen circular album artwork with continuous backdrop-matched
-//  glass lighting (right-click the top-bar waveform button):
-//  - `bars`: grounded frosted glass radial bars.
-//  - `aura`: light, airy backlit glass halo.
-//  - `auraMist`: wider, softer 3-pass silk mist halo.
+//  Clean-room MIT fullscreen circular album artwork with two crisp adaptive modes
+//  switched directly from the dual Liquid Glass capsule in the top bar:
+//  - `bars`: grounded frosted-glass radial bars (batched single-path GPU draw).
+//  - `aura`: light, airy backlit-glass halo (single merged Metal blur pass).
 //
-//  One continuous optical luminance law scales brightness, saturation, and glow
-//  smoothly from the cover/backdrop brightness:
-//  - Darker covers/backdrops -> muted, velvety, calm (no harsh neon glare).
-//  - Lighter covers/backdrops -> brighter, cleaner pearl contrast (never sinks into mud).
+//  Optimized for locked 60/120fps ProMotion morphing:
+//  - Zero dynamic `.shadow()` offscreen rasterization on the morphing cover
+//    (uses a fast zero-cost RadialGradient backing shadow instead).
+//  - Single unified Path + LinearGradient draw for all 64 bars (instead of 64 shaders).
+//  - Zero blur pass on bars (soft thin additive halo stroke only).
+//  - Single merged offscreen blur pass for Aura instead of two stacked Retina blurs.
 //
 
 import AppKit
 import SwiftUI
 
-// MARK: - Visualizer Styles (right-click the top-bar waveform button)
+// MARK: - Visualizer Styles (dual button capsule in the top bar)
 
 enum CircularVisualizerStyle: String, CaseIterable, Identifiable {
     case bars
     case aura
-    case auraMist
 
     var id: String { rawValue }
-
-    var isAura: Bool {
-        switch self {
-        case .aura, .auraMist: true
-        case .bars: false
-        }
-    }
-
-    var menuTitle: String {
-        switch self {
-        case .bars: "Cava Bars"
-        case .aura: "Aura"
-        case .auraMist: "Aura · Soft Mist"
-        }
-    }
-}
-
-// MARK: - Smooth Rounded-Square <-> Clean Circle Mask Shape
-
-private struct SoftCircleArtworkShape: Shape {
-    var morphProgress: Double // 0 = rounded square, 1 = clean circle
-    var cornerRadius: CGFloat = 14
-
-    var animatableData: Double {
-        get { morphProgress }
-        set { morphProgress = newValue }
-    }
-
-    private static let sampleCount = 160
-
-    private static func roundedRectRadius(at angle: Double, half: Double, cornerRadius cr: Double) -> Double {
-        let cx = abs(cos(angle))
-        let sy = abs(sin(angle))
-        let inner = max(0, half - cr)
-        let denom = max(cx, sy, 1e-6)
-        let hitX = cx / denom * half
-        let hitY = sy / denom * half
-        if hitX <= inner || hitY <= inner {
-            return half / denom
-        }
-        let proj = inner * (cx + sy)
-        let disc = proj * proj - (2.0 * inner * inner - cr * cr)
-        return disc >= 0 ? proj + sqrt(disc) : (half / denom)
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let t = max(0.0, min(1.0, morphProgress))
-        if t < 0.001 {
-            return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect)
-        }
-        if t > 0.999 {
-            return Circle().path(in: rect)
-        }
-        let midX = Double(rect.midX)
-        let midY = Double(rect.midY)
-        let half = Double(min(rect.width, rect.height)) * 0.5
-        let cr = min(Double(cornerRadius), half)
-
-        var path = Path()
-        for i in 0 ..< Self.sampleCount {
-            let angle = (Double(i) / Double(Self.sampleCount)) * Double.pi * 2.0
-            let rRect = Self.roundedRectRadius(at: angle, half: half, cornerRadius: cr)
-            let r = rRect + (half - rRect) * t
-            let pt = CGPoint(x: midX + cos(angle) * r, y: midY + sin(angle) * r)
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-        }
-        path.closeSubpath()
-        return path
-    }
 }
 
 // MARK: - HSB Color Helper
@@ -155,7 +86,7 @@ private struct SmoothSpring {
             velocity += accel * sub
             value += velocity * sub
         }
-        if abs(value - target) < 0.0015 && abs(velocity) < 0.005 {
+        if abs(value - target) < 0.001 && abs(velocity) < 0.004 {
             value = target
             velocity = 0
         }
@@ -171,14 +102,12 @@ private final class VisualizerRingDriver {
 
     private(set) var displayBars: [Double] = Array(repeating: 0, count: barCount)
     private(set) var smoothedHaloLevels: [Double] = Array(repeating: 0, count: barCount)
-    private(set) var silkHaloLevels: [Double] = Array(repeating: 0, count: barCount)
     private(set) var avgEnergy: Double = 0
     private(set) var presenceSpring = SmoothSpring(value: 0)
     private(set) var styleSpring = SmoothSpring(value: 0) // 0 = bars, 1 = aura
     private(set) var colorA = HSBColor(h: 0.56, s: 0.35, b: 0.80)
     private(set) var colorB = HSBColor(h: 0.61, s: 0.32, b: 0.78)
-    private(set) var lightMix: Double = 0.5 // 0 = dark backdrop (muted), 1 = light backdrop (brighter)
-    private(set) var lastAuraStyle: CircularVisualizerStyle = .aura
+    private(set) var lightMix: Double = 0.5
     private(set) var isSettled = true
 
     private var didSeedVisuals = false
@@ -207,27 +136,23 @@ private final class VisualizerRingDriver {
         }
         lastTimestamp = now
 
-        if style.isAura {
-            lastAuraStyle = style
-        }
-
         let targetPresence: Double = showRing ? 1.0 : 0.0
-        presenceSpring.step(target: targetPresence, dt: dt, stiffness: 185.0, damping: 27.2)
-
-        let targetStyle: Double = style.isAura ? 1.0 : 0.0
-        if showRing {
-            styleSpring.step(target: targetStyle, dt: dt, stiffness: 165.0, damping: 25.7)
-        } else {
-            styleSpring.value = targetStyle
-            styleSpring.velocity = 0
-        }
+        let targetStyle: Double = style == .aura ? 1.0 : 0.0
 
         if !didSeedVisuals {
+            presenceSpring = SmoothSpring(value: targetPresence)
+            styleSpring = SmoothSpring(value: targetStyle)
             colorA = targetColorA
             colorB = targetColorB
             lightMix = targetLightMix
             didSeedVisuals = true
         } else {
+            presenceSpring.step(target: targetPresence, dt: dt, stiffness: 185.0, damping: 27.2)
+            if showRing {
+                styleSpring.step(target: targetStyle, dt: dt, stiffness: 165.0, damping: 25.7)
+            } else {
+                styleSpring = SmoothSpring(value: targetStyle)
+            }
             let colorStep = 1.0 - exp(-dt / 0.28)
             colorA = colorA.blended(to: targetColorA, t: colorStep)
             colorB = colorB.blended(to: targetColorB, t: colorStep)
@@ -262,11 +187,6 @@ private final class VisualizerRingDriver {
             smoothedHaloLevels[i] = displayBars[i]
         }
         smoothCircular(&smoothedHaloLevels, passes: 2)
-
-        for i in 0 ..< n {
-            silkHaloLevels[i] = smoothedHaloLevels[i]
-        }
-        smoothCircular(&silkHaloLevels, passes: 1)
 
         let colorDist = colorA.distance(to: targetColorA) + colorB.distance(to: targetColorB) + abs(targetLightMix - lightMix)
         isSettled = (!showRing || !isPlaying)
@@ -338,7 +258,177 @@ private final class VisualizerRingDriver {
     }
 }
 
-// MARK: - Full-Screen Artwork with Continuous Luminance-Matched Glass Visualizer
+// MARK: - Animatable Size-Locked Visualizer Core
+
+private struct CircularVisualizerBody: View, Animatable {
+    var animatableSize: CGFloat
+    let driver: VisualizerRingDriver
+    let image: Image?
+    let artKey: String?
+    let primaryColor: Color
+    let targetA: HSBColor
+    let targetB: HSBColor
+    let targetLight: Double
+    let isPlaying: Bool
+    let visualizerEnabled: Bool
+    let style: CircularVisualizerStyle
+    let isAnimatingEnabled: Bool
+    let shouldRun: Bool
+
+    var animatableData: CGFloat {
+        get { animatableSize }
+        set { animatableSize = newValue }
+    }
+
+    var body: some View {
+        let liveSize = max(120, animatableSize)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldRun)) { context in
+            let _ = driver.step(
+                at: context.date.timeIntervalSinceReferenceDate,
+                showRing: visualizerEnabled,
+                isPlaying: isPlaying && isAnimatingEnabled,
+                style: style,
+                targetColorA: targetA,
+                targetColorB: targetB,
+                targetLightMix: targetLight,
+            )
+            // Capture value-type snapshots outside `Canvas` so SwiftUI's AttributeGraph
+            // sees changed inputs on every frame instead of comparing the same `driver`
+            // class pointer and stopping redraws once `p`/`sb`/`lm` settle.
+            let p = driver.ringPresence
+            let sb = driver.styleBlend
+            let lm = driver.lightMix
+            let bars = driver.displayBars
+            let auraLevels = driver.smoothedHaloLevels
+            let avgE = driver.avgEnergy
+            let colA = driver.colorA
+            let colB = driver.colorB
+            let canvasSide = liveSize * 1.56
+            let renderedSize = liveSize * (1.0 - 0.28 * CGFloat(p))
+            let artHalf = Double(renderedSize) * 0.5
+            let outerRadius = Double(liveSize) * 0.514
+            let cornerR = 14.0 + (Double(renderedSize) * 0.5 - 14.0) * p
+            let shape = RoundedRectangle(cornerRadius: CGFloat(cornerR), style: .continuous)
+
+            let darkShadowOp = 0.20 * (1.0 - sb) + 0.10 * sb
+            let lightShadowOp = 0.28 * (1.0 - sb) + 0.16 * sb
+            let circleShadowOp = darkShadowOp + (lightShadowOp - darkShadowOp) * lm
+            let activeShadowOpacity = 0.42 * (1.0 - p) + circleShadowOp * p
+            let rimOpacity = (0.14 + 0.10 * lm) * p
+
+            ZStack {
+                // Square-mode glow halo (fades out cleanly as circle blooms)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: primaryColor.opacity(0.75), location: 0.0),
+                                .init(color: primaryColor.opacity(0.28), location: 0.52),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: liveSize * 0.72,
+                        ),
+                    )
+                    .frame(width: liveSize * 1.44, height: liveSize * 1.44)
+                    .opacity(0.46 * (1.0 - p))
+                    .allowsHitTesting(false)
+
+                Canvas { ctx, cSize in
+                    guard p > 0.004 else { return }
+                    let center = CGPoint(x: cSize.width * 0.5, y: cSize.height * 0.5)
+
+                    if sb < 0.996 {
+                        let barAlpha = (1.0 - sb) * p
+                        let barReach = 1.0 - 0.35 * sb
+                        CircularVisualizerArtwork.drawGlassBars(
+                            in: &ctx,
+                            center: center,
+                            artHalf: artHalf,
+                            outerRadius: outerRadius,
+                            bars: bars,
+                            presence: p,
+                            alpha: barAlpha,
+                            reachScale: barReach,
+                            lightMix: lm,
+                            colorA: colA,
+                            colorB: colB,
+                        )
+                    }
+                    if sb > 0.004 {
+                        let auraAlpha = sb * p
+                        let auraReach = 0.50 + 0.50 * sb
+                        CircularVisualizerArtwork.drawGlassAura(
+                            in: &ctx,
+                            center: center,
+                            artHalf: artHalf,
+                            outerRadius: outerRadius,
+                            levels: auraLevels,
+                            avgEnergy: avgE,
+                            presence: p,
+                            alpha: auraAlpha,
+                            reachScale: auraReach,
+                            lightMix: lm,
+                            colorA: colA,
+                            colorB: colB,
+                        )
+                    }
+                }
+                .frame(width: canvasSide, height: canvasSide)
+                .allowsHitTesting(false)
+
+                // Zero-cost soft radial shadow behind the cover (replaces dynamic `.shadow()` offscreen
+                // Gaussian blur that stalled frame times during Square <-> Circle morphing!).
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: .black.opacity(activeShadowOpacity), location: 0.55),
+                                .init(color: .black.opacity(activeShadowOpacity * 0.38), location: 0.78),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: renderedSize * 0.68,
+                        ),
+                    )
+                    .frame(width: renderedSize * 1.36, height: renderedSize * 1.36)
+                    .offset(y: 12 * (1.0 - CGFloat(p)))
+                    .allowsHitTesting(false)
+
+                Group {
+                    ZStack {
+                        if let image {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            Color.white.opacity(0.085)
+                        }
+                    }
+                    .id(artKey ?? "empty")
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.42), value: artKey)
+                }
+                .frame(width: renderedSize, height: renderedSize)
+                .clipShape(shape)
+                .overlay {
+                    shape
+                        .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0)
+                        .allowsHitTesting(false)
+                }
+                .scaleEffect(isPlaying ? 1.0 : 0.95)
+                .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
+            }
+        }
+        .frame(width: liveSize, height: liveSize)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Full-Screen Artwork with Crisp Adaptive Bars & Airy Aura
 
 struct CircularVisualizerArtwork: View {
     let image: Image?
@@ -354,141 +444,26 @@ struct CircularVisualizerArtwork: View {
     @State private var isSettling = false
     @State private var settleTask: Task<Void, Never>?
 
-    private var primaryColor: Color { palette.first ?? .white }
-
     var body: some View {
         let shouldRun = isAnimatingEnabled && ((visualizerEnabled && isPlaying) || isSettling)
-        let canvasSide = size * 1.66
         let (targetA, targetB) = Self.pickAnalogousHuePair(from: palette)
         let targetLight = Self.computeBackdropLightness(from: palette)
 
-        ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldRun)) { context in
-                let _ = driver.step(
-                    at: context.date.timeIntervalSinceReferenceDate,
-                    showRing: visualizerEnabled,
-                    isPlaying: isPlaying && isAnimatingEnabled,
-                    style: style,
-                    targetColorA: targetA,
-                    targetColorB: targetB,
-                    targetLightMix: targetLight,
-                )
-                let p = driver.ringPresence
-                let sb = driver.styleBlend
-                let lm = driver.lightMix // Continuous: 0 = dark (muted), 1 = light (brighter)
-                let renderedSize = size * (1.0 - 0.28 * CGFloat(p))
-                let artHalf = Double(renderedSize) * 0.5
-                let outerRadius = Double(size) * 0.514
-                let bars = driver.displayBars
-                let useSilkMist = (driver.lastAuraStyle == .auraMist)
-                let auraLevels = useSilkMist ? driver.silkHaloLevels : driver.smoothedHaloLevels
-                let colA = driver.colorA
-                let colB = driver.colorB
-                let avgE = driver.avgEnergy
-
-                ZStack {
-                    Canvas { ctx, cSize in
-                        guard p > 0.004 else { return }
-                        let center = CGPoint(x: cSize.width * 0.5, y: cSize.height * 0.5)
-
-                        if sb < 0.996 {
-                            let barAlpha = (1.0 - sb) * p
-                            let barReach = 1.0 - 0.35 * sb
-                            Self.drawGlassBars(
-                                in: &ctx,
-                                center: center,
-                                artHalf: artHalf,
-                                outerRadius: outerRadius,
-                                bars: bars,
-                                presence: p,
-                                alpha: barAlpha,
-                                reachScale: barReach,
-                                lightMix: lm,
-                                colorA: colA,
-                                colorB: colB,
-                            )
-                        }
-                        if sb > 0.004 {
-                            let auraAlpha = sb * p
-                            let auraReach = 0.50 + 0.50 * sb
-                            Self.drawGlassAura(
-                                isSoftMist: useSilkMist,
-                                in: &ctx,
-                                center: center,
-                                artHalf: artHalf,
-                                outerRadius: outerRadius,
-                                levels: auraLevels,
-                                avgEnergy: avgE,
-                                presence: p,
-                                alpha: auraAlpha,
-                                reachScale: auraReach,
-                                lightMix: lm,
-                                colorA: colA,
-                                colorB: colB,
-                            )
-                        }
-                    }
-                    .frame(width: canvasSide, height: canvasSide)
-                    .allowsHitTesting(false)
-
-                    // Calm square-mode glow (smoothly fades out as circle blooms)
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                stops: [
-                                    .init(color: primaryColor.opacity(0.75), location: 0.0),
-                                    .init(color: primaryColor.opacity(0.28), location: 0.52),
-                                    .init(color: .clear, location: 1.0),
-                                ],
-                                center: .center,
-                                startRadius: 0,
-                                endRadius: size * 0.72,
-                            ),
-                        )
-                        .frame(width: size * 1.44, height: size * 1.44)
-                        .opacity(0.46 * (1.0 - p))
-                        .allowsHitTesting(false)
-
-                    // Gentle centered shadow: softer on dark, slightly firmer on bright covers so edges read cleanly.
-                    let darkShadowOp = 0.16 * (1.0 - sb) + 0.08 * sb
-                    let lightShadowOp = 0.26 * (1.0 - sb) + 0.16 * sb
-                    let circleShadowOp = darkShadowOp + (lightShadowOp - darkShadowOp) * lm
-                    let activeShadowOpacity = 0.42 * (1.0 - p) + circleShadowOp * p
-                    let rimOpacity = (0.14 + 0.10 * lm) * p
-
-                    Group {
-                        if let image {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } else {
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(.white.opacity(0.085))
-                        }
-                    }
-                    .id(artKey ?? "empty")
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    .frame(width: renderedSize, height: renderedSize)
-                    .clipShape(SoftCircleArtworkShape(morphProgress: p, cornerRadius: 14))
-                    .animation(.easeInOut(duration: 0.55), value: artKey)
-                    .shadow(
-                        color: .black.opacity(activeShadowOpacity),
-                        radius: 13 - 2 * CGFloat(sb * p),
-                        x: 0,
-                        y: 12 * (1.0 - CGFloat(p)),
-                    )
-                    .overlay {
-                        SoftCircleArtworkShape(morphProgress: p, cornerRadius: 14)
-                            .stroke(Color.white.opacity(rimOpacity), lineWidth: 1.0)
-                            .allowsHitTesting(false)
-                    }
-                    .scaleEffect(isPlaying ? 1.0 : 0.95)
-                    .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .allowsHitTesting(false)
+        CircularVisualizerBody(
+            animatableSize: size,
+            driver: driver,
+            image: image,
+            artKey: artKey,
+            primaryColor: palette.first ?? .white,
+            targetA: targetA,
+            targetB: targetB,
+            targetLight: targetLight,
+            isPlaying: isPlaying,
+            visualizerEnabled: visualizerEnabled,
+            style: style,
+            isAnimatingEnabled: isAnimatingEnabled,
+            shouldRun: shouldRun,
+        )
         .onChange(of: visualizerEnabled) { _, _ in kickSettleWindow() }
         .onChange(of: isPlaying) { _, _ in kickSettleWindow() }
         .onChange(of: style) { _, _ in kickSettleWindow() }
@@ -516,9 +491,9 @@ struct CircularVisualizerArtwork: View {
         }
     }
 
-    // MARK: - Cava Bars (Dark = muted & calm, Light = brighter & crisp so it never merges)
+    // MARK: - Cava Bars (single unified Path + gradient — zero offscreen blur, 120fps)
 
-    private static func drawGlassBars(
+    fileprivate static func drawGlassBars(
         in ctx: inout GraphicsContext,
         center: CGPoint,
         artHalf: Double,
@@ -539,81 +514,61 @@ struct CircularVisualizerArtwork: View {
         let footR = artHalf * 0.88
         let half = count / 2
 
-        // Crisp optical contrast without washing out on dark colors or vanishing on bright covers:
-        // dark-colored (0) -> balanced, harmonious tinted glass (bri 0.78..0.88, strong readable body)
-        // white/bright (1) -> bright crisp frosted pearl (bri 0.96..1.00, firm readable contrast)
         let satCap = 0.38 + (0.12 - 0.38) * lightMix
         let rootBri = 0.78 + (0.96 - 0.78) * lightMix
         let tipBri = 0.88 + (1.00 - 0.88) * lightMix
-        let glowBlur = CGFloat(4.8 + (5.8 - 4.8) * lightMix)
-        let glowOpacity = (0.24 + (0.34 - 0.24) * lightMix) * alpha
-        let mainAlpha = (0.92 + (1.00 - 0.92) * lightMix) * alpha
+        let glowOpacity = (0.11 + (0.16 - 0.11) * lightMix) * alpha
+        let mainAlpha = (0.86 + (0.96 - 0.86) * lightMix) * alpha
         let subtleVerticalShift = 0.45 * (1.0 - 0.5 * lightMix)
 
         let baseTone = colorA.with(saturation: min(satCap, colorA.s * (0.50 - 0.26 * lightMix)), brightness: rootBri)
         let altTone = colorB.with(saturation: min(satCap, colorB.s * (0.46 - 0.24 * lightMix)), brightness: tipBri)
 
-        ctx.drawLayer { layer in
-            layer.blendMode = .plusLighter
-            layer.addFilter(.blur(radius: glowBlur))
-            layer.opacity = glowOpacity
-            for i in 0 ..< count {
-                let distFromBottom = i < half ? Double(i) : Double(count - 1 - i)
-                let t = distFromBottom / Double(max(1, half - 1))
-                let angle = Double.pi * 0.5 - (Double(i) + 0.5) / Double(count) * Double.pi * 2.0
-                let restTipR = min(maxTipR, artHalf + restingBase)
-                let available = max(8.0, maxTipR - restTipR)
-                let targetTipR = restTipR + available * min(1.0, bars[i] * (1.0 - 0.10 * t)) * reachScale
-                let drawnTipR = artHalf + (targetTipR - artHalf) * presence
-                guard drawnTipR > footR + 0.5 else { continue }
-
-                let cosA = cos(angle), sinA = sin(angle)
-                var bar = Path()
-                bar.move(to: CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR)))
-                bar.addLine(to: CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR)))
-                let col = baseTone.blended(to: altTone, t: t * subtleVerticalShift).color()
-                layer.stroke(bar, with: .color(col), style: StrokeStyle(lineWidth: CGFloat(barWidth), lineCap: .round))
-            }
+        var unifiedPath = Path()
+        for i in 0 ..< count {
+            let distFromBottom = i < half ? Double(i) : Double(count - 1 - i)
+            let t = distFromBottom / Double(max(1, half - 1))
+            let angle = Double.pi * 0.5 - (Double(i) + 0.5) / Double(count) * Double.pi * 2.0
+            let restTipR = min(maxTipR, artHalf + restingBase)
+            let available = max(8.0, maxTipR - restTipR)
+            let targetTipR = restTipR + available * min(1.0, bars[i] * (1.0 - 0.10 * t)) * reachScale
+            let drawnTipR = artHalf + (targetTipR - artHalf) * presence
+            guard drawnTipR > footR + 0.5 else { continue }
+            let cosA = cos(angle), sinA = sin(angle)
+            unifiedPath.move(to: CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR)))
+            unifiedPath.addLine(to: CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR)))
         }
 
-        // Main bar body uses normal blend for rock-solid predictable contrast on both dark-blue
-        // and bright/white covers (the glow layer behind stays additive `.plusLighter`).
-        ctx.drawLayer { layer in
-            layer.opacity = mainAlpha
-            for i in 0 ..< count {
-                let distFromBottom = i < half ? Double(i) : Double(count - 1 - i)
-                let t = distFromBottom / Double(max(1, half - 1))
-                let angle = Double.pi * 0.5 - (Double(i) + 0.5) / Double(count) * Double.pi * 2.0
-                let restTipR = min(maxTipR, artHalf + restingBase)
-                let available = max(8.0, maxTipR - restTipR)
-                let targetTipR = restTipR + available * min(1.0, bars[i] * (1.0 - 0.10 * t)) * reachScale
-                let drawnTipR = artHalf + (targetTipR - artHalf) * presence
-                guard drawnTipR > footR + 0.5 else { continue }
+        let topY = center.y - CGFloat(outerRadius)
+        let botY = center.y + CGFloat(outerRadius)
+        let topCol = baseTone.blended(to: altTone, t: subtleVerticalShift).with(brightness: tipBri).color()
+        let botCol = baseTone.with(brightness: rootBri).color()
+        let barGrad = Gradient(colors: [topCol, botCol])
 
-                let cosA = cos(angle), sinA = sin(angle)
-                let startPt = CGPoint(x: center.x + CGFloat(cosA * footR), y: center.y + CGFloat(sinA * footR))
-                let endPt = CGPoint(x: center.x + CGFloat(cosA * drawnTipR), y: center.y + CGFloat(sinA * drawnTipR))
-                var bar = Path()
-                bar.move(to: startPt)
-                bar.addLine(to: endPt)
+        // Fast zero-blur additive halo stroke (1 draw call instead of a full-screen Metal blur!).
+        var haloCtx = ctx
+        haloCtx.blendMode = .plusLighter
+        haloCtx.opacity = glowOpacity
+        haloCtx.stroke(
+            unifiedPath,
+            with: .linearGradient(barGrad, startPoint: CGPoint(x: center.x, y: topY), endPoint: CGPoint(x: center.x, y: botY)),
+            style: StrokeStyle(lineWidth: CGFloat(barWidth + 3.2), lineCap: .round),
+        )
 
-                let tone = baseTone.blended(to: altTone, t: t * subtleVerticalShift)
-                let op = (0.72 + 0.10 * lightMix) + (0.24 + 0.04 * lightMix) * bars[i]
-                let root = tone.with(brightness: rootBri).color(opacity: min(1.0, op * 0.90))
-                let tip = tone.with(brightness: tipBri).color(opacity: min(1.0, op))
-                layer.stroke(
-                    bar,
-                    with: .linearGradient(Gradient(colors: [root, tip]), startPoint: startPt, endPoint: endPt),
-                    style: StrokeStyle(lineWidth: CGFloat(barWidth), lineCap: .round),
-                )
-            }
-        }
+        // Single unified crisp bar stroke on a local context copy so `ctx.opacity`
+        // never leaks into `drawGlassAura` during Bars <-> Aura cross-morphing.
+        var barCtx = ctx
+        barCtx.opacity = mainAlpha
+        barCtx.stroke(
+            unifiedPath,
+            with: .linearGradient(barGrad, startPoint: CGPoint(x: center.x, y: topY), endPoint: CGPoint(x: center.x, y: botY)),
+            style: StrokeStyle(lineWidth: CGFloat(barWidth), lineCap: .round),
+        )
     }
 
-    // MARK: - Aura (Dark = muted calm glow, Light = brighter clean pearl sheen)
+    // MARK: - Aura (single merged Metal blur pass)
 
-    private static func drawGlassAura(
-        isSoftMist: Bool,
+    fileprivate static func drawGlassAura(
         in ctx: inout GraphicsContext,
         center: CGPoint,
         artHalf: Double,
@@ -629,14 +584,11 @@ struct CircularVisualizerArtwork: View {
     ) {
         let count = VisualizerRingDriver.barCount
         let maxRadialBudget = max(16.0, outerRadius - artHalf)
-        let idleRatio = isSoftMist ? 0.11 : 0.09
-        let powerExp = isSoftMist ? 0.98 : 0.95
-        let gain = isSoftMist ? 1.08 : 1.14
-        let idlePad = max(3.5, maxRadialBudget * idleRatio)
+        let idlePad = max(3.5, maxRadialBudget * 0.09)
         let reach = max(16.0, maxRadialBudget - idlePad)
 
         var blob = Path()
-        let samplesPerSeg = 4
+        let samplesPerSeg = 2
         for seg in 0 ..< count {
             let l0 = levels[(seg + count - 1) % count]
             let l1 = levels[seg]
@@ -654,7 +606,7 @@ struct CircularVisualizerArtwork: View {
                     ),
                 )
                 let angle = Double.pi * 0.5 - ((Double(seg) + t + 0.5) / Double(count)) * Double.pi * 2.0
-                let shaped = min(1.0, pow(interp, powerExp) * gain)
+                let shaped = min(1.0, pow(interp, 0.95) * 1.14)
                 let r = artHalf + (idlePad + shaped * reach * reachScale) * presence
                 let pt = CGPoint(x: center.x + CGFloat(cos(angle) * r), y: center.y + CGFloat(sin(angle) * r))
                 if seg == 0 && s == 0 {
@@ -670,40 +622,37 @@ struct CircularVisualizerArtwork: View {
         let botY = center.y + CGFloat(outerRadius)
         let brightPeak = min(1.0, 0.56 + 0.44 * avgEnergy)
 
-        // Strong, airy backlit glow clearly visible on both dark-colored and bright/white covers:
         let outerBri = 0.78 + (1.00 - 0.78) * lightMix
         let innerBri = 0.88 + (1.00 - 0.88) * lightMix
         let satCap = 0.36 + (0.12 - 0.36) * lightMix
-        let outerOp = (isSoftMist ? 0.30 : 0.34) + (isSoftMist ? 0.12 : 0.12) * lightMix
-        let innerOp = (isSoftMist ? 0.38 : 0.44) + (isSoftMist ? 0.16 : 0.18) * lightMix
-        let outerBlur = isSoftMist ? max(9.5, outerRadius * 0.055) : max(6.8, outerRadius * 0.040)
-        let innerBlur = isSoftMist ? max(3.2, outerRadius * 0.019) : max(2.1, outerRadius * 0.013)
+        let outerOp = 0.38 + 0.12 * lightMix
+        let innerOp = 0.48 + 0.18 * lightMix
+        let mergedBlur = max(4.2, outerRadius * 0.025)
 
         let colBot = colorA.with(saturation: min(satCap, colorA.s * (0.52 - 0.28 * lightMix)), brightness: outerBri)
         let colTop = colorB.with(saturation: min(satCap, colorB.s * (0.48 - 0.26 * lightMix)), brightness: min(1.0, outerBri + 0.04))
         let colMid = colBot.blended(to: colTop, t: 0.5)
-        let auraGrad = Gradient(colors: [colTop.color(), colMid.color(), colBot.color()])
+        let auraGrad = Gradient(colors: [
+            colTop.color(opacity: outerOp),
+            colMid.color(opacity: outerOp),
+            colBot.color(opacity: outerOp),
+        ])
         let innerTint = colorA.with(saturation: min(satCap * 0.78, colorA.s * (0.40 - 0.22 * lightMix)), brightness: innerBri)
 
         ctx.drawLayer { layer in
             layer.blendMode = .plusLighter
-            layer.addFilter(.blur(radius: outerBlur))
-            layer.opacity = (outerOp * brightPeak) * alpha
+            layer.addFilter(.blur(radius: mergedBlur))
+            layer.opacity = brightPeak * alpha
             layer.fill(
                 blob,
                 with: .linearGradient(auraGrad, startPoint: CGPoint(x: center.x, y: topY), endPoint: CGPoint(x: center.x, y: botY)),
             )
-        }
-        ctx.drawLayer { layer in
-            layer.blendMode = .plusLighter
-            layer.addFilter(.blur(radius: innerBlur))
-            layer.opacity = (innerOp * brightPeak) * alpha
             layer.fill(
                 blob,
                 with: .radialGradient(
                     Gradient(colors: [
-                        Color.white.opacity(0.38 + 0.44 * lightMix),
-                        innerTint.color(opacity: 0.42 + 0.14 * lightMix),
+                        Color.white.opacity((0.38 + 0.44 * lightMix) * innerOp),
+                        innerTint.color(opacity: (0.42 + 0.14 * lightMix) * innerOp),
                         innerTint.color(opacity: 0.0),
                     ]),
                     center: center,
@@ -729,12 +678,10 @@ struct CircularVisualizerArtwork: View {
         guard weightSum > 0 else { return 0.5 }
         let raw = lumaSum / weightSum
         let t = max(0.0, min(1.0, (raw - 0.18) / (0.46 - 0.18)))
-        // Slightly convex curve keeps dark-colored backdrops firmly muted/tinted while giving
-        // genuinely bright/white gradients an extra luminous boost.
         return pow(t * t * (3.0 - 2.0 * t), 1.35)
     }
 
-    // MARK: - Analogous Hue Pair Picker (hue only; brightness/saturation scale continuously above)
+    // MARK: - Analogous Hue Pair Picker
 
     private static func pickAnalogousHuePair(from palette: [Color]) -> (HSBColor, HSBColor) {
         let hsbs = palette.map { HSBColor.from($0) }

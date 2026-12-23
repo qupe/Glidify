@@ -34,6 +34,7 @@ struct FullScreenPlayerView: View {
     @State private var activeMode: FullScreenPlayerMode = .lyrics
     @State private var lastNonTimerMode: FullScreenPlayerMode = .lyrics
     @State private var didInitializeMode = false
+    @State private var didCompleteFirstLayout = false
     @State private var mountedModes: Set<FullScreenPlayerMode> = []
 
     private let lyricsStore = LyricsStore.shared
@@ -97,11 +98,13 @@ struct FullScreenPlayerView: View {
     var body: some View {
         let _ = PerfProbe.recordRender("FullScreenPlayerView")
         GeometryReader { geometry in
+            if geometry.size.width > 1 && geometry.size.height > 1 {
             let s = UIScaleState.shared.scale
             let isWideEnoughForSplit = geometry.size.width >= 760
-            let effectiveMode: FullScreenPlayerMode = (activeMode == .lyrics && (!hasLyricsForTrack || !isWideEnoughForSplit))
+            let currentMode: FullScreenPlayerMode = didInitializeMode ? activeMode : (showLyrics ? .lyrics : .artwork)
+            let effectiveMode: FullScreenPlayerMode = (currentMode == .lyrics && (!hasLyricsForTrack || !isWideEnoughForSplit))
                 ? .artwork
-                : activeMode
+                : currentMode
             let lyricsVisible = (effectiveMode == .lyrics && hasLyricsForTrack && isWideEnoughForSplit)
             let isEqualizerMode = (effectiveMode == .equalizer)
             let isSleepTimerMode = (effectiveMode == .sleepTimer)
@@ -189,7 +192,12 @@ struct FullScreenPlayerView: View {
                 HStack(spacing: showRightPane ? columnSpacing : 0) {
                     VStack(spacing: 0) {
                         Spacer(minLength: 28)
-                        playerColumn(artSize: artSize, palette: activePalette)
+                        playerColumn(
+                            artSize: artSize,
+                            image: activeImage,
+                            artKey: cachedArtURL ?? instant?.key,
+                            palette: activePalette,
+                        )
                         Spacer(minLength: 24)
                     }
                     .frame(maxWidth: showRightPane ? artSize + 40 : .infinity)
@@ -231,13 +239,26 @@ struct FullScreenPlayerView: View {
             }
             .animation(.spring(response: 0.38, dampingFraction: 0.86), value: effectiveMode)
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .overlay(alignment: .topTrailing) {
+                topControls
+                    .padding(.top, windowState.isNativeFullScreen ? 24 : 18)
+                    .padding(.trailing, 20)
+            }
+            .transaction { tx in
+                if !didCompleteFirstLayout {
+                    tx.animation = nil
+                }
+            }
+            .onAppear {
+                if !didCompleteFirstLayout {
+                    DispatchQueue.main.async {
+                        didCompleteFirstLayout = true
+                    }
+                }
+            }
+            }
         }
         .ignoresSafeArea()
-        .overlay(alignment: .topTrailing) {
-            topControls
-                .padding(.top, windowState.isNativeFullScreen ? 24 : 18)
-                .padding(.trailing, 20)
-        }
         // Hidden Esc shortcut handler: leaves Sleep Timer first before exiting full screen.
         .background {
             Button("") {
@@ -342,11 +363,16 @@ struct FullScreenPlayerView: View {
 
     // MARK: - Player Column
 
-    private func playerColumn(artSize: CGFloat, palette activePalette: [Color]) -> some View {
+    private func playerColumn(
+        artSize: CGFloat,
+        image activeImage: Image?,
+        artKey activeArtKey: String?,
+        palette activePalette: [Color],
+    ) -> some View {
         VStack(spacing: 24) {
             CircularVisualizerArtwork(
-                image: cachedArtImage,
-                artKey: cachedArtURL,
+                image: activeImage,
+                artKey: activeArtKey,
                 size: artSize,
                 palette: activePalette,
                 isPlaying: effectiveIsPlaying,
