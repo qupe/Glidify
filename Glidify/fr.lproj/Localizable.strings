@@ -807,3 +807,12 @@
 "preferences.language.restart" = "Redémarrer";
 "preferences.language.system" = "Langue du système";
 "preferences.language.auto_short" = "Auto";
+
+/* Status Hints Banner */
+"status_banner.offline.title" = "Aucune connexion Internet";
+"status_banner.offline.message" = "Vérifiez le Wi-Fi ou le VPN — Glidify se reconnectera automatiquement.";
+"status_banner.soloist.title" = "Lecture locale indisponible (Soloist)";
+"status_banner.retrying" = "Nouvel essai…";
+"status_banner.audio.title" = "Accès à l’enregistrement audio système requis";
+"status_banner.audio.message" = "Autorisez l’accès dans Réglages Système pour l’égaliseur et le visualiseur.";
+"status_banner.audio.open_settings" = "Réglages Système";

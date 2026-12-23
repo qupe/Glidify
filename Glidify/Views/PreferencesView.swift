@@ -161,13 +161,23 @@ private struct SettingsTabBar: View {
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.88) : Color.secondary))
+                    .foregroundStyle(
+                        isSelected
+                            ? (colorScheme == .dark ? Color.primary : Color(red: 0.08, green: 0.08, blue: 0.09))
+                            : (isHovered ? Color.primary.opacity(0.90) : (colorScheme == .dark ? Color.secondary : Color(red: 0.33, green: 0.33, blue: 0.36))),
+                    )
                     .padding(.horizontal, 11)
                     .frame(height: 29)
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.white)
+                                .overlay {
+                                    if colorScheme != .dark {
+                                        Capsule().strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5)
+                                    }
+                                }
+                                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 2.5, y: 1)
                                 .matchedGeometryEffect(id: "activeSettingsTab", in: tabNamespace)
                         } else if isHovered {
                             Capsule()
@@ -196,18 +206,28 @@ struct SettingsGlassCapsuleSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
         if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
-            content
-                .glassEffect(.regular, in: .capsule)
+            if isDark {
+                content
+                    .glassEffect(.regular, in: .capsule)
+            } else {
+                content
+                    .glassEffect(.regular.tint(Color.black.opacity(0.045)), in: .capsule)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5),
+                    )
+            }
         } else {
             content
                 .background(
                     Capsule()
-                        .fill(.ultraThinMaterial)
+                        .fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(red: 0.93, green: 0.93, blue: 0.95).opacity(0.92)))
                         .overlay(
                             Capsule()
                                 .strokeBorder(
-                                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                                    isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.11),
                                     lineWidth: 0.75,
                                 ),
                         ),
@@ -220,18 +240,28 @@ private struct SettingsGlassCircleSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
         if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
-            content
-                .glassEffect(.regular, in: .circle)
+            if isDark {
+                content
+                    .glassEffect(.regular, in: .circle)
+            } else {
+                content
+                    .glassEffect(.regular.tint(Color.black.opacity(0.045)), in: .circle)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5),
+                    )
+            }
         } else {
             content
                 .background(
                     Circle()
-                        .fill(.ultraThinMaterial)
+                        .fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(red: 0.93, green: 0.93, blue: 0.95).opacity(0.92)))
                         .overlay(
                             Circle()
                                 .strokeBorder(
-                                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                                    isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.11),
                                     lineWidth: 0.75,
                                 ),
                         ),
@@ -273,13 +303,18 @@ struct SettingsCard<Content: View, Trailing: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.032))
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.045) : Color.white.opacity(0.92))
                     .overlay(
                         RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08),
+                                colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.09),
                                 lineWidth: 0.75,
                             ),
+                    )
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0 : 0.04),
+                        radius: 4,
+                        y: 1,
                     ),
             )
 
@@ -486,45 +521,78 @@ struct SettingsCapsuleButtonStyle: ButtonStyle {
         let isDark = colorScheme == .dark
         let pressed = configuration.isPressed
         let hovering = isHovering && isEnabled
-        let baseWash = isDark ? Color.white : Color.black
+        let primaryGraphite = Color(red: 0.11, green: 0.11, blue: 0.13) // #1D1D22 (16.79:1 with white)
 
-        // Matches AppKitDetailHeaderView's Play (playWash/playHoverWash) and Shuffle/Add to Library (clear/hoverWash).
+        // macOS Light Mode guidelines: ONE clear focal primary CTA (graphite + white text),
+        // secondary buttons stay elevated crisp white with hairline border & subtle micro-shadow.
         let wash: Color = switch role {
         case .primary:
-            baseWash.opacity(pressed ? (isDark ? 0.30 : 0.20) : (hovering ? (isDark ? 0.24 : 0.15) : (isDark ? 0.16 : 0.10)))
+            if isDark {
+                Color.white.opacity(pressed ? 0.30 : (hovering ? 0.24 : 0.16))
+            } else {
+                pressed ? Color(red: 0.06, green: 0.06, blue: 0.08) : (hovering ? Color(red: 0.17, green: 0.17, blue: 0.20) : primaryGraphite)
+            }
         case .secondary:
             if isActive {
-                baseWash.opacity(pressed ? (isDark ? 0.28 : 0.18) : (hovering ? (isDark ? 0.22 : 0.14) : (isDark ? 0.16 : 0.10)))
+                if isDark {
+                    Color.white.opacity(pressed ? 0.28 : (hovering ? 0.22 : 0.16))
+                } else {
+                    pressed ? Color(red: 0.06, green: 0.06, blue: 0.08) : (hovering ? Color(red: 0.17, green: 0.17, blue: 0.20) : primaryGraphite)
+                }
+            } else if isDark {
+                pressed ? Color.white.opacity(0.14) : (hovering ? Color.white.opacity(0.08) : .clear)
             } else {
-                pressed
-                    ? baseWash.opacity(isDark ? 0.14 : 0.09)
-                    : (hovering ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear)
+                pressed ? Color(red: 0.89, green: 0.89, blue: 0.91) : (hovering ? Color(red: 0.95, green: 0.95, blue: 0.97) : Color.white.opacity(0.94))
             }
         case .destructive:
-            Color.red.opacity(pressed ? 0.22 : (hovering ? 0.15 : 0.06))
+            Color.red.opacity(pressed ? (isDark ? 0.22 : 0.18) : (hovering ? (isDark ? 0.15 : 0.12) : (isDark ? 0.06 : 0.07)))
         }
 
         let fg: Color = switch role {
-        case .primary, .secondary:
-            .primary
+        case .primary:
+            isDark ? .primary : .white
+        case .secondary:
+            if isDark {
+                .primary
+            } else {
+                isActive ? .white : Color(red: 0.08, green: 0.08, blue: 0.09)
+            }
         case .destructive:
-            isDark ? Color.red.opacity(0.95) : Color.red.opacity(0.88)
+            isDark ? Color.red.opacity(0.95) : Color(red: 0.725, green: 0.11, blue: 0.11) // #B91C1C (5.73:1)
         }
 
-        configuration.label
+        let baseLabel = configuration.label
             .foregroundStyle(fg)
             .padding(.horizontal, size.horizontalPadding)
             .frame(height: size.height)
             .background(Capsule().fill(wash))
-            .modifier(SettingsGlassCapsuleSurface())
-            .contentShape(.capsule)
-            .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(isEnabled ? (pressed ? 0.96 : (hovering ? 1.04 : 1.0)) : 1.0)
-            .focusable(false)
-            .focusEffectDisabled()
-            .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
-            .animation(.easeOut(duration: 0.10), value: pressed)
+
+        Group {
+            if isDark {
+                baseLabel
+                    .modifier(SettingsGlassCapsuleSurface())
+            } else {
+                let borderColor: Color = switch role {
+                case .primary:
+                    Color.black.opacity(0.18)
+                case .secondary:
+                    isActive ? Color.black.opacity(0.18) : Color.black.opacity(hovering ? 0.18 : 0.12)
+                case .destructive:
+                    Color.red.opacity(0.24)
+                }
+                baseLabel
+                    .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.65))
+                    .shadow(color: Color.black.opacity(role == .destructive ? 0 : 0.06), radius: 2.5, y: 1)
+            }
+        }
+        .contentShape(.capsule)
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .scaleEffect(isEnabled ? (pressed ? 0.96 : (hovering ? 1.025 : 1.0)) : 1.0)
+        .focusable(false)
+        .focusEffectDisabled()
+        .onHover { isHovering = $0 }
+        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
+        .animation(.easeOut(duration: 0.10), value: pressed)
     }
 }
 
@@ -545,17 +613,41 @@ struct SettingsLinkCapsule: View {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 9.5, weight: .bold))
             }
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(isDark ? Color.primary : Color(red: 0.08, green: 0.08, blue: 0.09))
             .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(Capsule().fill(isHovering ? baseWash.opacity(isDark ? 0.08 : 0.05) : .clear))
-            .modifier(SettingsGlassCapsuleSurface())
-            .scaleEffect(isHovering ? 1.04 : 1.0)
+            .background(
+                Capsule().fill(
+                    isDark
+                        ? (isHovering ? baseWash.opacity(0.08) : .clear)
+                        : (isHovering ? Color(red: 0.95, green: 0.95, blue: 0.97) : Color.white.opacity(0.94)),
+                ),
+            )
+            .modifier(SettingsLinkCapsuleSurface(isDark: isDark, isHovering: isHovering))
+            .scaleEffect(isHovering ? 1.025 : 1.0)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
+    }
+}
+
+private struct SettingsLinkCapsuleSurface: ViewModifier {
+    let isDark: Bool
+    let isHovering: Bool
+
+    func body(content: Content) -> some View {
+        if isDark {
+            content.modifier(SettingsGlassCapsuleSurface())
+        } else {
+            content
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.black.opacity(isHovering ? 0.18 : 0.12), lineWidth: 0.65),
+                )
+                .shadow(color: Color.black.opacity(0.06), radius: 2.5, y: 1)
+        }
     }
 }
 
@@ -643,14 +735,24 @@ private struct SettingsPillPicker<T: Hashable>: View {
                 } label: {
                     title(option)
                         .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.88) : Color.secondary))
+                        .foregroundStyle(
+                            isSelected
+                                ? (colorScheme == .dark ? Color.primary : Color(red: 0.08, green: 0.08, blue: 0.09))
+                                : (isHovered ? Color.primary.opacity(0.90) : (colorScheme == .dark ? Color.secondary : Color(red: 0.33, green: 0.33, blue: 0.36))),
+                        )
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .frame(height: 23)
                         .background {
                             if isSelected {
                                 Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.white)
+                                    .overlay {
+                                        if colorScheme != .dark {
+                                            Capsule().strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5)
+                                        }
+                                    }
+                                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 2.5, y: 1)
                                     .matchedGeometryEffect(id: "selectedPill", in: pillNamespace)
                             } else if isHovered {
                                 Capsule()

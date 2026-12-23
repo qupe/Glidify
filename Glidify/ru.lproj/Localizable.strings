@@ -807,3 +807,12 @@
 "preferences.language.restart" = "Перезапустить";
 "preferences.language.system" = "Системный язык";
 "preferences.language.auto_short" = "Авто";
+
+/* Status Hints Banner */
+"status_banner.offline.title" = "Нет подключения к интернету";
+"status_banner.offline.message" = "Проверь Wi-Fi или VPN — Glidify переподключится сам.";
+"status_banner.soloist.title" = "Локальное воспроизведение недоступно (Soloist)";
+"status_banner.retrying" = "Повтор…";
+"status_banner.audio.title" = "Нужен доступ к записи системного звука";
+"status_banner.audio.message" = "Включи доступ в Системных настройках, чтобы работали эквалайзер и визуализатор.";
+"status_banner.audio.open_settings" = "Настройки macOS";

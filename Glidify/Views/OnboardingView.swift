@@ -413,16 +413,26 @@ private struct OnboardingLanguageSwitcher: View {
                     } label: {
                         Text(verbatim: lang == .system ? lang.shortLabel : lang.rawValue.uppercased())
                             .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.primary : (isHovered ? Color.primary.opacity(0.92) : Color.secondary))
+                            .foregroundStyle(
+                                isSelected
+                                    ? (colorScheme == .dark ? Color.primary : Color(red: 0.08, green: 0.08, blue: 0.09))
+                                    : (isHovered ? Color.primary.opacity(0.92) : (colorScheme == .dark ? Color.secondary : Color(red: 0.33, green: 0.33, blue: 0.36))),
+                            )
                             .padding(.horizontal, 8)
                             .frame(height: 24)
                             .background {
                                 if isSelected {
                                     Capsule()
-                                        .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.white)
+                                        .overlay {
+                                            if colorScheme != .dark {
+                                                Capsule().strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5)
+                                            }
+                                        }
+                                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 2.5, y: 1)
                                 } else if isHovered {
                                     Capsule()
-                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.05))
                                 }
                             }
                             .scaleEffect(!isSelected && isHovered ? 1.05 : 1.0)

@@ -117,7 +117,7 @@ struct GlidifyGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             }
         } else {
             let isDark = colorScheme == .dark
-            let baseTint = tint ?? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03))
+            let baseTint = tint ?? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.07))
             content
                 .background {
                     shape
@@ -125,7 +125,7 @@ struct GlidifyGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                         .overlay(shape.fill(baseTint))
                         .overlay(
                             shape.strokeBorder(
-                                (isDark ? Color.white : Color.black).opacity(isDark ? 0.14 : 0.10),
+                                (isDark ? Color.white : Color.black).opacity(isDark ? 0.14 : 0.14),
                                 lineWidth: 0.75,
                             ),
                         )

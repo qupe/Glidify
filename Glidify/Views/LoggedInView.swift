@@ -171,6 +171,18 @@ struct LoggedInView: View {
                 }
             }
 
+            if !windowState.isMiniPlayerMode && !windowState.isFullScreenPlayer {
+                let sideInset: CGFloat = windowState.effectiveSidebarVisible ? (sidebarWidth + 12) : 16
+                let rightInset: CGFloat = windowState.effectiveInspectorPresented ? (320 * s + 12) : 16
+                AppStatusBanner()
+                    .padding(.leading, sideInset)
+                    .padding(.trailing, rightInset)
+                    .padding(.bottom, NowPlayingBarView.barClearance(scale: s) + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(true)
+                    .zIndex(9)
+            }
+
             if hasMountedFullScreen || windowState.isFullScreenPlayer {
                 FullScreenPlayerView(isLayerHidden: isFullScreenLayerHidden)
                     .layoutFirewall()

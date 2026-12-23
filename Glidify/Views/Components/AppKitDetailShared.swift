@@ -604,11 +604,25 @@ final class AppKitNativeSegmentedControl: NSView {
             hoverPillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
                 .withAlphaComponent(isDarkMode ? 0.10 : 0.06).cgColor
         case .glassPill:
-            activePillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
-                .withAlphaComponent(isDarkMode ? 0.16 : 0.10).cgColor
-            activePillLayer.shadowOpacity = 0
-            hoverPillLayer.backgroundColor = (isDarkMode ? NSColor.white : NSColor.black)
-                .withAlphaComponent(isDarkMode ? 0.08 : 0.05).cgColor
+            if isDarkMode {
+                activePillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+                activePillLayer.shadowOpacity = 0
+                activePillLayer.borderWidth = 0
+                hoverPillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            } else {
+                // macOS Light Mode guideline: elevated white thumb inside a soft neutral glass track.
+                activePillLayer.backgroundColor = NSColor.white.cgColor
+                activePillLayer.borderColor = NSColor.black.withAlphaComponent(0.07).cgColor
+                activePillLayer.borderWidth = 0.5
+                activePillLayer.shadowColor = NSColor.black.cgColor
+                activePillLayer.shadowOpacity = 0.12
+                activePillLayer.shadowRadius = 2.5
+                activePillLayer.shadowOffset = CGSize(width: 0, height: -1)
+                hoverPillLayer.backgroundColor = NSColor.black.withAlphaComponent(0.05).cgColor
+            }
+        }
+        if style == .glassPill, #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let glass = bgView as? NSGlassEffectView {
+            glass.tintColor = isDarkMode ? nil : NSColor.black.withAlphaComponent(0.045)
         }
         for i in 0 ..< dividerLayers.count {
             let showSep = (i != selectedIndex && i + 1 != selectedIndex)
@@ -627,8 +641,13 @@ final class AppKitNativeSegmentedControl: NSView {
                     ? activeFG
                     : (isDarkMode ? NSColor.white : NSColor.black).withAlphaComponent(isHovered ? 0.94 : 0.72)
             case .glassPill:
-                targetColor = (isDarkMode ? NSColor.white : NSColor.black)
-                    .withAlphaComponent(isSelected ? 0.98 : (isHovered ? 0.94 : 0.68))
+                if isDarkMode {
+                    targetColor = NSColor.white.withAlphaComponent(isSelected ? 0.98 : (isHovered ? 0.94 : 0.68))
+                } else {
+                    targetColor = isSelected
+                        ? NSColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
+                        : NSColor(red: 0.33, green: 0.33, blue: 0.36, alpha: isHovered ? 1.0 : 0.95)
+                }
             }
             let targetFont = NSFont.systemFont(ofSize: fontSize, weight: isSelected ? .semibold : .medium)
             if animated, let l = tf.layer {
@@ -1417,9 +1436,14 @@ final class AppKitDetailHeaderView: NSView {
             }
         }
 
-        let hoverWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.08 : 0.05)
-        let playWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.16 : 0.10)
-        let playHoverWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.24 : 0.15)
+        let hoverWash = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.08 : 0.06)
+        let playWash = config.isDark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor(red: 0.11, green: 0.11, blue: 0.13, alpha: 1.0)
+        let playHoverWash = config.isDark
+            ? NSColor.white.withAlphaComponent(0.24)
+            : NSColor(red: 0.17, green: 0.17, blue: 0.20, alpha: 1.0)
+        let playFG: NSColor = config.isDark ? .labelColor : .white
 
         playButton.isHidden = !config.showPlay
         if config.showPlay {
@@ -1428,7 +1452,7 @@ final class AppKitDetailHeaderView: NSView {
                 symbol: "play.fill",
                 fill: playWash,
                 hoverFill: playHoverWash,
-                foreground: .labelColor,
+                foreground: playFG,
                 border: .clear,
                 isDark: config.isDark,
                 scale: s,

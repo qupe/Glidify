@@ -1951,6 +1951,7 @@ private final class AppKitQuickPickTileView: NSView {
         if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, let g = glassHost as? NSGlassEffectView {
             g.cornerRadius = corner
             g.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            g.tintColor = isDark ? nil : NSColor.white.withAlphaComponent(0.55)
         } else {
             glassHost?.layer?.cornerRadius = corner
         }

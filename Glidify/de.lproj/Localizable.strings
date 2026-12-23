@@ -807,3 +807,12 @@
 "preferences.language.restart" = "Neustart";
 "preferences.language.system" = "Systemsprache";
 "preferences.language.auto_short" = "Auto";
+
+/* Status Hints Banner */
+"status_banner.offline.title" = "Keine Internetverbindung";
+"status_banner.offline.message" = "Prüfe WLAN oder VPN — Glidify verbindet sich automatisch neu.";
+"status_banner.soloist.title" = "Lokale Wiedergabe nicht verfügbar (Soloist)";
+"status_banner.retrying" = "Neuer Versuch …";
+"status_banner.audio.title" = "Zugriff auf Systemaudioaufnahme nötig";
+"status_banner.audio.message" = "Erlaube den Zugriff in den Systemeinstellungen für EQ und Visualizer.";
+"status_banner.audio.open_settings" = "Systemeinstellungen";
