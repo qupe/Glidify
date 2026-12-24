@@ -1,0 +1,101 @@
+{
+  "width": 1440,
+  "height": 900,
+  "shots": [
+    {
+      "name": "screen-startpage",
+      "route": "startpage",
+      "appearance": "dark",
+      "sidebar": true,
+      "inspector": true,
+      "fullscreen": false,
+      "track_query": "Panchiko D>E>A>T>H>M>E>T>A>L",
+      "position_ms": 121000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 2200
+    },
+    {
+      "name": "screen-album",
+      "route": "album",
+      "album_query": "Korn 1994",
+      "appearance": "dark",
+      "sidebar": true,
+      "inspector": true,
+      "fullscreen": false,
+      "track_query": "Primer 55 Loose",
+      "position_ms": 37000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 2200
+    },
+    {
+      "name": "screen-profile",
+      "route": "profile",
+      "appearance": "dark",
+      "sidebar": true,
+      "inspector": true,
+      "fullscreen": false,
+      "track_query": "Drowning Pool All Over Me",
+      "position_ms": 45000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 1800
+    },
+    {
+      "name": "screen-startpage-light",
+      "route": "startpage",
+      "appearance": "light",
+      "sidebar": true,
+      "inspector": true,
+      "fullscreen": false,
+      "track_query": "Panchiko D>E>A>T>H>M>E>T>A>L",
+      "position_ms": 121000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 1800
+    },
+    {
+      "name": "screen-settings-light",
+      "window": "settings",
+      "settings_tab": "general",
+      "appearance": "light",
+      "wait_ms": 1200
+    },
+    {
+      "name": "screen-settings-dark",
+      "window": "settings",
+      "settings_tab": "general",
+      "appearance": "dark",
+      "wait_ms": 900
+    },
+    {
+      "name": "screen-immersive",
+      "fullscreen": true,
+      "mode": "lyrics",
+      "appearance": "dark",
+      "track_query": "Drowning Pool All Over Me",
+      "position_ms": 45000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 2400
+    },
+    {
+      "name": "screen-immersive-light",
+      "fullscreen": true,
+      "mode": "lyrics",
+      "appearance": "light",
+      "track_query": "Panchiko D>E>A>T>H>M>E>T>A>L",
+      "position_ms": 150000,
+      "is_playing": true,
+      "lyrics": true,
+      "dual_lyrics": false,
+      "wait_ms": 2400
+    }
+  ]
+}

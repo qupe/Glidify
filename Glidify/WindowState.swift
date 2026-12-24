@@ -367,6 +367,15 @@ final class AppRenderLifecycle {
     var isWindowVisible = true
     var isAppActive = true
     var isPanelReflowing = false
+    var forceVisibleForScreenshot = false {
+        didSet {
+            if forceVisibleForScreenshot {
+                isWindowVisible = true
+            } else {
+                refreshState(for: observedWindow)
+            }
+        }
+    }
 
     private weak var observedWindow: NSWindow?
     private var tokens: [NSObjectProtocol] = []
@@ -413,6 +422,11 @@ final class AppRenderLifecycle {
     }
 
     private func refreshState(for window: NSWindow?) {
+        if forceVisibleForScreenshot {
+            if !isWindowVisible { isWindowVisible = true }
+            isAppActive = NSApp?.isActive ?? true
+            return
+        }
         let appHidden = NSApp?.isHidden ?? false
         isAppActive = NSApp?.isActive ?? true
         guard let window else {

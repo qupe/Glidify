@@ -24,6 +24,14 @@ final class PerfBenchRunner: NSObject {
     static let isAllMode = CommandLine.arguments.contains("--perf-bench-all")
     static let isPanelsMode = CommandLine.arguments.contains("--perf-bench-panels")
     static let isAdaptiveVerifyMode = CommandLine.arguments.contains("--verify-adaptive-layout")
+    static let isScreenshotMode = CommandLine.arguments.contains("--capture-screenshots")
+    static var screenshotOutputDir: String? {
+        let args = CommandLine.arguments
+        guard let idx = args.firstIndex(of: "--capture-screenshots"), args.indices.contains(idx + 1) else {
+            return nil
+        }
+        return args[idx + 1]
+    }
     static var active: PerfBenchRunner?
 
     private struct PhaseResult {
@@ -81,9 +89,21 @@ final class PerfBenchRunner: NSObject {
         windowState: WindowState,
         playbackViewModel: PlaybackViewModel,
     ) {
-        guard (isEnabled || isLyricsMode || isReproMode || isAllMode || isPanelsMode || isAdaptiveVerifyMode), active == nil else { return }
+        guard (isEnabled || isLyricsMode || isReproMode || isAllMode || isPanelsMode || isAdaptiveVerifyMode || isScreenshotMode), active == nil else { return }
         let runner = PerfBenchRunner()
         active = runner
+        if isScreenshotMode, let outDir = screenshotOutputDir {
+            Task { @MainActor in
+                await runner.runScreenshotCapture(
+                    outDir: outDir,
+                    store: store,
+                    coordinator: coordinator,
+                    windowState: windowState,
+                    playbackViewModel: playbackViewModel,
+                )
+            }
+            return
+        }
         if isAdaptiveVerifyMode {
             Task { @MainActor in
                 await runner.runAdaptiveVerify(store: store, coordinator: coordinator, windowState: windowState)
@@ -1536,5 +1556,316 @@ final class PerfBenchRunner: NSObject {
         let full = report.joined(separator: "\n") + "\n"
         try? full.write(to: logURL, atomically: true, encoding: .utf8)
         try? "DONE\n".write(to: stepURL, atomically: true, encoding: .utf8)
+    }
+
+    private struct ScreenshotPlan: Decodable {
+        let width: Double?
+        let height: Double?
+        let shots: [ScreenshotShot]
+    }
+
+    private struct ScreenshotShot: Decodable {
+        let name: String
+        let window: String?
+        let settings_tab: String?
+        let route: String?
+        let album_query: String?
+        let appearance: String?
+        let sidebar: Bool?
+        let inspector: Bool?
+        let fullscreen: Bool?
+        let mode: String?
+        let visualizer: String?
+        let track_query: String?
+        let position_ms: UInt32?
+        let is_playing: Bool?
+        let lyrics: Bool?
+        let dual_lyrics: Bool?
+        let wait_ms: Int?
+        let width: Double?
+        let height: Double?
+    }
+
+    private func runScreenshotCapture(
+        outDir: String,
+        store: AppStore,
+        coordinator: NavigationCoordinator,
+        windowState: WindowState,
+        playbackViewModel: PlaybackViewModel,
+    ) async {
+        let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let readyURL = dirURL.appendingPathComponent(".ready.json")
+        let ackURL = dirURL.appendingPathComponent(".ack")
+        let planURL = dirURL.appendingPathComponent("shots.json")
+        try? FileManager.default.removeItem(at: readyURL)
+        try? FileManager.default.removeItem(at: ackURL)
+
+        let defaults = UserDefaults.standard
+        let savedAppearance = defaults.string(forKey: AppearanceMode.storageKey)
+        let savedShowLyrics = defaults.object(forKey: "fullScreenShowLyrics")
+        let savedVisualizer = defaults.object(forKey: "fullScreenCircularVisualizer")
+        let savedVisualizerStyle = defaults.object(forKey: "fullScreenVisualizerStyle")
+        let savedDualLyrics = LyricsPreferences.shared.dualSubtitlesEnabled
+        let savedSidebar = windowState.isSidebarVisible
+        let savedInspector = windowState.isInspectorPresented
+        let savedFullScreen = windowState.isFullScreenPlayer
+        let savedHUD = DebugHUDPreferences.shared.isPerformanceHUDEnabled
+
+        func applyAppearance(_ mode: AppearanceMode) {
+            defaults.set(mode.rawValue, forKey: AppearanceMode.storageKey)
+            mode.apply()
+        }
+
+        func sendReady(name: String, windowID: Int, frame: NSRect, note: String = "") async {
+            let safeNote = note.replacingOccurrences(of: "\"", with: "'")
+            let payload = "{\"name\":\"\(name)\",\"window_id\":\(windowID),\"w\":\(Int(frame.width)),\"h\":\(Int(frame.height)),\"note\":\"\(safeNote)\"}\n"
+            try? payload.write(to: readyURL, atomically: true, encoding: .utf8)
+            for _ in 0 ..< 400 {
+                if let ack = try? String(contentsOf: ackURL, encoding: .utf8),
+                   ack.trimmingCharacters(in: .whitespacesAndNewlines) == name {
+                    try? FileManager.default.removeItem(at: ackURL)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+
+        let plan: ScreenshotPlan = {
+            if let data = try? Data(contentsOf: planURL),
+               let decoded = try? JSONDecoder().decode(ScreenshotPlan.self, from: data) {
+                return decoded
+            }
+            return ScreenshotPlan(
+                width: 1440,
+                height: 900,
+                shots: [
+                    ScreenshotShot(name: "screen-startpage", window: nil, settings_tab: nil, route: "startpage", album_query: nil, appearance: "dark", sidebar: true, inspector: true, fullscreen: false, mode: nil, visualizer: nil, track_query: nil, position_ms: nil, is_playing: nil, lyrics: true, dual_lyrics: false, wait_ms: 2200, width: nil, height: nil),
+                    ScreenshotShot(name: "screen-album", window: nil, settings_tab: nil, route: "album", album_query: nil, appearance: "dark", sidebar: true, inspector: true, fullscreen: false, mode: nil, visualizer: nil, track_query: nil, position_ms: nil, is_playing: nil, lyrics: true, dual_lyrics: false, wait_ms: 2200, width: nil, height: nil),
+                    ScreenshotShot(name: "screen-immersive", window: nil, settings_tab: nil, route: nil, album_query: nil, appearance: "dark", sidebar: nil, inspector: nil, fullscreen: true, mode: "lyrics", visualizer: nil, track_query: nil, position_ms: nil, is_playing: nil, lyrics: true, dual_lyrics: false, wait_ms: 2200, width: nil, height: nil),
+                    ScreenshotShot(name: "screen-immersive-light", window: nil, settings_tab: nil, route: nil, album_query: nil, appearance: "light", sidebar: nil, inspector: nil, fullscreen: true, mode: "lyrics", visualizer: nil, track_query: nil, position_ms: nil, is_playing: nil, lyrics: true, dual_lyrics: false, wait_ms: 1500, width: nil, height: nil),
+                ],
+            )
+        }()
+
+        AppRenderLifecycle.shared.forceVisibleForScreenshot = true
+        DebugHUDPreferences.shared.isPerformanceHUDEnabled = false
+        windowState.isFullScreenPlayer = false
+        defaults.set(true, forKey: "fullScreenShowLyrics")
+        defaults.set(false, forKey: "fullScreenCircularVisualizer")
+
+        for _ in 0 ..< 80 {
+            if NSApp.windows.contains(where: { $0.frame.width >= 500 && $0.frame.height >= 400 }),
+               store.hasLoadedHome,
+               !store.homeSections.isEmpty {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard let win = NSApp.windows.first(where: { $0.frame.width >= 500 && $0.frame.height >= 400 && !$0.title.localizedCaseInsensitiveContains("Settings") }) ?? NSApp.mainWindow ?? NSApp.windows.first else {
+            try? "{\"name\":\"DONE\",\"error\":\"no_window\"}\n".write(to: readyURL, atomically: true, encoding: .utf8)
+            AppRenderLifecycle.shared.forceVisibleForScreenshot = false
+            return
+        }
+
+        // Stay quietly in the background without stealing focus or covering user windows.
+        win.orderBack(nil)
+        let savedFrame = win.frame
+        let wasZoomed = win.isZoomed
+        if wasZoomed { win.zoom(nil) }
+
+        func ensureMainWindowSize(w: Double, h: Double) {
+            if win.styleMask.contains(.fullScreen) { return }
+            let screen = win.screen ?? NSScreen.main
+            let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1470, height: 923)
+            let targetW = min(CGFloat(w), vis.width - 16)
+            let targetH = min(CGFloat(h), vis.height - 16)
+            let target = NSRect(
+                x: floor(vis.midX - targetW * 0.5),
+                y: floor(vis.midY - targetH * 0.5),
+                width: targetW,
+                height: targetH,
+            )
+            win.minSize = NSSize(width: 720, height: 540)
+            win.setFrame(target, display: true, animate: false)
+            win.orderBack(nil)
+            win.displayIfNeeded()
+        }
+
+        let partner = PartnerAPI()
+        var trackCache: [String: Track] = [:]
+        var albumCache: [String: Album] = [:]
+        var openSettingsWin: NSWindow?
+
+        for shot in plan.shots {
+            var note = ""
+
+            if let appStr = shot.appearance, let mode = AppearanceMode(rawValue: appStr) {
+                applyAppearance(mode)
+            }
+            if let dual = shot.dual_lyrics {
+                LyricsPreferences.shared.dualSubtitlesEnabled = dual
+            }
+
+            // Close settings window before capturing main window
+            if shot.window != "settings", let sw = openSettingsWin {
+                sw.close()
+                openSettingsWin = nil
+            }
+
+            // Resolve & override track (read-only metadata + real synced lyrics, zero audio!)
+            if let query = shot.track_query, !query.isEmpty {
+                let resolvedTrack: Track?
+                if let hit = trackCache[query] {
+                    resolvedTrack = hit
+                } else if let found = try? await partner.searchTracks(query, offset: 0, limit: 5) {
+                    let candidates = found.entities.compactMap(Track.init(pathfinder:))
+                    let best = candidates.first(where: { !$0.name.localizedCaseInsensitiveContains("live") && $0.durationMs > 30_000 }) ?? candidates.first
+                    if let best {
+                        trackCache[query] = best
+                        store.upsertTracks([best])
+                    }
+                    resolvedTrack = best
+                } else {
+                    resolvedTrack = nil
+                }
+                if let track = resolvedTrack {
+                    if shot.lyrics ?? true {
+                        await LyricsStore.shared.loadIfNeeded(
+                            trackId: track.id,
+                            imageURL: track.images.variants.first?.url,
+                            trackName: track.name,
+                            artistName: track.artistName,
+                            albumName: track.albumName,
+                            durationMs: track.durationMs,
+                        )
+                    }
+                    playbackViewModel.screenshotOverride = PlaybackViewModel.ScreenshotTrackOverride(
+                        track: track,
+                        positionMs: shot.position_ms ?? 45_000,
+                        isPlaying: shot.is_playing ?? true,
+                    )
+                    note = "\(track.artistName) - \(track.name) @ \(shot.position_ms ?? 45_000)ms"
+                } else {
+                    note = "track_not_found:\(query)"
+                }
+            }
+
+            if shot.window == "settings" {
+                let tab = shot.settings_tab ?? "general"
+                if openSettingsWin == nil {
+                    NotificationCenter.default.post(name: GlidifyCLIConstants.localSettingsTabNotification, object: tab)
+                    for _ in 0 ..< 25 {
+                        if let sw = NSApp.windows.first(where: {
+                            $0.isVisible && $0 !== win && $0.frame.width >= 500 && $0.frame.width <= 900 && $0.frame.height >= 400
+                        }) {
+                            openSettingsWin = sw
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+                if let sw = openSettingsWin {
+                    sw.orderBack(nil)
+                    try? await Task.sleep(for: .milliseconds(shot.wait_ms ?? 900))
+                    sw.orderBack(nil)
+                    await sendReady(name: shot.name, windowID: sw.windowNumber, frame: sw.frame, note: note)
+                }
+                continue
+            }
+
+            // Main window layout & sizing
+            if let sb = shot.sidebar { windowState.isSidebarVisible = sb }
+            if let insp = shot.inspector { windowState.isInspectorPresented = insp }
+            if let modeStr = shot.mode {
+                defaults.set(modeStr == "lyrics", forKey: "fullScreenShowLyrics")
+            }
+            if let visStr = shot.visualizer {
+                defaults.set(true, forKey: "fullScreenCircularVisualizer")
+                defaults.set(visStr, forKey: "fullScreenVisualizerStyle")
+            } else if shot.fullscreen == true {
+                defaults.set(false, forKey: "fullScreenCircularVisualizer")
+            }
+
+            if let fs = shot.fullscreen {
+                windowState.isFullScreenPlayer = fs
+            }
+
+            if shot.fullscreen != true, let route = shot.route {
+                switch route {
+                case "startpage":
+                    coordinator.selectNavigationItem(.startpage)
+                case "profile":
+                    coordinator.selectNavigationItem(.profile)
+                case "favorites":
+                    coordinator.selectNavigationItem(.favorites)
+                case "playlists":
+                    coordinator.selectNavigationItem(.playlists)
+                case "artists":
+                    coordinator.selectNavigationItem(.artists)
+                case "queue":
+                    coordinator.selectNavigationItem(.queue)
+                case "album":
+                    if let aq = shot.album_query, !aq.isEmpty {
+                        let resolvedAlbum: Album?
+                        if let hit = albumCache[aq] {
+                            resolvedAlbum = hit
+                        } else if let found = try? await partner.searchAlbums(aq, offset: 0, limit: 3),
+                                  let first = found.entities.compactMap(Album.init(pathfinder:)).first {
+                            albumCache[aq] = first
+                            store.upsertAlbums([first])
+                            resolvedAlbum = first
+                        } else {
+                            resolvedAlbum = nil
+                        }
+                        if let album = resolvedAlbum {
+                            coordinator.navigateToAlbumSection(albumId: album.id)
+                        } else if let fallback = store.userAlbumIds.first ?? store.albums.keys.sorted().first {
+                            coordinator.navigateToAlbumSection(albumId: fallback)
+                        }
+                    } else if let albumId = store.userAlbumIds.first ?? store.albums.keys.sorted().first {
+                        coordinator.navigateToAlbumSection(albumId: albumId)
+                    } else {
+                        coordinator.selectNavigationItem(.albums)
+                    }
+                default:
+                    coordinator.selectNavigationItem(.startpage)
+                }
+            }
+
+            ensureMainWindowSize(w: shot.width ?? plan.width ?? 1440, h: shot.height ?? plan.height ?? 900)
+            try? await Task.sleep(for: .milliseconds(shot.wait_ms ?? 2000))
+            // Re-assert exact frame & background order right before capture in case SwiftUI layout nudged it.
+            ensureMainWindowSize(w: shot.width ?? plan.width ?? 1440, h: shot.height ?? plan.height ?? 900)
+            try? await Task.sleep(for: .milliseconds(250))
+            await sendReady(name: shot.name, windowID: win.windowNumber, frame: win.frame, note: note)
+        }
+
+        openSettingsWin?.close()
+
+        // Restore all user state cleanly
+        playbackViewModel.screenshotOverride = nil
+        windowState.isFullScreenPlayer = savedFullScreen
+        windowState.isSidebarVisible = savedSidebar
+        windowState.isInspectorPresented = savedInspector
+        LyricsPreferences.shared.dualSubtitlesEnabled = savedDualLyrics
+        DebugHUDPreferences.shared.isPerformanceHUDEnabled = savedHUD
+        if let savedAppearance {
+            defaults.set(savedAppearance, forKey: AppearanceMode.storageKey)
+            (AppearanceMode(rawValue: savedAppearance) ?? .dark).apply()
+        } else {
+            defaults.removeObject(forKey: AppearanceMode.storageKey)
+            AppearanceMode.system.apply()
+        }
+        if let savedShowLyrics { defaults.set(savedShowLyrics, forKey: "fullScreenShowLyrics") } else { defaults.removeObject(forKey: "fullScreenShowLyrics") }
+        if let savedVisualizer { defaults.set(savedVisualizer, forKey: "fullScreenCircularVisualizer") } else { defaults.removeObject(forKey: "fullScreenCircularVisualizer") }
+        if let savedVisualizerStyle { defaults.set(savedVisualizerStyle, forKey: "fullScreenVisualizerStyle") } else { defaults.removeObject(forKey: "fullScreenVisualizerStyle") }
+        defaults.synchronize()
+        coordinator.selectNavigationItem(.startpage)
+        win.setFrame(savedFrame, display: true, animate: false)
+        if wasZoomed { win.zoom(nil) }
+        AppRenderLifecycle.shared.forceVisibleForScreenshot = false
+
+        try? "{\"name\":\"DONE\"}\n".write(to: readyURL, atomically: true, encoding: .utf8)
     }
 }

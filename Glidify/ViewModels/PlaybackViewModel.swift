@@ -96,12 +96,26 @@ final class PlaybackViewModel {
         activeSource == .local ? LocalAudioEngine.shared.currentTrack : nil
     }
 
+    struct ScreenshotTrackOverride {
+        let track: Track
+        let positionMs: UInt32
+        let isPlaying: Bool
+    }
+
+    var screenshotOverride: ScreenshotTrackOverride? {
+        didSet {
+            positionRevision &+= 1
+        }
+    }
+
     var isPlaying: Bool {
-        activeSource == .local ? LocalAudioEngine.shared.isPlaying : (shown?.isPlaying ?? false)
+        if let ov = screenshotOverride { return ov.isPlaying }
+        return activeSource == .local ? LocalAudioEngine.shared.isPlaying : (shown?.isPlaying ?? false)
     }
 
     var currentTrackUri: String? {
-        activeSource == .local ? LocalAudioEngine.shared.currentTrack?.uri : shown?.trackUri
+        if let ov = screenshotOverride { return ov.track.uri }
+        return activeSource == .local ? LocalAudioEngine.shared.currentTrack?.uri : shown?.trackUri
     }
 
     /// The error the now-playing bar shows in place of the track's title. Views set it too,
@@ -1849,12 +1863,14 @@ final class PlaybackViewModel {
     /// The id of the track the bar shows, as the cluster names it, whose store entry holds the
     /// displayed metadata.
     var currentTrackId: String? {
-        activeSource == .local ? LocalAudioEngine.shared.currentTrack?.id : shown?.trackId
+        if let ov = screenshotOverride { return ov.track.id }
+        return activeSource == .local ? LocalAudioEngine.shared.currentTrack?.id : shown?.trackId
     }
 
     /// The store's entry for the track the bar shows, for the bar and Control Center alike; nil
     /// until its metadata has loaded.
     var currentTrack: Track? {
+        if let ov = screenshotOverride { return ov.track }
         if activeSource == .local {
             return LocalAudioEngine.shared.currentTrack?.asTrack
         }
@@ -1864,6 +1880,9 @@ final class PlaybackViewModel {
     /// The current track's length as the bar's scrubber and Control Center show it, or nil
     /// while none is known; see `displayedDuration(reportedMs:storedMs:)`.
     var displayedDurationMs: UInt32? {
+        if let ov = screenshotOverride {
+            return ov.track.durationMs > 0 ? UInt32(ov.track.durationMs) : nil
+        }
         if activeSource == .local {
             let dur = LocalAudioEngine.shared.durationMs
             return dur > 0 ? dur : nil
@@ -2368,6 +2387,9 @@ final class PlaybackViewModel {
     /// Computed position using anchor interpolation - UI should bind to this
     /// Read by the bar's TimelineView on each tick
     var interpolatedPositionMs: UInt32 {
+        if let ov = screenshotOverride {
+            return ov.positionMs
+        }
         if activeSource == .local {
             return LocalAudioEngine.shared.currentPositionMs
         }
