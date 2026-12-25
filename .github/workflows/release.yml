@@ -42,13 +42,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          EXTRA_ARGS=()
-          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
-            EXTRA_ARGS+=(--prerelease)
+          ASSETS=(build/release/*.tar.gz build/release/*.dmg build/release/update-manifest.json)
+          if gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ steps.meta.outputs.tag }}" "${ASSETS[@]}" --clobber
+          else
+            EXTRA_ARGS=()
+            if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "${{ steps.meta.outputs.tag }}" \
+              "${ASSETS[@]}" \
+              --title "Glidify ${{ steps.meta.outputs.tag }}" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
           fi
-          gh release create "${{ steps.meta.outputs.tag }}" \
-            build/release/*.tar.gz \
-            build/release/update-manifest.json \
-            --title "Glidify ${{ steps.meta.outputs.tag }}" \
-            --generate-notes \
-            "${EXTRA_ARGS[@]}"

@@ -99,6 +99,10 @@ ASSET_NAME="Glidify-${VERSION}-b${BUILD}-arm64.tar.gz"
 ARCHIVE_PATH="$OUT_DIR/$ASSET_NAME"
 tar -czf "$ARCHIVE_PATH" -C "$REPO_DIR/build" Glidify.app
 
+DMG_NAME="Glidify-${VERSION}-b${BUILD}-arm64.dmg"
+DMG_PATH="$OUT_DIR/$DMG_NAME"
+"$REPO_DIR/scripts/build-dmg.sh" --no-build --app "$REPO_DIR/build/Glidify.app" --out "$DMG_PATH"
+
 SHA256="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{print tolower($1)}')"
 PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
@@ -159,4 +163,5 @@ PY
 
 echo "Created:"
 echo "  $ARCHIVE_PATH"
+echo "  $DMG_PATH"
 echo "  $OUT_DIR/update-manifest.json"
