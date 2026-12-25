@@ -571,7 +571,14 @@ struct SyncedLyricsView: View {
                 }
             }
         }
-        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(currentOffsetMs)-\(playbackViewModel.isPlaying ? 0 : Int(playbackViewModel.interpolatedPositionMs))") {
+        .background {
+            // Isolate `positionRevision` observation to a zero-cost leaf so pause echoes and
+            // remote seeks never re-evaluate all lyric rows in `SyncedLyricsView.body`.
+            LyricsPausedPositionObserver {
+                syncActiveIndex(for: lyrics)
+            }
+        }
+        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(currentOffsetMs)") {
             syncActiveIndex(for: lyrics)
             guard lyrics.isSynced, isRenderActive, playbackViewModel.isPlaying else { return }
             while !Task.isCancelled {
@@ -659,6 +666,23 @@ private struct LyricsSyncButtonOverlay: View {
         .allowsHitTesting(showSync)
         .accessibilityHidden(!showSync)
         .animation(.easeOut(duration: 0.16), value: showSync)
+    }
+}
+
+private struct LyricsPausedPositionObserver: View {
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    let onPositionChangedWhilePaused: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: playbackViewModel.positionRevision) { _, _ in
+                if !playbackViewModel.isPlaying {
+                    onPositionChangedWhilePaused()
+                }
+            }
     }
 }
 

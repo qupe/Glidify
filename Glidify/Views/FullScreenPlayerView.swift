@@ -37,6 +37,8 @@ struct FullScreenPlayerView: View {
     @State private var didInitializeMode = false
     @State private var didCompleteFirstLayout = false
     @State private var mountedModes: Set<FullScreenPlayerMode> = []
+    @State private var snapGeneration: UInt64 = 0
+    @State private var hasSnappedVisualForOpen = false
 
     private let lyricsStore = LyricsStore.shared
     private let lyricsPrefs = LyricsPreferences.shared
@@ -118,17 +120,18 @@ struct FullScreenPlayerView: View {
     }
 
     private func activeVisualState() -> (image: Image?, artKey: String?, blurred: Image?, palette: [Color]) {
+        let targetURL = track?.images.url(for: 640, scale: displayScale)?.absoluteString
         let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
         let resolved = resolvedImage
         let hasResolved = (resolved != nil)
-        let activeImage = resolved ?? instant?.image ?? cachedArtImage
-        let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? cachedArtURL
+        let activeImage = resolved ?? instant?.image
+        let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? targetURL
         let activeBlurred: Image? = if hasResolved {
             cachedBlurredArtImage ?? activeImage
         } else {
-            instant?.blurred ?? instant?.image ?? cachedBlurredArtImage ?? activeImage
+            instant?.blurred ?? instant?.image ?? activeImage
         }
-        let activePalette = hasResolved ? palette : (instant?.palette ?? palette)
+        let activePalette = hasResolved ? palette : (instant?.palette ?? ArtworkColorExtractor.defaultPalette)
         return (activeImage, activeArtKey, activeBlurred, activePalette)
     }
 
@@ -167,6 +170,7 @@ struct FullScreenPlayerView: View {
                     artKey: activeArtKey,
                     isPlaying: effectiveIsPlaying && isFullScreenActive,
                     isActive: isFullScreenVisible,
+                    snapGeneration: snapGeneration,
                 )
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .contentShape(.rect)
@@ -322,7 +326,12 @@ struct FullScreenPlayerView: View {
         .onDisappear {
             audioSettings.setVisualizerDemand(soloist: false, local: false)
         }
-        .onChange(of: windowState.isFullScreenPlayer) { _, _ in syncVisualizerDemand() }
+        .onChange(of: windowState.isFullScreenPlayer) { wasOpen, isOpen in
+            syncVisualizerDemand()
+            if !wasOpen && isOpen {
+                snapVisualStateForOpen()
+            }
+        }
         .onChange(of: isLayerHidden) { _, _ in syncVisualizerDemand() }
         .onChange(of: circularVisualizerEnabled) { _, _ in syncVisualizerDemand() }
         .onChange(of: isPlayingOnThisMac) { _, _ in syncVisualizerDemand() }
@@ -425,6 +434,7 @@ struct FullScreenPlayerView: View {
                 visualizerEnabled: showCircularVisualizer,
                 style: activeVisualizerStyle,
                 isAnimatingEnabled: isFullScreenActive,
+                snapGeneration: snapGeneration,
             )
             .padding(.bottom, 12)
 
@@ -615,8 +625,36 @@ struct FullScreenPlayerView: View {
         return cachedArtURL == url ? cachedArtImage : nil
     }
 
+    private func snapVisualStateForOpen() {
+        let targetURL = track?.images.url(for: 640, scale: displayScale)?.absoluteString
+        snapGeneration &+= 1
+        if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale),
+           targetURL == nil || instant.key == targetURL
+        {
+            cachedArtImage = instant.image
+            cachedBlurredArtImage = instant.blurred ?? instant.image
+            cachedArtURL = instant.key
+            palette = instant.palette
+            hasSnappedVisualForOpen = true
+        } else if cachedArtURL != targetURL {
+            cachedArtImage = nil
+            cachedBlurredArtImage = nil
+            cachedArtURL = nil
+            palette = ArtworkColorExtractor.defaultPalette
+            hasSnappedVisualForOpen = false
+        } else {
+            hasSnappedVisualForOpen = true
+        }
+    }
+
     private func applyVisual(image: Image, blurred: Image?, palette extracted: [Color], urlString: String) {
         CurrentTrackVisualCache.store(image: image, blurred: blurred, palette: extracted, key: urlString)
+        // On reopen after a track change on the main page, snap immediately instead of crossfading
+        // from the track that was open before fullscreen closed.
+        if !hasSnappedVisualForOpen {
+            snapGeneration &+= 1
+            hasSnappedVisualForOpen = true
+        }
         // Update atomically without a global 0.7s layout animation; SpicyMeshBackdrop (0.75s),
         // CoverArtworkCrossfadeView (0.42s), and the visualizer ring run their own transitions.
         cachedArtImage = image
@@ -711,11 +749,13 @@ private struct SpicyMeshBackdrop: View {
     let artKey: String?
     let isPlaying: Bool
     let isActive: Bool
+    var snapGeneration: UInt64 = 0
 
     @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
     @State private var isTransitioning = false
     @State private var transitionEndTask: Task<Void, Never>?
+    @State private var lastSnapGeneration: UInt64 = 0
 
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
@@ -778,10 +818,19 @@ private struct SpicyMeshBackdrop: View {
             }
         }
         .onAppear {
+            lastSnapGeneration = snapGeneration
             transition.snap(palette: palette, image: artImage)
         }
+        .onChange(of: snapGeneration) { _, newGen in
+            lastSnapGeneration = newGen
+            transitionEndTask?.cancel()
+            transition.snap(palette: palette, image: artImage)
+            isTransitioning = false
+        }
         .onChange(of: artKey) { _, _ in
-            guard isActive else {
+            guard isActive, snapGeneration == lastSnapGeneration else {
+                lastSnapGeneration = snapGeneration
+                transitionEndTask?.cancel()
                 transition.snap(palette: palette, image: artImage)
                 isTransitioning = false
                 return

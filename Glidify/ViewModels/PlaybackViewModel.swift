@@ -1058,6 +1058,103 @@ final class PlaybackViewModel {
         })
     }
 
+    /// Reorders an upcoming track within the active device's queue using Spotify Connect's
+    /// `set_queue` command, with immediate optimistic UI update and rollback on failure.
+    func reorderQueue(fromNextIndex: Int, toInsertionNextIndex: Int) {
+        guard let previous = player.queue,
+              previous.nextTracks.indices.contains(fromNextIndex)
+        else { return }
+        let clampedInsert = max(0, min(toInsertionNextIndex, previous.nextTracks.count))
+        let destIndex = fromNextIndex < clampedInsert ? clampedInsert - 1 : clampedInsert
+        guard destIndex != fromNextIndex,
+              previous.nextTracks.indices.contains(destIndex)
+        else { return }
+
+        var reorderedNext = previous.nextTracks
+        let moved = reorderedNext.remove(at: fromNextIndex)
+        reorderedNext.insert(moved, at: destIndex)
+
+        var reorderedRawNext = previous.rawNextTracks
+        if !reorderedRawNext.isEmpty {
+            let visibleSlots: [Int] = {
+                var slots: [Int] = []
+                slots.reserveCapacity(previous.nextTracks.count)
+                var searchFrom = 0
+                for target in previous.nextTracks {
+                    if let hit = reorderedRawNext[searchFrom...].firstIndex(where: {
+                        $0.uri == target.uri && $0.uid == target.uid && $0.provider == target.provider
+                    }) {
+                        slots.append(hit)
+                        searchFrom = hit + 1
+                    }
+                }
+                return slots
+            }()
+            if visibleSlots.count == reorderedNext.count {
+                for (slotIdx, item) in zip(visibleSlots, reorderedNext) {
+                    reorderedRawNext[slotIdx] = item
+                }
+            } else {
+                reorderedRawNext = reorderedNext
+            }
+        } else {
+            reorderedRawNext = reorderedNext
+        }
+
+        let updated = QueueState(
+            contextUri: previous.contextUri,
+            currentTrack: previous.currentTrack,
+            nextTracks: reorderedNext,
+            previousTracks: previous.previousTracks,
+            contextName: previous.contextName,
+            queueRevision: previous.queueRevision,
+            rawNextTracks: reorderedRawNext,
+            rawPreviousTracks: previous.rawPreviousTracks,
+        )
+        player.setQueueOptimistically(updated)
+
+        guard let from = commandSource,
+              let to = player.activeDeviceId, !to.isEmpty
+        else {
+            player.setQueueOptimistically(previous)
+            errorMessage = String(localized: "error.no_active_device")
+            return
+        }
+
+        let nextPayload = reorderedRawNext.map {
+            ConnectCommand.QueueTrack(
+                uri: $0.uri,
+                uid: $0.uid,
+                metadata: $0.metadata.isEmpty ? nil : $0.metadata,
+                provider: $0.provider,
+            )
+        }
+        let prevPayload = previous.rawPreviousTracks.map {
+            ConnectCommand.QueueTrack(
+                uri: $0.uri,
+                uid: $0.uid,
+                metadata: $0.metadata.isEmpty ? nil : $0.metadata,
+                provider: $0.provider,
+            )
+        }
+        let rev = previous.queueRevision
+
+        Task { [weak self] in
+            do {
+                try await SpclientAPI().sendCommand(
+                    .setQueue(nextTracks: nextPayload, prevTracks: prevPayload, queueRevision: rev),
+                    from: from,
+                    to: to,
+                )
+                debugLog("PlaybackViewModel", "Reordered queue: \(fromNextIndex) -> \(destIndex) (rev=\(rev))")
+            } catch {
+                debugLog("PlaybackViewModel", "Failed to reorder queue: \(error)")
+                self?.player.setQueueOptimistically(previous)
+                self?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Session
 
     /// Gives the model the session's store and track service (`LoggedInSession`), as the account
@@ -2193,6 +2290,7 @@ final class PlaybackViewModel {
 
         // Every report names its track: the mirror skips a cluster's without one. Track
         // metadata (name, artist, etc.) comes from the store.
+        let wasPlaying = isPlaying
         let prevTrackUri = currentTrackUri
         let prevDurationMs = Double(displayedDurationMs ?? trackDurationMs)
         let prevPositionMs = Double(interpolatedPositionMs)
@@ -2266,29 +2364,41 @@ final class PlaybackViewModel {
                 }
             }
             if shouldApplyAnchor {
-                if !trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
-                    let newLiveMs = state.isPlaying
-                        ? Double(posMs) + max(0, now - anchor.time) * 1000.0
-                        : Double(posMs)
-                    let deltaMs = newLiveMs - prevPositionMs
-                    let activeDurMs = Double(displayedDurationMs ?? trackDurationMs)
-                    if abs(deltaMs) >= 250, activeDurMs > 0 {
-                        let prevFrac = prevPositionMs / prevDurationMs
-                        let currentDisplayFrac = seekRewindEvent?.fraction(
-                            at: CACurrentMediaTime(),
-                            liveFraction: prevFrac,
-                        ) ?? prevFrac
-                        let glideDuration = min(0.36, max(0.24, 0.22 + abs(deltaMs) / 10_000.0))
-                        emitSeekTransition(
-                            fromFraction: currentDisplayFrac,
-                            toFraction: newLiveMs / activeDurMs,
-                            duration: glideDuration,
-                            tracksLiveFraction: true,
-                        )
+                // Absorb small cluster-latency echoes when pausing so synced lyrics and scrubbers
+                // freeze right where your eye was instead of snapping back 100-500ms.
+                let isPauseLatencyJitter = wasPlaying
+                    && !state.isPlaying
+                    && !trackChanged
+                    && pendingSeekTargetMs == nil
+                    && prevPositionMs >= Double(posMs)
+                    && (prevPositionMs - Double(posMs)) <= 600.0
+                if isPauseLatencyJitter {
+                    anchorPosition(UInt32(max(0, prevPositionMs.rounded())))
+                } else {
+                    if !trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
+                        let newLiveMs = state.isPlaying
+                            ? Double(posMs) + max(0, now - anchor.time) * 1000.0
+                            : Double(posMs)
+                        let deltaMs = newLiveMs - prevPositionMs
+                        let activeDurMs = Double(displayedDurationMs ?? trackDurationMs)
+                        if abs(deltaMs) >= 250, activeDurMs > 0 {
+                            let prevFrac = prevPositionMs / prevDurationMs
+                            let currentDisplayFrac = seekRewindEvent?.fraction(
+                                at: CACurrentMediaTime(),
+                                liveFraction: prevFrac,
+                            ) ?? prevFrac
+                            let glideDuration = min(0.36, max(0.24, 0.22 + abs(deltaMs) / 10_000.0))
+                            emitSeekTransition(
+                                fromFraction: currentDisplayFrac,
+                                toFraction: newLiveMs / activeDurMs,
+                                duration: glideDuration,
+                                tracksLiveFraction: true,
+                            )
+                        }
                     }
+                    debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
+                    anchorPosition(posMs, at: anchor.time)
                 }
-                debugLog("PlaybackViewModel", "Position anchor: \(positionAnchorMs) -> \(posMs)\(anchor.logSuffix)")
-                anchorPosition(posMs, at: anchor.time)
             }
         } else {
             debugLog("PlaybackViewModel", "Ignoring out-of-range playback position: \(state.positionMs)ms")

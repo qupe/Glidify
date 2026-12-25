@@ -532,6 +532,7 @@ final class FloatingLyricsController {
             && indexChanged
         let shouldRestartSweep = !isSameTrack || indexChanged || playStateChanged || largeJump || dualChanged
         let shouldCrossfade = isNewTrackId || cameFromFallback
+        let playStateOnlyChange = isSameTrack && !indexChanged && !dualChanged && !largeJump && !shouldCrossfade && playStateChanged
 
         lastRenderedTrackId = track.id
         lastRenderedActiveIndex = activeIdx
@@ -566,6 +567,7 @@ final class FloatingLyricsController {
             dualChanged: dualChanged && isSameTrack,
             restartSweep: shouldRestartSweep,
             crossfade: shouldCrossfade,
+            playStateOnlyChange: playStateOnlyChange,
         )
     }
 }
@@ -1090,6 +1092,7 @@ private final class FloatingLyricsGlassView: NSView {
         dualChanged: Bool,
         restartSweep: Bool,
         crossfade: Bool,
+        playStateOnlyChange: Bool = false,
     ) {
         self.dualEnabled = dualEnabled
         isShowingSynced = true
@@ -1174,6 +1177,21 @@ private final class FloatingLyricsGlassView: NSView {
 
         // Translation-only update: keep current slots & sweep completely untouched.
         if !restartSweep && !dualChanged && !crossfade {
+            return
+        }
+
+        // Play/Pause on the same line: freeze/resume the GPU sweep mask in place instead of
+        // tearing down and rebuilding all four text slots.
+        if playStateOnlyChange, !isSliding, slots.indices.contains(currentActiveSlot),
+           slots[currentActiveSlot].displayedLineId == activeLine.id
+        {
+            slots[currentActiveSlot].pauseOrResumeSweep(
+                for: activeLine,
+                at: posMs,
+                isPlaying: isPlaying,
+                width: vpW,
+                scale: scale,
+            )
             return
         }
 
@@ -1536,6 +1554,22 @@ private final class KaraokeLineSlot: NSView {
     func stopSweep() {
         sweepMask.removeAllAnimations()
         brightLabel.layer?.mask = nil
+    }
+
+    /// Freezes the active GPU sweep at its live presentation position on Pause, or resumes
+    /// smoothly on Play, without rebuilding text layout or jumping backward.
+    func pauseOrResumeSweep(for line: TimedLyricLine, at posMs: Double, isPlaying: Bool, width: CGFloat, scale: CGFloat) {
+        if !isPlaying {
+            guard sweepMask.animation(forKey: "karaokeSweep") != nil else { return }
+            let frozenPos = sweepMask.presentation()?.position ?? sweepMask.position
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sweepMask.position = frozenPos
+            sweepMask.removeAnimation(forKey: "karaokeSweep")
+            CATransaction.commit()
+        } else {
+            startWordSweep(for: line, at: posMs, isPlaying: true, width: width, scale: scale, fadeInIfNoSweep: false)
+        }
     }
 
     /// Drives the word-timed glowing sweep purely via a GPU `CAKeyframeAnimation` on a

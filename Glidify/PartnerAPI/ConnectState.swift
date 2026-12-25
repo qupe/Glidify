@@ -34,6 +34,14 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
         case setOptions = "set_options"
         case play
         case addToQueue = "add_to_queue"
+        case setQueue = "set_queue"
+    }
+
+    struct QueueTrack: Encodable, Sendable {
+        let uri: String
+        let uid: String?
+        let metadata: [String: String]?
+        let provider: String
     }
 
     /// The track an `add_to_queue` names, in the shape the web player sends it — marked as
@@ -148,6 +156,10 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
     /// `set_options`' repeat flags, both sent, as the web player sends them.
     var repeatingContext: Bool?
     var repeatingTrack: Bool?
+    /// `set_queue` payload fields.
+    var nextTracks: [QueueTrack]?
+    var prevTracks: [QueueTrack]?
+    var queueRevision: String?
 
     enum CodingKeys: String, CodingKey {
         case endpoint
@@ -159,6 +171,9 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
         case track
         case repeatingContext = "repeating_context"
         case repeatingTrack = "repeating_track"
+        case nextTracks = "next_tracks"
+        case prevTracks = "prev_tracks"
+        case queueRevision = "queue_revision"
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -182,6 +197,9 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
         try container.encodeIfPresent(skipTarget, forKey: .track)
         try container.encodeIfPresent(repeatingContext, forKey: .repeatingContext)
         try container.encodeIfPresent(repeatingTrack, forKey: .repeatingTrack)
+        try container.encodeIfPresent(nextTracks, forKey: .nextTracks)
+        try container.encodeIfPresent(prevTracks, forKey: .prevTracks)
+        try container.encodeIfPresent(queueRevision, forKey: .queueRevision)
     }
 
     static let pause = ConnectCommand(endpoint: .pause)
@@ -215,6 +233,20 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
     /// Queues one track on the device that is playing.
     static func addToQueue(trackUri: String) -> ConnectCommand {
         ConnectCommand(endpoint: .addToQueue, track: QueuedTrack(uri: trackUri))
+    }
+
+    /// Replaces the active device's queue order (used for drag-and-drop reordering in Queue).
+    static func setQueue(
+        nextTracks: [QueueTrack],
+        prevTracks: [QueueTrack],
+        queueRevision: String,
+    ) -> ConnectCommand {
+        ConnectCommand(
+            endpoint: .setQueue,
+            nextTracks: nextTracks,
+            prevTracks: prevTracks,
+            queueRevision: queueRevision,
+        )
     }
 }
 

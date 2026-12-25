@@ -131,6 +131,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         tableView.action = #selector(AppKitTrackTableRepresentable.Coordinator.handleSingleClick)
         tableView.doubleAction = #selector(AppKitTrackTableRepresentable.Coordinator.handleDoubleClick)
         tableView.coordinator = coord
+        tableView.registerForDraggedTypes([.glidifyTracks, .string])
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         updateColors()
     }
 
@@ -394,6 +396,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             _ = q.currentTrack?.uid
             _ = q.nextTracks.count
             _ = q.length
+            _ = self.player.queue?.queueRevision
+            _ = self.player.queue?.nextTracks
             _ = self.player.queue?.context
             _ = self.player.queue?.contextName
             _ = self.player.activeDevice?.id
@@ -584,15 +588,11 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         var hasher = Hasher()
         hasher.combine(built.rows.count)
         hasher.combine(built.currentRowId)
-        for r in built.rows.prefix(32) {
+        for r in built.rows {
             hasher.combine(r.id)
             hasher.combine(r.number)
             hasher.combine(r.isDimmed)
             hasher.combine(r.tag)
-        }
-        if let last = built.rows.last {
-            hasher.combine(last.id)
-            hasher.combine(last.number)
         }
         let nextRev = hasher.finalize()
         let rowsChanged = forceReload || nextRev != rowsRevision
@@ -649,7 +649,13 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         accentOption: AccentColorOption = AccentColorState.shared.option,
         colorScheme: ColorScheme = .dark,
     ) -> AppKitTrackTableRepresentable {
-        AppKitTrackTableRepresentable(
+        let firstNextRow = plays.firstIndex {
+            if case .next = $0 { return true }
+            return false
+        } ?? rows.count
+        let canReorderQueue = player.queue != nil && player.queueEntries.nextTracks.count > 1
+
+        return AppKitTrackTableRepresentable(
             rows: rows,
             rowsRevision: rowsRevision,
             columns: [.number],
@@ -669,7 +675,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             selectedArtistId: navigationCoordinator.selectedArtistId,
             selectedAlbumId: navigationCoordinator.selectedAlbumId,
             scrollTriggerId: nil,
-            canReorder: false,
+            canReorder: canReorderQueue,
+            reorderMinRow: firstNextRow,
             store: session.store,
             trackService: session.trackService,
             playlistService: session.playlistService,
@@ -679,7 +686,26 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
                 guard let self, self.plays.indices.contains(row.number - 1) else { return }
                 self.playbackViewModel.play(queueRow: self.plays[row.number - 1])
             },
-            onReorder: nil,
+            onReorder: { [weak self] rowId, insertionRow in
+                guard let self,
+                      let fromRowIdx = self.rows.firstIndex(where: { $0.id == rowId }),
+                      self.plays.indices.contains(fromRowIdx),
+                      case let .next(fromNextIdx, _, _) = self.plays[fromRowIdx]
+                else { return }
+                let clampedInsertRow = max(firstNextRow, min(insertionRow, self.rows.count))
+                let toNextInsertionIdx: Int
+                if clampedInsertRow < self.plays.count,
+                   case let .next(targetNextIdx, _, _) = self.plays[clampedInsertRow]
+                {
+                    toNextInsertionIdx = targetNextIdx
+                } else {
+                    toNextInsertionIdx = self.player.queueEntries.nextTracks.count
+                }
+                self.playbackViewModel.reorderQueue(
+                    fromNextIndex: fromNextIdx,
+                    toInsertionNextIndex: toNextInsertionIdx,
+                )
+            },
             onNewPlaylist: { [weak self] trackId in
                 self?.onNewPlaylist?(trackId)
             },

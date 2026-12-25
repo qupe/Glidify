@@ -22,6 +22,8 @@ nonisolated struct QueueItem: Equatable {
     /// The row's uid, as the cluster names it, which a jump to it names. A row with none goes
     /// by its position and its track.
     var uid: String?
+    /// Raw track metadata preserved for `set_queue` commands.
+    var metadata: [String: String] = [:]
 }
 
 /// The queue around the current track, and the context it plays from.
@@ -34,6 +36,11 @@ nonisolated struct QueueState: Equatable {
     let previousTracks: [QueueItem]
     /// The context's own name, as the cluster gives it.
     var contextName: String?
+    /// Cluster `queue_revision` token echoed back on `set_queue` commands.
+    var queueRevision: String = ""
+    /// Unfiltered `next_tracks` and `prev_tracks` preserved verbatim for `set_queue` reordering.
+    var rawNextTracks: [QueueItem] = []
+    var rawPreviousTracks: [QueueItem] = []
 
     /// The context the queue plays from, or nil for a bare list of tracks.
     var context: String? {

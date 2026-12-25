@@ -337,6 +337,7 @@ public nonisolated struct PlayerState: Sendable {
     public var prevTracks: [ProvidedTrack] = []
     public var nextTracks: [ProvidedTrack] = []
     public var contextMetadata: [String: String] = [:]
+    public var queueRevision: String = ""
     /// What the device says cannot be done now (field 17). go-librespot reports its
     /// context's restrictions here as well.
     public var restrictions = Restrictions()
@@ -367,6 +368,8 @@ public nonisolated struct PlayerState: Sendable {
             case 21:
                 let entry = field.mapEntry
                 state.contextMetadata[entry.key] = entry.value
+            case 24:
+                state.queueRevision = field.string
             default: break
             }
         }

@@ -122,6 +122,13 @@ final class PlayerModel {
     func setActiveDevice(_ deviceId: String?) {
         activeDeviceId = deviceId
     }
+
+    /// Optimistically replaces the displayed queue during drag-and-drop reorder;
+    /// the next cluster snapshot confirms or overrides it.
+    func setQueueOptimistically(_ next: QueueState) {
+        queue = next
+        queueEntries = Queue(next)
+    }
 }
 
 // MARK: - Queue

@@ -204,6 +204,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
     let selectedAlbumId: String?
     let scrollTriggerId: UUID?
     let canReorder: Bool
+    var reorderMinRow: Int = 0
     var subtitleShowsAlbum = false
     var maxVisibleRows: Int?
     let store: AppStore
@@ -452,7 +453,7 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             if let data = try? JSONEncoder().encode(payload) {
                 item.setData(data, forType: .glidifyTracks)
             }
-            if parent.canReorder, parent.isInListOrder, draggedRows.count == 1 {
+            if parent.canReorder, parent.isInListOrder, draggedRows.count == 1, rowIndex >= parent.reorderMinRow {
                 item.setString(row.id, forType: .string)
             }
             return item
@@ -618,8 +619,12 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                 return []
             }
             let clamped = max(0, min(rowIndex, parent.rows.count))
+            if parent.reorderMinRow > 0, clamped < parent.reorderMinRow {
+                tv?.hideDropIndicator()
+                return []
+            }
             if let fromIdx = parent.rows.firstIndex(where: { $0.id == draggedId }),
-               clamped == fromIdx || clamped == fromIdx + 1
+               fromIdx < parent.reorderMinRow || clamped == fromIdx || clamped == fromIdx + 1
             {
                 tv?.hideDropIndicator()
                 return []
@@ -650,6 +655,10 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
             }
             guard let droppedId else { return false }
             let insertionIndex = max(0, min(rowIndex, parent.rows.count))
+            if parent.reorderMinRow > 0, insertionIndex < parent.reorderMinRow { return false }
+            if let fromIdx = parent.rows.firstIndex(where: { $0.id == droppedId }), fromIdx < parent.reorderMinRow {
+                return false
+            }
             parent.onReorder?(droppedId, insertionIndex)
             return true
         }

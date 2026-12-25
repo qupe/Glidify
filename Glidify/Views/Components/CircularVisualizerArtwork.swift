@@ -663,6 +663,7 @@ private struct CircularVisualizerBody: View, Animatable {
     let style: CircularVisualizerStyle
     let isAnimatingEnabled: Bool
     let shouldRun: Bool
+    var snapGeneration: UInt64 = 0
 
     var animatableData: CGFloat {
         get { animatableSize }
@@ -778,6 +779,7 @@ private struct CircularVisualizerBody: View, Animatable {
                     edgeBlurOpacity: edgeBlurOpacity,
                     artKey: artKey,
                     side: liveSize,
+                    snapGeneration: snapGeneration,
                 )
                 .frame(width: liveSize, height: liveSize)
                 .clipShape(shape)
@@ -815,6 +817,7 @@ private struct CoverArtworkCrossfadeView: View {
     let edgeBlurOpacity: Double
     let artKey: String?
     let side: CGFloat
+    var snapGeneration: UInt64 = 0
 
     @State private var previousImage: Image?
     @State private var previousEdgeBlur: Image?
@@ -823,6 +826,7 @@ private struct CoverArtworkCrossfadeView: View {
     @State private var currentKey: String?
     @State private var reveal: Double = 1.0
     @State private var cleanupTask: Task<Void, Never>?
+    @State private var lastSnapGeneration: UInt64 = 0
 
     var body: some View {
         ZStack {
@@ -868,6 +872,7 @@ private struct CoverArtworkCrossfadeView: View {
         }
         .frame(width: side, height: side)
         .onAppear {
+            lastSnapGeneration = snapGeneration
             if currentImage == nil, let image {
                 currentImage = image
                 currentEdgeBlur = (edgeBlurKey == artKey) ? edgeBlurImage : nil
@@ -875,8 +880,15 @@ private struct CoverArtworkCrossfadeView: View {
                 reveal = 1.0
             }
         }
+        .onChange(of: snapGeneration) { _, newGen in
+            snapImmediately(to: image, key: artKey, generation: newGen)
+        }
         .onChange(of: artKey) { _, newKey in
-            transition(to: image, key: newKey)
+            if lastSnapGeneration != snapGeneration {
+                snapImmediately(to: image, key: newKey, generation: snapGeneration)
+            } else {
+                transition(to: image, key: newKey)
+            }
         }
         .onChange(of: edgeBlurKey) { _, newBlurKey in
             if newBlurKey == currentKey {
@@ -893,6 +905,23 @@ private struct CoverArtworkCrossfadeView: View {
         .onDisappear {
             cleanupTask?.cancel()
             cleanupTask = nil
+        }
+    }
+
+    private func snapImmediately(to nextImage: Image?, key nextKey: String?, generation: UInt64) {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        lastSnapGeneration = generation
+        let nextBlur = (edgeBlurKey == nextKey) ? edgeBlurImage : nil
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            previousImage = nil
+            previousEdgeBlur = nil
+            currentImage = nextImage
+            currentEdgeBlur = nextBlur
+            currentKey = nextKey
+            reveal = 1.0
         }
     }
 
@@ -1435,6 +1464,7 @@ struct CircularVisualizerArtwork: View {
     let visualizerEnabled: Bool
     let style: CircularVisualizerStyle
     let isAnimatingEnabled: Bool
+    var snapGeneration: UInt64 = 0
 
     @State private var driver = VisualizerRingDriver()
     @State private var rimColors: [HSBColor] = []
@@ -1469,6 +1499,7 @@ struct CircularVisualizerArtwork: View {
             style: style,
             isAnimatingEnabled: isAnimatingEnabled,
             shouldRun: shouldRun,
+            snapGeneration: snapGeneration,
         )
         .task(id: artKey) {
             await loadRimColorsIfNeeded(for: artKey)
