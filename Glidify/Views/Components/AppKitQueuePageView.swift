@@ -53,6 +53,13 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     private var uiScale: CGFloat = 1.0
     private var reorderAnimationUntil: CFTimeInterval = 0
     private var needsRefreshAfterReorder = false
+    private var lastActiveDeviceId: String?
+    private var pendingDeviceCrossfadeUntil: CFTimeInterval = 0
+    private var lastDeviceText: String = ""
+    private var lastMetaText: String = ""
+    private var lastHasDevice = false
+    private var lastColumnHeaderMinY: CGFloat?
+    private var needsInitialScrollToCurrent = true
 
     var onNewPlaylist: ((String) -> Void)?
 
@@ -145,6 +152,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            needsInitialScrollToCurrent = true
             startObservingIfNeeded()
             syncEnclosingScrollViewIfNeeded()
             refresh(forceReload: false)
@@ -176,7 +184,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         refresh(forceReload: false)
     }
 
-    func scrollToCurrentTrack() {
+    func scrollToCurrentTrack(animated: Bool = true) {
         guard let currentRowId,
               let idx = rows.firstIndex(where: { $0.id == currentRowId }),
               let scrollView = enclosingScrollView,
@@ -187,12 +195,20 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         let rowRectInDoc = tableView.convert(tableView.rect(ofRow: idx), to: documentView)
         let insets = scrollView.contentInsets
         let visibleHeight = max(1, clipView.bounds.height - insets.top - insets.bottom)
-        let desiredY = rowRectInDoc.midY - visibleHeight * 0.42 - insets.top
+        let desiredY = rowRectInDoc.midY - visibleHeight * 0.38 - insets.top
         let minY = -insets.top
         let maxY = max(minY, documentView.bounds.height + insets.bottom - clipView.bounds.height)
         let targetOrigin = NSPoint(x: clipView.bounds.origin.x, y: min(max(desiredY, minY), maxY))
 
         if abs(clipView.bounds.origin.y - targetOrigin.y) < 1.0 {
+            return
+        }
+        if !animated {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            clipView.setBoundsOrigin(targetOrigin)
+            scrollView.reflectScrolledClipView(clipView)
+            CATransaction.commit()
             return
         }
         NSAnimationContext.runAnimationGroup { ctx in
@@ -205,6 +221,20 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
                 guard let scrollView, let clipView else { return }
                 scrollView.reflectScrolledClipView(clipView)
             }
+        }
+    }
+
+    private func scrollToCurrentTrackOnOpenIfNeeded() {
+        guard needsInitialScrollToCurrent,
+              currentRowId != nil,
+              rows.contains(where: { $0.id == currentRowId })
+        else { return }
+        needsInitialScrollToCurrent = false
+        // Snap immediately to the playing row once layout/document height settle.
+        scrollToCurrentTrack(animated: false)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, !self.isEffectivelyHidden else { return }
+            self.scrollToCurrentTrack(animated: false)
         }
     }
 
@@ -330,6 +360,12 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         let rowStride = (48 * s).rounded() + 2
         let tableH = CGFloat(rows.count) * rowStride
 
+        let prevHeaderY = lastColumnHeaderMinY
+        let deviceRowVisibilityChanged = (prevHeaderY != nil && lastHasDevice != hasDevice)
+        let shouldAnimateDeviceRow = deviceRowVisibilityChanged && !isEffectivelyHidden && window != nil
+        lastHasDevice = hasDevice
+        lastColumnHeaderMinY = y
+
         let chFrame = NSRect(x: 0, y: y, width: W, height: colHeaderH)
         if columnHeaderView.frame != chFrame { columnHeaderView.frame = chFrame }
         y += colHeaderH
@@ -338,6 +374,45 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         y += hairline + 8
         let tableFrame = NSRect(x: 0, y: y, width: W, height: tableH)
         if tableView.frame != tableFrame { tableView.frame = tableFrame }
+
+        if shouldAnimateDeviceRow, let prevHeaderY {
+            let deltaY = prevHeaderY - chFrame.minY
+            if abs(deltaY) > 0.5 {
+                let shiftViews: [NSView] = [columnHeaderView, tableDivider, tableView]
+                for view in shiftViews {
+                    view.wantsLayer = true
+                    guard let layer = view.layer else { continue }
+                    let slide = CASpringAnimation(keyPath: "transform.translation.y")
+                    slide.fromValue = deltaY
+                    slide.toValue = 0
+                    slide.mass = 0.86
+                    slide.stiffness = 340
+                    slide.damping = 30
+                    slide.duration = slide.settlingDuration
+                    layer.add(slide, forKey: "queueDeviceRowShift")
+                }
+            }
+            if hasDevice {
+                let deviceViews: [NSView] = [contextPrefixLabel, contextButton, contextLabel, contextSuffixLabel, deviceIcon, deviceLabel]
+                for view in deviceViews where !view.isHidden {
+                    view.wantsLayer = true
+                    guard let layer = view.layer else { continue }
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = 0.0
+                    fade.toValue = 1.0
+                    fade.duration = 0.24
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    layer.add(fade, forKey: "queueDeviceRowFade")
+
+                    let rise = CABasicAnimation(keyPath: "transform.translation.y")
+                    rise.fromValue = -6.0
+                    rise.toValue = 0.0
+                    rise.duration = 0.26
+                    rise.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    layer.add(rise, forKey: "queueDeviceRowRise")
+                }
+            }
+        }
         return y + tableH + 32
     }
 
@@ -384,9 +459,13 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     }
 
     func flushPendingRefreshIfNeeded() {
-        guard needsRefreshWhenVisible else { return }
-        needsRefreshWhenVisible = false
-        refresh(forceReload: false)
+        needsInitialScrollToCurrent = true
+        if needsRefreshWhenVisible {
+            needsRefreshWhenVisible = false
+            refresh(forceReload: false)
+        } else {
+            scrollToCurrentTrackOnOpenIfNeeded()
+        }
     }
 
     private func observeNext(generation: UInt64) {
@@ -596,6 +675,63 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         let nextRev = computeRowsRevision(rows: built.rows, currentRowId: built.currentRowId)
         let rowsChanged = forceReload || nextRev != rowsRevision
 
+        let liveDeviceId = player.activeDeviceId
+        let now = CACurrentMediaTime()
+        let deviceSwitched = (lastActiveDeviceId != nil && liveDeviceId != lastActiveDeviceId)
+        if deviceSwitched {
+            pendingDeviceCrossfadeUntil = now + 2.5
+        }
+        lastActiveDeviceId = liveDeviceId
+
+        if hasDevice, deviceLabel.stringValue != lastDeviceText {
+            if !lastDeviceText.isEmpty && !isEffectivelyHidden {
+                Self.addCrossfade(to: deviceLabel, key: "deviceLabelFade", duration: 0.24)
+                Self.addCrossfade(to: deviceIcon, key: "deviceIconFade", duration: 0.24)
+            }
+            lastDeviceText = deviceLabel.stringValue
+        }
+        if hasMeta, metaLabel.stringValue != lastMetaText {
+            if !lastMetaText.isEmpty && !isEffectivelyHidden {
+                Self.addCrossfade(to: metaLabel, key: "metaLabelFade", duration: 0.24)
+            }
+            lastMetaText = metaLabel.stringValue
+        }
+
+        let oldRows = rows
+        let oldCurrentRowId = currentRowId
+        let hadExistingRows = !oldRows.isEmpty
+        let oldTrackIds = Set(oldRows.map(\.track.id))
+        let newTrackIds = Set(built.rows.map(\.track.id))
+        let queueContentsChanged = oldRows.map(\.track.id) != built.rows.map(\.track.id)
+        let isMajorQueueSwap = hadExistingRows
+            && !built.rows.isEmpty
+            && (now < pendingDeviceCrossfadeUntil || queueContentsChanged)
+            && !(oldTrackIds == newTrackIds && oldRows.count == built.rows.count && !queueContentsChanged)
+
+        // Capture scroll anchor BEFORE reloadData so switching devices/queues never snaps to top.
+        var savedScrollAnchor: (trackId: String?, isCurrent: Bool, offsetY: CGFloat, rawY: CGFloat)?
+        if !needsInitialScrollToCurrent && rowsChanged && hadExistingRows && !isEffectivelyHidden, let sv = enclosingScrollView {
+            let clipOriginY = sv.contentView.bounds.origin.y
+            if let oldCur = oldCurrentRowId,
+               let oldCurIdx = oldRows.firstIndex(where: { $0.id == oldCur })
+            {
+                let curRect = tableView.convert(tableView.rect(ofRow: oldCurIdx), to: sv.documentView)
+                let curOffsetY = curRect.minY - clipOriginY
+                if curOffsetY >= -tableView.rowHeight && curOffsetY <= sv.contentSize.height {
+                    savedScrollAnchor = (oldRows[oldCurIdx].track.id, true, curOffsetY, clipOriginY)
+                }
+            }
+            if savedScrollAnchor == nil {
+                let visRange = tableView.rows(in: tableView.visibleRect)
+                if visRange.length > 0, visRange.location < oldRows.count {
+                    let rowRect = tableView.convert(tableView.rect(ofRow: visRange.location), to: sv.documentView)
+                    savedScrollAnchor = (oldRows[visRange.location].track.id, false, rowRect.minY - clipOriginY, clipOriginY)
+                } else {
+                    savedScrollAnchor = (nil, false, 0, clipOriginY)
+                }
+            }
+        }
+
         let oldCoordParent = tableCoordinator?.parent
         rows = built.rows
         plays = built.plays
@@ -614,6 +750,13 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             coord.parent = rep
 
             if rowsChanged {
+                let shouldFade = isMajorQueueSwap && !contextChanged && !isEffectivelyHidden
+                if shouldFade {
+                    Self.addCrossfade(to: tableView, key: "queueRowsCrossfade", duration: 0.28)
+                    if now < pendingDeviceCrossfadeUntil {
+                        pendingDeviceCrossfadeUntil = 0
+                    }
+                }
                 if contextChanged {
                     coord.selectedRowId = nil
                     coord.clearHover()
@@ -640,6 +783,63 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             let h = layoutDocumentForWidth(bounds.width)
             notifyHeightIfNeeded(h)
         }
+
+        if needsInitialScrollToCurrent {
+            scrollToCurrentTrackOnOpenIfNeeded()
+        } else if let anchor = savedScrollAnchor {
+            restoreScrollAnchor(anchor)
+        }
+    }
+
+    private static func addCrossfade(to view: NSView, key: String, duration: CFTimeInterval) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = duration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: key)
+    }
+
+    private func restoreScrollAnchor(_ anchor: (trackId: String?, isCurrent: Bool, offsetY: CGFloat, rawY: CGFloat)) {
+        func apply() {
+            guard let sv = enclosingScrollView, let doc = sv.documentView else { return }
+            let clip = sv.contentView
+            let insets = sv.contentInsets
+            let minY = -insets.top
+            let maxY = max(minY, doc.bounds.height + insets.bottom - clip.bounds.height)
+
+            var desiredY = anchor.rawY
+            if anchor.isCurrent,
+               let curId = currentRowId,
+               let curIdx = rows.firstIndex(where: { $0.id == curId })
+            {
+                let curRect = tableView.convert(tableView.rect(ofRow: curIdx), to: doc)
+                desiredY = curRect.minY - anchor.offsetY
+            } else if let tid = anchor.trackId,
+                      let idx = rows.firstIndex(where: { $0.track.id == tid })
+            {
+                let rowRect = tableView.convert(tableView.rect(ofRow: idx), to: doc)
+                desiredY = rowRect.minY - anchor.offsetY
+            }
+            let clampedY = min(max(desiredY, minY), maxY)
+            if abs(clip.bounds.origin.y - clampedY) > 0.5 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: clampedY))
+                sv.reflectScrolledClipView(clip)
+                CATransaction.commit()
+            }
+        }
+        apply()
+        DispatchQueue.main.async { [weak self] in
+            self?.applyScrollAnchorIfNeeded(apply)
+        }
+    }
+
+    private func applyScrollAnchorIfNeeded(_ work: () -> Void) {
+        guard window != nil, CACurrentMediaTime() >= reorderAnimationUntil else { return }
+        work()
     }
 
     private func makeRepresentable(

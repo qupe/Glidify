@@ -526,10 +526,14 @@ struct SyncedLyricsView: View {
                         LyricsSyncButtonOverlay(scrollActivity: scrollActivity) {
                             scrollActivity.isManualScrolling = false
                             resumeTask?.cancel()
-                            if let activeIndex, activeIndex < lyrics.lines.count {
-                                let lineId = lyrics.lines[activeIndex].id
+                            let targetLineId: String? = if let activeIndex, activeIndex < lyrics.lines.count {
+                                lyrics.lines[activeIndex].id
+                            } else {
+                                lyrics.lines.first?.id
+                            }
+                            if let targetLineId {
                                 withAnimation(.easeInOut(duration: 0.36)) {
-                                    proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                                    proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                                 }
                             }
                         }
