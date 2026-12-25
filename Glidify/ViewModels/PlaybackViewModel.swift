@@ -1111,12 +1111,12 @@ final class PlaybackViewModel {
             rawNextTracks: reorderedRawNext,
             rawPreviousTracks: previous.rawPreviousTracks,
         )
-        player.setQueueOptimistically(updated)
+        player.setQueueOptimistically(updated, previous: previous)
 
         guard let from = commandSource,
               let to = player.activeDeviceId, !to.isEmpty
         else {
-            player.setQueueOptimistically(previous)
+            player.clearPendingQueueReorder(revertingTo: previous)
             errorMessage = String(localized: "error.no_active_device")
             return
         }
@@ -1137,20 +1137,63 @@ final class PlaybackViewModel {
                 provider: $0.provider,
             )
         }
-        let rev = previous.queueRevision
+        let rev = previous.queueRevision.isEmpty ? nil : previous.queueRevision
+
+        func appendQueueDiag(_ line: String) {
+            guard let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
+            let dir = lib.appendingPathComponent("Logs/Glidify", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("queue-diag.log")
+            guard let data = (line + "\n").data(using: .utf8) else { return }
+            if let h = try? FileHandle(forWritingTo: url) {
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: data)
+                try? h.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
 
         Task { [weak self] in
+            let devName = self?.player.activeDevice?.name ?? to
+            appendQueueDiag("SEND dev='\(devName)' from=\(from.prefix(6)) to=\(to.prefix(6)) rev='\(rev ?? "nil")' \(fromNextIndex)->\(destIndex) prev=\(prevPayload.count) next=\(nextPayload.count)")
             do {
                 try await SpclientAPI().sendCommand(
                     .setQueue(nextTracks: nextPayload, prevTracks: prevPayload, queueRevision: rev),
                     from: from,
                     to: to,
                 )
-                debugLog("PlaybackViewModel", "Reordered queue: \(fromNextIndex) -> \(destIndex) (rev=\(rev))")
+                appendQueueDiag("OK rev='\(rev ?? "nil")'")
+                debugLog("PlaybackViewModel", "Reordered queue: \(fromNextIndex) -> \(destIndex) (rev=\(rev ?? "nil"))")
             } catch {
+                let msg = error.localizedDescription
+                appendQueueDiag("ERR rev='\(rev ?? "nil")' latestRev='\(self?.player.queue?.queueRevision ?? "")' err=\(msg)")
+                // Retry once if the cluster pushed a fresh `queue_revision` while our command was in flight.
+                if msg.contains("queue_revision_mismatch"),
+                   let self,
+                   let fresh = self.player.queue?.queueRevision,
+                   !fresh.isEmpty,
+                   fresh != rev
+                {
+                    appendQueueDiag("RETRY freshRev='\(fresh)'")
+                    do {
+                        try await SpclientAPI().sendCommand(
+                            .setQueue(nextTracks: nextPayload, prevTracks: prevPayload, queueRevision: fresh),
+                            from: from,
+                            to: to,
+                        )
+                        appendQueueDiag("RETRY_OK rev='\(fresh)'")
+                        return
+                    } catch {
+                        appendQueueDiag("RETRY_ERR \(error.localizedDescription)")
+                        self.player.clearPendingQueueReorder(revertingTo: previous)
+                        self.errorMessage = error.localizedDescription
+                        return
+                    }
+                }
                 debugLog("PlaybackViewModel", "Failed to reorder queue: \(error)")
-                self?.player.setQueueOptimistically(previous)
-                self?.errorMessage = error.localizedDescription
+                self?.player.clearPendingQueueReorder(revertingTo: previous)
+                self?.errorMessage = msg
             }
         }
     }

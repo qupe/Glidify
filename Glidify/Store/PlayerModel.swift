@@ -46,6 +46,10 @@ final class PlayerModel {
     /// to tell whether one landed while it waited.
     private(set) var clusterRevision = 0
 
+    /// Guards an optimistic queue reorder against stale pre-reorder cluster echoes
+    /// so rows never bounce back and forth during the Spotify Connect round-trip.
+    private var pendingQueueReorder: (expected: [String], previous: [String], currentUri: String?, expiresAt: Double)?
+
     /// The devices as the cluster reported them; nil until it has.
     private var reportedDevices: [Device]?
 
@@ -97,8 +101,29 @@ final class PlayerModel {
             playback = snapshot.playback
         }
         if snapshot.queue != queue {
-            queue = snapshot.queue
-            queueEntries = Queue(snapshot.queue)
+            if let pending = pendingQueueReorder {
+                let now = ProcessInfo.processInfo.systemUptime
+                let incomingSig = Self.queueSignature(snapshot.queue?.nextTracks)
+                let sameCurrent = snapshot.queue?.currentTrack?.uri == pending.currentUri
+                if now >= pending.expiresAt {
+                    pendingQueueReorder = nil
+                    queue = snapshot.queue
+                    queueEntries = Queue(snapshot.queue)
+                } else if incomingSig == pending.expected {
+                    pendingQueueReorder = nil
+                    queue = snapshot.queue
+                    queueEntries = Queue(snapshot.queue)
+                } else if incomingSig == pending.previous && sameCurrent {
+                    // Ignore stale pre-reorder echo until Spotify commits `set_queue`.
+                } else {
+                    pendingQueueReorder = nil
+                    queue = snapshot.queue
+                    queueEntries = Queue(snapshot.queue)
+                }
+            } else {
+                queue = snapshot.queue
+                queueEntries = Queue(snapshot.queue)
+            }
         }
         if snapshot.devices != reportedDevices {
             reportedDevices = snapshot.devices
@@ -124,10 +149,31 @@ final class PlayerModel {
     }
 
     /// Optimistically replaces the displayed queue during drag-and-drop reorder;
-    /// the next cluster snapshot confirms or overrides it.
-    func setQueueOptimistically(_ next: QueueState) {
+    /// ignores stale pre-reorder cluster echoes briefly until Spotify confirms or times out.
+    func setQueueOptimistically(_ next: QueueState, previous: QueueState? = nil, holdSeconds: Double = 2.5) {
+        if let previous {
+            pendingQueueReorder = (
+                expected: Self.queueSignature(next.nextTracks),
+                previous: Self.queueSignature(previous.nextTracks),
+                currentUri: next.currentTrack?.uri,
+                expiresAt: ProcessInfo.processInfo.systemUptime + holdSeconds,
+            )
+        }
         queue = next
         queueEntries = Queue(next)
+    }
+
+    func clearPendingQueueReorder(revertingTo previous: QueueState? = nil) {
+        pendingQueueReorder = nil
+        if let previous {
+            queue = previous
+            queueEntries = Queue(previous)
+        }
+    }
+
+    private static func queueSignature(_ items: [QueueItem]?) -> [String] {
+        guard let items else { return [] }
+        return items.map { "\($0.uri)|\($0.uid ?? "")|\($0.provider)" }
     }
 }
 

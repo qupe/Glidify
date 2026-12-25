@@ -345,6 +345,13 @@ public actor LibrespotClient {
             canRepeat: remote.restrictions.allows(.context),
         )
         let queue = Self.mirroredQueue(of: remote)
+        if let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
+            let logDir = lib.appendingPathComponent("Logs/Glidify", isDirectory: true)
+            try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+            let logURL = logDir.appendingPathComponent("queue-mirror.log")
+            let line = "MIRROR active=\(deviceActive) rev='\(remote.queueRevision)' prev=\(remote.prevTracks.count) next=\(remote.nextTracks.count) rawCtx='\(remote.contextUri)'\n"
+            try? line.write(to: logURL, atomically: true, encoding: .utf8)
+        }
         publish {
             $0.playback = playback
             $0.queue = queue

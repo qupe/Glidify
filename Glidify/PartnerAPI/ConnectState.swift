@@ -239,7 +239,7 @@ nonisolated struct ConnectCommand: Encodable, Sendable {
     static func setQueue(
         nextTracks: [QueueTrack],
         prevTracks: [QueueTrack],
-        queueRevision: String,
+        queueRevision: String?,
     ) -> ConnectCommand {
         ConnectCommand(
             endpoint: .setQueue,

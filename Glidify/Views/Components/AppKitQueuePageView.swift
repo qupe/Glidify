@@ -51,6 +51,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     private var observationGeneration: UInt64 = 0
     private var scrollCurrentObserver: NSObjectProtocol?
     private var uiScale: CGFloat = 1.0
+    private var reorderAnimationUntil: CFTimeInterval = 0
+    private var needsRefreshAfterReorder = false
 
     var onNewPlaylist: ((String) -> Void)?
 
@@ -400,6 +402,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             _ = self.player.queue?.nextTracks
             _ = self.player.queue?.context
             _ = self.player.queue?.contextName
+            _ = self.player.activeDeviceId
             _ = self.player.activeDevice?.id
             _ = self.player.activeDevice?.name
             _ = self.player.activeDevice?.type
@@ -415,6 +418,11 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
                 if self.isEffectivelyHidden {
                     self.needsRefreshWhenVisible = true
+                    self.observeNext(generation: generation)
+                    return
+                }
+                if CACurrentMediaTime() < self.reorderAnimationUntil {
+                    self.needsRefreshAfterReorder = true
                     self.observeNext(generation: generation)
                     return
                 }
@@ -585,16 +593,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         )
 
         let built = buildQueueRows()
-        var hasher = Hasher()
-        hasher.combine(built.rows.count)
-        hasher.combine(built.currentRowId)
-        for r in built.rows {
-            hasher.combine(r.id)
-            hasher.combine(r.number)
-            hasher.combine(r.isDimmed)
-            hasher.combine(r.tag)
-        }
-        let nextRev = hasher.finalize()
+        let nextRev = computeRowsRevision(rows: built.rows, currentRowId: built.currentRowId)
         let rowsChanged = forceReload || nextRev != rowsRevision
 
         let oldCoordParent = tableCoordinator?.parent
@@ -653,7 +652,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             if case .next = $0 { return true }
             return false
         } ?? rows.count
-        let canReorderQueue = player.queue != nil && player.queueEntries.nextTracks.count > 1
+        let hasActiveDevice = !(player.activeDeviceId ?? "").isEmpty
+        let canReorderQueue = player.queue != nil && hasActiveDevice && player.queueEntries.nextTracks.count > 1
 
         return AppKitTrackTableRepresentable(
             rows: rows,
@@ -687,29 +687,206 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
                 self.playbackViewModel.play(queueRow: self.plays[row.number - 1])
             },
             onReorder: { [weak self] rowId, insertionRow in
-                guard let self,
-                      let fromRowIdx = self.rows.firstIndex(where: { $0.id == rowId }),
-                      self.plays.indices.contains(fromRowIdx),
-                      case let .next(fromNextIdx, _, _) = self.plays[fromRowIdx]
-                else { return }
-                let clampedInsertRow = max(firstNextRow, min(insertionRow, self.rows.count))
-                let toNextInsertionIdx: Int
-                if clampedInsertRow < self.plays.count,
-                   case let .next(targetNextIdx, _, _) = self.plays[clampedInsertRow]
-                {
-                    toNextInsertionIdx = targetNextIdx
-                } else {
-                    toNextInsertionIdx = self.player.queueEntries.nextTracks.count
-                }
-                self.playbackViewModel.reorderQueue(
-                    fromNextIndex: fromNextIdx,
-                    toInsertionNextIndex: toNextInsertionIdx,
-                )
+                self?.moveQueueRow(rowId: rowId, toInsertionRow: insertionRow)
             },
             onNewPlaylist: { [weak self] trackId in
                 self?.onNewPlaylist?(trackId)
             },
         )
+    }
+
+    private func computeRowsRevision(rows: [TrackTableRow], currentRowId: String?) -> Int {
+        var hasher = Hasher()
+        hasher.combine(rows.count)
+        hasher.combine(currentRowId)
+        for r in rows {
+            hasher.combine(r.id)
+            hasher.combine(r.number)
+            hasher.combine(r.isDimmed)
+            hasher.combine(r.tag)
+        }
+        return hasher.finalize()
+    }
+
+    /// Mirrors `AppKitPlaylistPageView.move(uid:toInsertionIndex:)` 1-to-1: in-place `moveRow`,
+    /// juicy spring FLIP on every displaced row, landing pop, and accent flash on the dropped row.
+    private func moveQueueRow(rowId: String, toInsertionRow insertionRow: Int) {
+        let firstNextRow = plays.firstIndex {
+            if case .next = $0 { return true }
+            return false
+        } ?? rows.count
+        guard let fromRowIdx = rows.firstIndex(where: { $0.id == rowId }),
+              fromRowIdx >= firstNextRow,
+              plays.indices.contains(fromRowIdx),
+              case let .next(fromNextIdx, _, _) = plays[fromRowIdx]
+        else { return }
+
+        let clampedInsertRow = max(firstNextRow, min(insertionRow, rows.count))
+        let destRowIdx = fromRowIdx < clampedInsertRow ? clampedInsertRow - 1 : clampedInsertRow
+        guard destRowIdx != fromRowIdx,
+              destRowIdx >= firstNextRow,
+              rows.indices.contains(destRowIdx)
+        else { return }
+
+        let toNextInsertionIdx: Int
+        if clampedInsertRow < plays.count,
+           case let .next(targetNextIdx, _, _) = plays[clampedInsertRow]
+        {
+            toNextInsertionIdx = targetNextIdx
+        } else {
+            toNextInsertionIdx = player.queueEntries.nextTracks.count
+        }
+
+        let canAnimateInPlace = tableView.numberOfRows == rows.count
+        reorderAnimationUntil = CACurrentMediaTime() + 0.50
+        needsRefreshAfterReorder = false
+
+        // Trigger Spotify Connect `set_queue` + echo-guarded optimistic queue state.
+        playbackViewModel.reorderQueue(
+            fromNextIndex: fromNextIdx,
+            toInsertionNextIndex: toNextInsertionIdx,
+        )
+
+        guard canAnimateInPlace, let coord = tableCoordinator else {
+            reorderAnimationUntil = 0
+            refresh(forceReload: true)
+            return
+        }
+
+        // 1. Snapshot vertical origins before swapping into final layout.
+        var oldYById: [String: CGFloat] = [:]
+        let visible = tableView.rows(in: tableView.visibleRect)
+        if visible.length > 0 {
+            for r in visible.location ..< min(rows.count, visible.location + visible.length) {
+                oldYById[rows[r].id] = tableView.rect(ofRow: r).minY
+            }
+        }
+        oldYById[rowId] = tableView.rect(ofRow: fromRowIdx).minY
+
+        // 2. Commit new order immediately (exact row numbers + re-indexed `.next` play slots).
+        let movedRow = rows.remove(at: fromRowIdx)
+        rows.insert(movedRow, at: destRowIdx)
+        rows = rows.enumerated().map { idx, row in
+            TrackTableRow(
+                id: row.id,
+                number: idx + 1,
+                track: row.track,
+                addedAt: row.addedAt,
+                itemUid: row.itemUid,
+                isDimmed: row.isDimmed,
+                tag: row.tag,
+            )
+        }
+        let movedPlay = plays.remove(at: fromRowIdx)
+        plays.insert(movedPlay, at: destRowIdx)
+        var nextCounter = 0
+        plays = plays.map { play in
+            switch play {
+            case let .next(_, uri, uid):
+                defer { nextCounter += 1 }
+                return .next(index: nextCounter, trackUri: uri, uid: uid)
+            default:
+                return play
+            }
+        }
+        // Align row metadata with the live `player.queueEntries` indices in case some next rows weren't hydrated.
+        let hydrated = player.queueEntries.nextRows(in: session.store.tracks)
+        var hydIdx = 0
+        for i in firstNextRow ..< plays.count where hydIdx < hydrated.count {
+            plays[i] = hydrated[hydIdx].row
+            hydIdx += 1
+        }
+
+        let nextRev = computeRowsRevision(rows: rows, currentRowId: currentRowId)
+        rowsRevision = nextRev
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let colorScheme: ColorScheme = isDark ? .dark : .light
+        let accentOption = AccentColorState.shared.option
+        let accentCG = (NSColor(accentOption.resolvedColor(for: colorScheme)).usingColorSpace(.sRGB) ?? NSColor.white).cgColor
+        coord.parent = makeRepresentable(
+            rows: rows,
+            rowsRevision: nextRev,
+            accentOption: accentOption,
+            colorScheme: colorScheme,
+        )
+
+        tableView.hideDropIndicator()
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tableView.beginUpdates()
+        tableView.moveRow(at: fromRowIdx, to: destRowIdx)
+        tableView.endUpdates()
+        tableView.layoutSubtreeIfNeeded()
+        CATransaction.commit()
+        NSAnimationContext.endGrouping()
+        coord.reconfigureVisibleRows(reloadArtwork: false)
+
+        // 3. Juicy spring FLIP animations on every displaced row + landing pop & flash on the dropped track.
+        let newVisible = tableView.rows(in: tableView.visibleRect)
+        if newVisible.length > 0 {
+            for r in newVisible.location ..< min(rows.count, newVisible.location + newVisible.length) {
+                let id = rows[r].id
+                guard let oldY = oldYById[id],
+                      let rowView = tableView.rowView(atRow: r, makeIfNecessary: false)
+                else { continue }
+                let newY = tableView.rect(ofRow: r).minY
+                let deltaY = oldY - newY
+                let isDropped = (id == rowId)
+                guard abs(deltaY) > 0.5 || isDropped else { continue }
+
+                rowView.wantsLayer = true
+                guard let layer = rowView.layer else { continue }
+
+                if abs(deltaY) > 0.5 {
+                    let spring = CASpringAnimation(keyPath: "transform.translation.y")
+                    spring.fromValue = deltaY
+                    spring.toValue = 0
+                    spring.mass = isDropped ? 0.92 : 0.82
+                    spring.stiffness = isDropped ? 360 : 420
+                    spring.damping = isDropped ? 22 : 26
+                    spring.initialVelocity = isDropped ? 1.5 : 0
+                    spring.duration = spring.settlingDuration
+                    layer.add(spring, forKey: "reorderSpringY")
+                }
+
+                if isDropped {
+                    let cx = layer.bounds.midX
+                    let cy = layer.bounds.midY
+                    var popStart = CATransform3DIdentity
+                    popStart = CATransform3DTranslate(popStart, cx, cy, 0)
+                    popStart = CATransform3DScale(popStart, 1.022, 1.045, 1)
+                    popStart = CATransform3DTranslate(popStart, -cx, -cy, 0)
+                    let pop = CASpringAnimation(keyPath: "transform")
+                    pop.fromValue = popStart
+                    pop.toValue = CATransform3DIdentity
+                    pop.mass = 0.8
+                    pop.stiffness = 390
+                    pop.damping = 21
+                    pop.duration = pop.settlingDuration
+                    layer.add(pop, forKey: "reorderPop")
+
+                    let flash = CAKeyframeAnimation(keyPath: "backgroundColor")
+                    let peak = NSColor(cgColor: accentCG)?.withAlphaComponent(0.16).cgColor ?? accentCG
+                    let clear = NSColor.clear.cgColor
+                    flash.values = [peak, peak, clear]
+                    flash.keyTimes = [0, 0.22, 1.0]
+                    flash.duration = 0.44
+                    flash.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    layer.add(flash, forKey: "reorderFlash")
+                }
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) { [weak self] in
+            guard let self else { return }
+            self.reorderAnimationUntil = 0
+            if self.needsRefreshAfterReorder {
+                self.needsRefreshAfterReorder = false
+                self.refresh(forceReload: false)
+            }
+        }
     }
 
     @objc private func handleContextClick() {
