@@ -28,7 +28,7 @@ a native spotify client for macos, built in swift with swiftui and appkit. no el
 
 ## demo
 
-https://github.com/user-attachments/assets/3de0bcf9-f5a2-4fa2-8edf-67ad9f7ea70f
+https://github.com/user-attachments/assets/3eedb48f-5fa8-45dd-ae44-75f9001a0c84
 
 ---
 

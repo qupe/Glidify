@@ -24,6 +24,7 @@ struct CursorSample: Codable {
     var t: Double
     var x: Double // normalized 0..1 inside captured sourceRect
     var y: Double
+    var alpha: Double // 0 = hidden, 1 = visible
 }
 
 struct ClickEvent: Codable {
@@ -272,6 +273,7 @@ final class LiveDriver {
     let sourceRect: CGRect // top-left global display coordinates (matching CGEvent)
     let startWallTime: TimeInterval
     private(set) var cursorPos: CGPoint
+    private(set) var cursorAlpha: Double = 0.0
     private(set) var cursorSamples: [CursorSample] = []
     private(set) var clicks: [ClickEvent] = []
     private(set) var zooms: [ZoomSegment] = []
@@ -303,7 +305,7 @@ final class LiveDriver {
 
     private func recordCursor(_ p: CGPoint) {
         let n = normalized(p)
-        cursorSamples.append(CursorSample(t: now, x: n.x, y: n.y))
+        cursorSamples.append(CursorSample(t: now, x: n.x, y: n.y, alpha: cursorAlpha))
     }
 
     private func warpMouse(to p: CGPoint) {
@@ -320,13 +322,46 @@ final class LiveDriver {
         }
     }
 
-    func glide(to target: CGPoint, duration: Double) {
+    func fadeCursor(to targetAlpha: Double, duration: Double) {
+        let from = cursorAlpha
+        let start = now
+        let steps = max(6, Int(duration * 60.0))
+        for i in 1 ... steps {
+            let raw = Double(i) / Double(steps)
+            cursorAlpha = from + (targetAlpha - from) * cursorEase(raw)
+            recordCursor(cursorPos)
+            let deadline = start + duration * raw
+            let rem = deadline - now
+            if rem > 0.001 {
+                usleep(useconds_t(rem * 1_000_000))
+            }
+        }
+        cursorAlpha = targetAlpha
+        recordCursor(cursorPos)
+    }
+
+    func hideCursor(duration: Double = 0.28) {
+        if cursorAlpha <= 0.01 {
+            cursorAlpha = 0.0
+            recordCursor(cursorPos)
+            return
+        }
+        fadeCursor(to: 0.0, duration: duration)
+    }
+
+    func glide(to target: CGPoint, duration: Double, show: Bool = true) {
         let from = cursorPos
+        let startAlpha = cursorAlpha
         let start = now
         let steps = max(8, Int(duration * 60.0))
+        let fadeInPortion = 0.35
         for i in 1 ... steps {
             let raw = Double(i) / Double(steps)
             let p = cursorEase(raw)
+            if show && startAlpha < 1.0 {
+                let fp = min(1.0, raw / fadeInPortion)
+                cursorAlpha = startAlpha + (1.0 - startAlpha) * cursorEase(fp)
+            }
             let pt = CGPoint(x: from.x + (target.x - from.x) * p, y: from.y + (target.y - from.y) * p)
             warpMouse(to: pt)
             recordCursor(pt)
@@ -336,18 +371,19 @@ final class LiveDriver {
                 usleep(useconds_t(rem * 1_000_000))
             }
         }
+        if show { cursorAlpha = 1.0 }
         warpMouse(to: target)
         recordCursor(target)
     }
 
-    func click(label: String) {
+    func click(label: String, holdSeconds: Double = 0.045) {
         let p = cursorPos
         let n = normalized(p)
         let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)
         let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
         clicks.append(ClickEvent(t: now, x: n.x, y: n.y, label: label))
         down?.post(tap: .cghidEventTap)
-        usleep(45_000)
+        usleep(useconds_t(holdSeconds * 1_000_000))
         up?.post(tap: .cghidEventTap)
         recordCursor(p)
     }
@@ -462,21 +498,65 @@ private func readBoolDefault(domain: String, key: String) -> Bool {
     return trimmed == "1" || trimmed.lowercased() == "true"
 }
 
-private func readPlaybackStatus() -> (isPlaying: Bool, volume: Int)? {
+private func readPlaybackStatus() -> (isPlaying: Bool, volume: Int, title: String, artist: String, durationMs: Int, positionMs: Int)? {
     guard let out = runGlidifyCLI(["status"]),
           let data = out.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return nil }
     let playing = obj["is_playing"] as? Bool ?? false
     let vol = obj["volume_percent"] as? Int ?? 100
-    return (playing, vol)
+    let title = obj["title"] as? String ?? ""
+    let artist = obj["artist"] as? String ?? ""
+    let dur = obj["duration_ms"] as? Int ?? 0
+    let pos = obj["position_ms"] as? Int ?? 0
+    return (playing, vol, title, artist, dur, pos)
 }
 
 private func clickMenuItem(menu: String, item: String) {
     runAppleScript("tell application \"System Events\" to tell process \"Glidify\" to click menu item \"\(item)\" of menu \"\(menu)\" of menu bar 1")
 }
 
-private func runRecord(outDir: URL) async throws {
+private func readStringDefault(domain: String, key: String) -> String? {
+    runCmd("/usr/bin/defaults", ["read", domain, key])?.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func writeDefault(domain: String, key: String, args: [String]) {
+    _ = runCmd("/usr/bin/defaults", ["write", domain, key] + args)
+}
+
+private func postRawClick(_ pt: CGPoint, right: Bool = false) {
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(50_000)
+    let downType: CGEventType = right ? .rightMouseDown : .leftMouseDown
+    let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
+    let btn: CGMouseButton = right ? .right : .left
+    CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn)?.post(tap: .cghidEventTap)
+    usleep(40_000)
+    CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: pt, mouseButton: btn)?.post(tap: .cghidEventTap)
+}
+
+private func pasteIntoFocusedField(_ text: String) {
+    let pb = NSPasteboard.general
+    let saved = pb.string(forType: .string)
+    pb.clearContents()
+    pb.setString(text, forType: .string)
+    clickMenuItem(menu: "Edit", item: "Select All")
+    usleep(80_000)
+    clickMenuItem(menu: "Edit", item: "Paste")
+    usleep(120_000)
+    let dn = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true)
+    let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
+    dn?.post(tap: .cghidEventTap)
+    usleep(35_000)
+    up?.post(tap: .cghidEventTap)
+    usleep(180_000)
+    if let saved {
+        pb.clearContents()
+        pb.setString(saved, forType: .string)
+    }
+}
+
+private func runRecord(outDir: URL, prepareQueue: Bool, track1Query: String, track2Query: String, track1StartSec: Int, track2SeekSec: Double, recordVolume: Int) async throws {
     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
     guard AXIsProcessTrusted() else {
@@ -493,16 +573,18 @@ private func runRecord(outDir: URL) async throws {
     // Save state to restore cleanly at exit.
     let origSpace = yabaiFocusedSpaceIndex()
     let origSidebarVisible = readBoolDefault(domain: glidifyBundleId, key: "windowSidebarVisible")
+    let origVizEnabled = readBoolDefault(domain: glidifyBundleId, key: "fullScreenCircularVisualizer")
+    let origVizStyle = readStringDefault(domain: glidifyBundleId, key: "fullScreenVisualizerStyle") ?? "bars"
     let origStatus = readPlaybackStatus()
     var switchedSpace = false
-    var mutedForRecording = false
+    var touchedPlayback = false
 
     if findWindowInfo(ownerName: "Glidify", titleContains: "Glidify", minWidth: 900) == nil,
        let offscreenID = findOffscreenGlidifyWindowID()
     {
         yabaiFocusWindow(offscreenID)
         switchedSpace = true
-        usleep(450_000)
+        usleep(950_000)
     }
 
     runAppleScript("tell application \"Glidify\" to activate")
@@ -531,14 +613,16 @@ private func runRecord(outDir: URL) async throws {
         let axTop = primaryH - vf.maxY + max(12.0, (vf.height - targetH) / 2.0)
         let axLeft = vf.minX + (vf.width - targetW) / 2.0
         setAXFrame(axWin, rect: CGRect(x: axLeft, y: axTop, width: targetW, height: targetH))
-        usleep(300_000)
+        usleep(350_000)
     }
 
     defer {
-        if mutedForRecording, let st = origStatus {
+        if touchedPlayback, let st = origStatus {
             if !st.isPlaying { _ = runGlidifyCLI(["pause"]) }
             _ = runGlidifyCLI(["volume", "\(st.volume)"])
         }
+        writeDefault(domain: glidifyBundleId, key: "fullScreenCircularVisualizer", args: ["-bool", origVizEnabled ? "true" : "false"])
+        writeDefault(domain: glidifyBundleId, key: "fullScreenVisualizerStyle", args: ["-string", origVizStyle])
         // Explicitly reconcile sidebar state rather than blind toggle.
         let curSidebar = readBoolDefault(domain: glidifyBundleId, key: "windowSidebarVisible")
         if curSidebar != origSidebarVisible {
@@ -558,20 +642,90 @@ private func runRecord(outDir: URL) async throws {
     }
 
     // Prepare clean starting state OFF-CAMERA:
-    // 1) Close Ambient overlay if active, hide left sidebar.
+    // 1) Close Ambient overlay if active.
     let closeOverlayPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.968, y: settledInfo.rect.minY + settledInfo.rect.height * 0.045)
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: closeOverlayPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(60_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: closeOverlayPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(40_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: closeOverlayPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    postRawClick(closeOverlayPt)
     usleep(400_000)
+
+    // 2) Optionally search & play track 1, then queue track 2 as "Play Next" using the live Search bar (sidebar shown so coordinates match).
+    if prepareQueue {
+        if !readBoolDefault(domain: glidifyBundleId, key: "windowSidebarVisible") {
+            clickMenuItem(menu: "View", item: "Show or Hide Sidebar")
+            usleep(450_000)
+        }
+        let searchBoxPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.875, y: settledInfo.rect.minY + settledInfo.rect.height * 0.024)
+        // Search track 1 and click first song row to play it.
+        postRawClick(searchBoxPt)
+        usleep(180_000)
+        pasteIntoFocusedField(track1Query)
+        usleep(2_000_000)
+        let firstSongPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.30, y: settledInfo.rect.minY + settledInfo.rect.height * 0.208)
+        postRawClick(firstSongPt)
+        usleep(1_400_000)
+        // Verify track 1 started (poll up to 3.0s). Abort if wrong window stole focus.
+        var matchedTrack1 = false
+        for _ in 0 ..< 12 {
+            if let st = readPlaybackStatus(), st.title.localizedCaseInsensitiveContains("Center Mass") || st.title.localizedCaseInsensitiveContains(track1Query.split(separator: " ").first.map(String.init) ?? "") {
+                print("Queued track 1: \(st.artist) — \(st.title) (\(st.durationMs / 1000)s)")
+                matchedTrack1 = true
+                break
+            }
+            usleep(250_000)
+        }
+        if !matchedTrack1 {
+            throw NSError(domain: "GlidifyLiveDemo", code: 16, userInfo: [NSLocalizedDescriptionKey: "Track 1 did not switch to '\(track1Query)' — keep Glidify focused during recording"])
+        }
+        // Search track 2 and open "..." menu on row 1 -> Down Arrow + Return picks "Play Next".
+        postRawClick(searchBoxPt)
+        usleep(180_000)
+        pasteIntoFocusedField(track2Query)
+        usleep(2_000_000)
+        let secondMorePt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.7292, y: settledInfo.rect.minY + settledInfo.rect.height * 0.2079)
+        postRawClick(secondMorePt)
+        usleep(350_000)
+        for keyCode: CGKeyCode in [125, 36] {
+            let dn = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)
+            dn?.post(tap: .cghidEventTap)
+            usleep(40_000)
+            up?.post(tap: .cghidEventTap)
+            usleep(120_000)
+        }
+        usleep(500_000)
+        // Clear the top-right Search field cleanly (Esc in case menu lingers -> focus -> Select All -> Delete -> clear button).
+        for keyCode: CGKeyCode in [53] {
+            let dn = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)
+            dn?.post(tap: .cghidEventTap)
+            usleep(35_000)
+            up?.post(tap: .cghidEventTap)
+        }
+        usleep(200_000)
+        let searchClearPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.9776, y: settledInfo.rect.minY + settledInfo.rect.height * 0.0245)
+        postRawClick(searchClearPt)
+        usleep(180_000)
+        postRawClick(searchBoxPt)
+        usleep(150_000)
+        clickMenuItem(menu: "Edit", item: "Select All")
+        usleep(80_000)
+        let delDn = CGEvent(keyboardEventSource: nil, virtualKey: 51, keyDown: true)
+        let delUp = CGEvent(keyboardEventSource: nil, virtualKey: 51, keyDown: false)
+        delDn?.post(tap: .cghidEventTap)
+        usleep(35_000)
+        delUp?.post(tap: .cghidEventTap)
+        usleep(120_000)
+        // Click neutral top-center area to drop search focus ring cleanly.
+        postRawClick(CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.50, y: settledInfo.rect.minY + settledInfo.rect.height * 0.024))
+        usleep(250_000)
+    }
+
+    // 3) Hide left sidebar.
     if readBoolDefault(domain: glidifyBundleId, key: "windowSidebarVisible") {
         clickMenuItem(menu: "View", item: "Show or Hide Sidebar")
         usleep(450_000)
     }
 
-    // 2) Reset Albums scroll to top (y=0) off-camera so the hero cover, title, and Play/Shuffle buttons show cleanly.
+    // 4) Reset Albums scroll to top (y=0) off-camera so the hero cover, title, and Play/Shuffle buttons show cleanly.
     clickMenuItem(menu: "Navigate", item: "Albums")
     usleep(900_000)
     let scrollCenterPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.42, y: settledInfo.rect.minY + settledInfo.rect.height * 0.45)
@@ -587,16 +741,12 @@ private func runRecord(outDir: URL) async throws {
     }
     usleep(300_000)
 
-    // 3) Pre-select Radiohead (circle 4 in the collapsed artist strip) so Artists has a rich scrollable discography with zero skeletons.
+    // 5) Pre-select Radiohead (circle 4 in the collapsed artist strip) so Artists has a rich clean discography.
     clickMenuItem(menu: "Navigate", item: "Artists")
-    usleep(900_000)
-    let radioheadPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.028, y: settledInfo.rect.minY + settledInfo.rect.height * 0.332)
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: radioheadPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(80_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: radioheadPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(40_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: radioheadPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(2_200_000)
+    usleep(1_400_000)
+    let radioheadPt = CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.0290, y: settledInfo.rect.minY + settledInfo.rect.height * 0.3371)
+    postRawClick(radioheadPt)
+    usleep(2_400_000)
     // Reset Radiohead scroll to top (y=0) off-camera.
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: scrollCenterPt, mouseButton: .left)?.post(tap: .cghidEventTap)
     usleep(60_000)
@@ -610,15 +760,36 @@ private func runRecord(outDir: URL) async throws {
     }
     usleep(200_000)
 
-    // 4) Navigate back to Startpage AND pre-position audio silently at 0:00 (NO seek inside recording!).
+    // 6) Make sure circular visualizer starts ON in Aura mode (so we visibly turn Aura OFF on Tame Impala).
+    let curVizOn = readBoolDefault(domain: glidifyBundleId, key: "fullScreenCircularVisualizer")
+    let curVizStyle = readStringDefault(domain: glidifyBundleId, key: "fullScreenVisualizerStyle") ?? "bars"
+    if !curVizOn || curVizStyle != "aura" {
+        clickMenuItem(menu: "View", item: "Full-Screen Player")
+        usleep(750_000)
+        postRawClick(CGPoint(x: settledInfo.rect.minX + settledInfo.rect.width * 0.7185, y: settledInfo.rect.minY + settledInfo.rect.height * 0.0458))
+        usleep(450_000)
+        postRawClick(closeOverlayPt)
+        usleep(450_000)
+    }
+
+    // 7) Navigate back to Startpage AND pre-position track 1 at target start time (default 0:48) with audible volume (NOT 0!).
     clickMenuItem(menu: "Navigate", item: "Startpage")
     usleep(500_000)
     if origStatus != nil {
-        _ = runGlidifyCLI(["volume", "0"])
-        mutedForRecording = true
-        _ = runGlidifyCLI(["pause"])
-        _ = runGlidifyCLI(["seek", "0"])
+        let vol = max(10, min(100, recordVolume))
+        _ = runGlidifyCLI(["volume", "\(vol)"])
+        touchedPlayback = true
+        _ = runGlidifyCLI(["seek", "\(track1StartSec)"])
         usleep(350_000)
+        // Verify playback is actually paused at track1StartSec so clicking Play in Full-Screen resumes (not pauses!).
+        for _ in 0 ..< 5 {
+            if let st = readPlaybackStatus(), !st.isPlaying { break }
+            _ = runGlidifyCLI(["pause"])
+            usleep(300_000)
+        }
+        if let st = readPlaybackStatus() {
+            print("Pre-positioned track 1: \(st.artist) — \(st.title) playing=\(st.isPlaying) pos=\(st.positionMs)ms vol=\(st.volume)%")
+        }
     }
 
     // Grab SCShareableContent display matching the main window.
@@ -663,63 +834,74 @@ private func runRecord(outDir: URL) async throws {
     }
     let originUptime = recorder.firstFrameUptime ?? ProcessInfo.processInfo.systemUptime
 
-    print("Recording live Glidify window \(srcW)x\(srcH) (\(pixelW)x\(pixelH) @ \(fps)fps, sidebar hidden)...")
+    print("Recording live Glidify window \(srcW)x\(srcH) (\(pixelW)x\(pixelH) @ \(fps)fps, vol=\(recordVolume)%, sidebar hidden, auto-hide cursor)...")
     let driver = LiveDriver(sourceRect: captureRect, originUptime: originUptime)
 
-    // 1. Startpage (left sidebar hidden) — calm hover over Recently Played
-    driver.wait(0.45)
-    driver.glide(to: driver.absPoint(0.24, 0.22), duration: 0.65)
-    driver.wait(0.35)
+    // 1. Startpage (cursor hidden) — gentle zoom on Recently Played
+    driver.wait(0.85)
     let z1Start = driver.now
-    driver.glide(to: driver.absPoint(0.44, 0.22), duration: 0.60)
-    driver.wait(0.55)
-    driver.addZoom(startT: z1Start, endT: driver.now, scale: 1.16, focusX: 0.36, focusY: 0.26)
-    driver.wait(0.95)
-
-    // 2. Albums (pre-scrolled to y=0 so hero cover, title, Play/Shuffle sit at top) + silky 120 Hz scroll
-    clickMenuItem(menu: "Navigate", item: "Albums")
     driver.wait(1.30)
-    driver.glide(to: driver.absPoint(0.42, 0.45), duration: 0.50)
-    driver.smoothScroll(totalDy: -260, duration: 1.35)
-    driver.wait(0.45)
-    driver.smoothScroll(totalDy: 260, duration: 1.25)
+    driver.addZoom(startT: z1Start, endT: driver.now, scale: 1.15, focusX: 0.36, focusY: 0.26)
+    driver.wait(0.85)
+
+    // 2. Albums (pre-scrolled to y=0, cursor hidden over empty hero header so no track row hovers!) + silky 120 Hz scroll
+    clickMenuItem(menu: "Navigate", item: "Albums")
+    driver.wait(1.25)
+    driver.glide(to: driver.absPoint(0.62, 0.16), duration: 0.08, show: false)
+    driver.smoothScroll(totalDy: -260, duration: 1.30)
+    driver.wait(0.40)
+    driver.smoothScroll(totalDy: 260, duration: 1.20)
     driver.wait(0.35)
 
-    // 3. Artists (Radiohead preloaded at y=0, rich discography, zero skeletons) + silky 120 Hz scroll
+    // 3. Artists (Radiohead preloaded at y=0, cursor hidden over empty hero header so no track row hovers!) + silky 120 Hz scroll
     clickMenuItem(menu: "Navigate", item: "Artists")
-    driver.wait(1.40)
-    driver.glide(to: driver.absPoint(0.42, 0.45), duration: 0.45)
-    driver.smoothScroll(totalDy: -240, duration: 1.30)
-    driver.wait(0.45)
-    driver.smoothScroll(totalDy: 240, duration: 1.20)
+    driver.wait(1.35)
+    driver.glide(to: driver.absPoint(0.62, 0.16), duration: 0.08, show: false)
+    driver.smoothScroll(totalDy: -240, duration: 1.25)
+    driver.wait(0.40)
+    driver.smoothScroll(totalDy: 240, duration: 1.15)
     driver.wait(0.35)
 
-    // 4. Full-Screen Ambient player — real Play click -> continuous natural lyrics wave (NO seek!)
+    // 4. Full-Screen Ambient player — Center Mass (Twenty One Pilots) starting right at 0:48 with Aura already ON!
     clickMenuItem(menu: "View", item: "Full-Screen Player")
-    driver.wait(0.90)
-    driver.glide(to: driver.absPoint(0.258, 0.791), duration: 0.55)
-    driver.wait(0.10)
+    driver.wait(0.85)
+    // Pre-position mouse near Play while hidden, then fade in smoothly as it glides to Play.
+    driver.glide(to: driver.absPoint(0.31, 0.72), duration: 0.04, show: false)
+    driver.glide(to: driver.absPoint(0.2599, 0.7902), duration: 0.55, show: true)
+    driver.wait(0.08)
     driver.click(label: "Play")
-    driver.glide(to: driver.absPoint(0.95, 0.92), duration: 0.50)
+    driver.hideCursor(duration: 0.28)
     let z4Start = driver.now
-    driver.wait(3.80)
-    driver.addZoom(startT: z4Start + 0.40, endT: driver.now - 0.15, scale: 1.18, focusX: 0.54, focusY: 0.44)
-    driver.wait(1.20)
+    driver.wait(4.10)
+    driver.addZoom(startT: z4Start + 0.35, endT: driver.now - 0.10, scale: 1.16, focusX: 0.52, focusY: 0.45)
 
-    // 5. Real click on Next Track (>>) -> natural smooth cover + backdrop crossfade + live lyrics start (NO seek!)
-    driver.glide(to: driver.absPoint(0.316, 0.791), duration: 0.65)
-    driver.wait(0.14)
+    // 5. Real click on Next Track (>>) -> Tame Impala, immediately seek with cursor to 0:28, then turn Aura OFF!
+    driver.glide(to: driver.absPoint(0.3150, 0.7902), duration: 0.52, show: true)
+    driver.wait(0.10)
     driver.click(label: "Next Track")
-    driver.glide(to: driver.absPoint(0.95, 0.92), duration: 0.55)
-    driver.wait(4.80)
+    // Allow cover crossfade & metadata duration to update before clicking 0:28 on the seek bar.
+    driver.wait(0.60)
+    var track2DurSec = 465.587
+    if let st = readPlaybackStatus() {
+        if st.durationMs > 1000 { track2DurSec = Double(st.durationMs) / 1000.0 }
+        print("Switched to track 2: \(st.artist) — \(st.title) (\(String(format: "%.1fs", track2DurSec)))")
+    }
+    let seekFrac = max(0.0, min(1.0, track2SeekSec / track2DurSec))
+    let seekX = 0.1264 + seekFrac * (0.3931 - 0.1264)
+    driver.glide(to: driver.absPoint(seekX, 0.7048), duration: 0.48, show: true)
+    driver.wait(0.06)
+    driver.click(label: "Seek 0:28", holdSeconds: 0.08)
+    driver.wait(0.28)
+
+    // Immediately click Aura visualizer toggle (top-right sparkles icon) to switch Aura OFF -> crisp rounded square.
+    driver.glide(to: driver.absPoint(0.7185, 0.0458), duration: 0.72, show: true)
+    driver.wait(0.08)
+    driver.click(label: "Aura Off")
+    driver.hideCursor(duration: 0.28)
+    driver.wait(5.20)
 
     // Exit Ambient overlay cleanly so the user's app ends tidy.
-    let endClose = driver.absPoint(0.968, 0.045)
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: endClose, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(50_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: endClose, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(40_000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: endClose, mouseButton: .left)?.post(tap: .cghidEventTap)
+    postRawClick(driver.absPoint(0.968, 0.045))
     usleep(250_000)
 
     try await stream.stopCapture()
@@ -751,11 +933,11 @@ private func rgb(_ hex: UInt32, _ alpha: CGFloat = 1.0) -> CGColor {
     return CGColor(srgbRed: r, green: g, blue: b, alpha: alpha)
 }
 
-private func sampleCursor(_ samples: [CursorSample], at t: Double) -> Point2D {
-    guard let first = samples.first else { return Point2D(x: 0.5, y: 0.5) }
-    if t <= first.t { return Point2D(x: first.x, y: first.y) }
-    guard let last = samples.last else { return Point2D(x: first.x, y: first.y) }
-    if t >= last.t { return Point2D(x: last.x, y: last.y) }
+private func sampleCursor(_ samples: [CursorSample], at t: Double) -> (x: Double, y: Double, alpha: Double) {
+    guard let first = samples.first else { return (0.5, 0.5, 0.0) }
+    if t <= first.t { return (first.x, first.y, first.alpha) }
+    guard let last = samples.last else { return (first.x, first.y, first.alpha) }
+    if t >= last.t { return (last.x, last.y, last.alpha) }
 
     var lo = 0
     var hi = samples.count - 1
@@ -767,21 +949,23 @@ private func sampleCursor(_ samples: [CursorSample], at t: Double) -> Point2D {
     let b = samples[hi]
     let dt = b.t - a.t
     let f = dt > 1e-6 ? max(0.0, min(1.0, (t - a.t) / dt)) : 0.0
-    return Point2D(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+    return (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.alpha + (b.alpha - a.alpha) * f)
 }
 
-private func sampleCursorSmooth(_ samples: [CursorSample], at t: Double) -> Point2D {
+private func sampleCursorSmooth(_ samples: [CursorSample], at t: Double) -> (x: Double, y: Double, alpha: Double) {
     // Light temporal smoothing eliminates micro-steps without lagging behind clicks.
     let offsets = [-0.030, -0.015, 0.0, 0.015, 0.030]
     let weights = [0.10, 0.20, 0.40, 0.20, 0.10]
     var sx = 0.0
     var sy = 0.0
+    var sa = 0.0
     for (o, w) in zip(offsets, weights) {
         let pt = sampleCursor(samples, at: t + o)
         sx += pt.x * w
         sy += pt.y * w
+        sa += pt.alpha * w
     }
-    return Point2D(x: sx, y: sy)
+    return (sx, sy, sa)
 }
 
 /// C1-continuous full-bleed crop rectangle in normalized top-left source coordinates.
@@ -831,7 +1015,8 @@ private func sampleCropRect(_ zooms: [ZoomSegment], at t: Double) -> (x: Double,
     return (x, y, bestW, bestH, 1.0 / bestW)
 }
 
-private func drawArrowCursor(_ ctx: CGContext, tipX: CGFloat, tipY: CGFloat, scale: CGFloat) {
+private func drawArrowCursor(_ ctx: CGContext, tipX: CGFloat, tipY: CGFloat, scale: CGFloat, alpha: CGFloat) {
+    if alpha <= 0.01 { return }
     // Note: CoreGraphics y-axis points UP; convert arrow offsets accordingly.
     let s = 26.0 * scale
     let path = CGMutablePath()
@@ -845,6 +1030,8 @@ private func drawArrowCursor(_ ctx: CGContext, tipX: CGFloat, tipY: CGFloat, sca
     path.closeSubpath()
 
     ctx.saveGState()
+    ctx.setAlpha(alpha)
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
     ctx.translateBy(x: tipX, y: tipY)
     ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 6, color: CGColor(gray: 0, alpha: 0.42))
     ctx.addPath(path)
@@ -856,6 +1043,7 @@ private func drawArrowCursor(_ ctx: CGContext, tipX: CGFloat, tipY: CGFloat, sca
     ctx.setLineWidth(1.6)
     ctx.setLineJoin(.round)
     ctx.strokePath()
+    ctx.endTransparencyLayer()
     ctx.restoreGState()
 }
 
@@ -1003,7 +1191,7 @@ private func runCompose(rawURL: URL, eventsURL: URL, outURL: URL) async throws {
         }
         let curX = CGFloat((cp.x - crop.x) / crop.w * Double(W))
         let curY = CGFloat((1.0 - (cp.y - crop.y) / crop.h) * Double(H))
-        drawArrowCursor(ctx, tipX: curX, tipY: curY, scale: pressScale * 1.05)
+        drawArrowCursor(ctx, tipX: curX, tipY: curY, scale: pressScale * 1.05, alpha: CGFloat(max(0.0, min(1.0, cp.alpha))))
 
         let pts = CMTime(value: Int64(frameIdx), timescale: CMTimeScale(fps))
         adaptor.append(pb, withPresentationTime: pts)
@@ -1038,7 +1226,21 @@ enum GlidifyLiveDemoMain {
             switch mode {
             case "record":
                 guard let out = flag("--out") else { exit(2) }
-                try await runRecord(outDir: URL(fileURLWithPath: out))
+                let prepareQueue = !args.contains("--keep-queue")
+                let track1 = flag("--track1") ?? "Center Mass Twenty One Pilots"
+                let track2 = flag("--track2") ?? "Let It Happen Tame Impala"
+                let start1 = Int(flag("--track1-start") ?? "48") ?? 48
+                let seek2 = Double(flag("--track2-seek") ?? "28") ?? 28.0
+                let vol = Int(flag("--volume") ?? "65") ?? 65
+                try await runRecord(
+                    outDir: URL(fileURLWithPath: out),
+                    prepareQueue: prepareQueue,
+                    track1Query: track1,
+                    track2Query: track2,
+                    track1StartSec: start1,
+                    track2SeekSec: seek2,
+                    recordVolume: vol,
+                )
             case "compose":
                 guard let raw = flag("--raw"), let ev = flag("--events"), let out = flag("--out") else { exit(2) }
                 try await runCompose(
