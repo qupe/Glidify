@@ -370,10 +370,13 @@ struct SettingsRow<Control: View>: View {
                         .foregroundStyle(.primary)
                 }
                 if let subtitle {
+                    let subtitleID = "\(String(describing: subtitle))"
                     Text(subtitle)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
+                        .animation(.easeOut(duration: 0.20), value: subtitleID)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -899,6 +902,7 @@ private struct GeneralSettingsView: View {
     @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
     @State private var languageState = AppLanguageState.shared
+    @AppStorage(SidebarHoverStyle.storageKey) private var sidebarHoverStyle: SidebarHoverStyle = .list
     private let startpagePrefs = StartpagePreferences.shared
     private let debugPrefs = DebugHUDPreferences.shared
 
@@ -1068,6 +1072,20 @@ private struct GeneralSettingsView: View {
                         Text(style.titleKey)
                     }
                     .disabled(!barAppearanceState.isTintEnabled)
+                }
+
+                SettingsRowDivider()
+
+                SettingsRow(
+                    title: "preferences.sidebar_hover",
+                    subtitle: sidebarHoverStyle.hintKey,
+                ) {
+                    SettingsPillPicker(
+                        options: SidebarHoverStyle.allCases,
+                        selection: $sidebarHoverStyle,
+                    ) { style in
+                        Text(style.titleKey)
+                    }
                 }
             }
 

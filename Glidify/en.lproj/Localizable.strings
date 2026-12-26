@@ -816,3 +816,10 @@
 "status_banner.audio.title" = "System Audio Recording access needed";
 "status_banner.audio.message" = "Allow access in System Settings to enable EQ and visualizer.";
 "status_banner.audio.open_settings" = "System Settings";
+
+/* Sidebar Hover Animation */
+"preferences.sidebar_hover" = "Sidebar Hover Animation";
+"preferences.sidebar_hover.glide" = "Smooth Glide";
+"preferences.sidebar_hover.list" = "Like Lists";
+"preferences.sidebar_hover.glide_hint" = "A soft spring-driven highlight glides between sidebar items.";
+"preferences.sidebar_hover.list_hint" = "Each item highlights directly, matching albums, queue, and track lists.";

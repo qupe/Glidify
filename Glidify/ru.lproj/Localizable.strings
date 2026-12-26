@@ -816,3 +816,10 @@
 "status_banner.audio.title" = "Нужен доступ к записи системного звука";
 "status_banner.audio.message" = "Включи доступ в Системных настройках, чтобы работали эквалайзер и визуализатор.";
 "status_banner.audio.open_settings" = "Настройки macOS";
+
+/* Sidebar Hover Animation */
+"preferences.sidebar_hover" = "Анимация наведения в боковом меню";
+"preferences.sidebar_hover.glide" = "Плавная";
+"preferences.sidebar_hover.list" = "Как в списках";
+"preferences.sidebar_hover.glide_hint" = "Мягкая «желейная» подсветка плавно перетекает между пунктами меню.";
+"preferences.sidebar_hover.list_hint" = "Каждый пункт подсвечивается сразу сам — как в альбомах, очереди и треках.";

@@ -7,6 +7,29 @@
 
 import SwiftUI
 
+enum SidebarHoverStyle: String, CaseIterable, Identifiable {
+    case list
+    case glide
+
+    static let storageKey = "sidebarHoverStyle"
+
+    var id: String { rawValue }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .glide: "preferences.sidebar_hover.glide"
+        case .list: "preferences.sidebar_hover.list"
+        }
+    }
+
+    var hintKey: LocalizedStringKey {
+        switch self {
+        case .glide: "preferences.sidebar_hover.glide_hint"
+        case .list: "preferences.sidebar_hover.list_hint"
+        }
+    }
+}
+
 enum NavigationItem: Hashable, Identifiable {
     case startpage
     case searchResults
@@ -96,6 +119,7 @@ struct SidebarView: View {
     @Environment(PlayerModel.self) private var player
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SidebarHoverStyle.storageKey) private var sidebarHoverStyle: SidebarHoverStyle = .list
 
     private static let mainNavItems: [NavigationItem] = [.startpage, .searchResults, .queue, .speakers]
     private var libraryNavItems: [NavigationItem] {
@@ -143,7 +167,7 @@ struct SidebarView: View {
             .padding(.bottom, 12)
             .trackpadScrollOptimized()
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: hoveredItem)
+        .animation(sidebarHoverStyle == .glide ? .spring(response: 0.28, dampingFraction: 0.84) : nil, value: hoveredItem)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: selection)
         .onChange(of: LocalLibraryStore.shared.showInSidebar) { _, visible in
             if !visible && selection == .localFiles {
@@ -163,6 +187,7 @@ struct SidebarView: View {
             isHovered: hoveredItem == item,
             accentColor: accentColor,
             badgeCount: item == .queue ? player.queueEntries.nextTracks.count : 0,
+            hoverStyle: sidebarHoverStyle,
             hoverNamespace: hoverNamespace,
             selectionNamespace: selectionNamespace,
             onHoverChange: { hovering in
@@ -316,6 +341,7 @@ private struct SidebarNavRow: View {
     let isHovered: Bool
     let accentColor: Color
     let badgeCount: Int
+    let hoverStyle: SidebarHoverStyle
     let hoverNamespace: Namespace.ID
     let selectionNamespace: Namespace.ID
     let onHoverChange: (Bool) -> Void
@@ -325,14 +351,20 @@ private struct SidebarNavRow: View {
 
     var body: some View {
         let s = UIScaleState.shared.scale
+        let isListHover = hoverStyle == .list
+        let iconSpring: Animation = isListHover
+            ? .interpolatingSpring(mass: 1.0, stiffness: 685.4, damping: 39.8)
+            : .spring(response: 0.26, dampingFraction: 0.78)
+        let rowSpring: Animation = .interpolatingSpring(mass: 1.0, stiffness: 685.4, damping: 39.8)
+
         Button(action: action) {
             HStack(spacing: 9 * s) {
                 Image(systemName: item.icon)
                     .font(.system(size: 13.5 * s, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(iconColor)
                     .frame(width: 18 * s)
-                    .scaleEffect(isHovered && !isSelected ? 1.08 : 1.0)
-                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isHovered)
+                    .scaleEffect(isHovered && !isSelected ? (isListHover ? 1.07 : 1.08) : 1.0)
+                    .animation(iconSpring, value: isHovered)
 
                 Text(item.sidebarTitle)
                     .font(.system(size: 13 * s, weight: isSelected ? .semibold : .regular))
@@ -357,7 +389,15 @@ private struct SidebarNavRow: View {
             .padding(.vertical, 7 * s)
             .background {
                 ZStack {
-                    if isHovered && !isSelected {
+                    if isListHover {
+                        // Matches AppKitTrackTable row pill: independent per-row easeOut fade + snappy spring nudge.
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.primary.opacity(isHovered && !isSelected ? 0.075 : 0.0))
+                            .scaleEffect(isHovered && !isSelected ? 1.016 : 1.0)
+                            .offset(x: isHovered && !isSelected ? 3.0 : 0.0)
+                            .animation(.easeOut(duration: 0.18), value: isHovered && !isSelected)
+                            .animation(rowSpring, value: isHovered && !isSelected)
+                    } else if isHovered && !isSelected {
                         RoundedRectangle(cornerRadius: 8)
                             .fill(Color.primary.opacity(0.09))
                             .overlay {
@@ -374,6 +414,7 @@ private struct SidebarNavRow: View {
                                 RoundedRectangle(cornerRadius: 8)
                                     .strokeBorder(accentColor.opacity(0.24), lineWidth: 0.75)
                             }
+                            .animation(isListHover ? .easeOut(duration: 0.18) : nil, value: isHovered)
                             .matchedGeometryEffect(id: "sidebarSelection", in: selectionNamespace)
                     }
                 }
