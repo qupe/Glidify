@@ -87,9 +87,12 @@ fi
 # Generate calm graphite 2x Retina background (1320x840) matching glidify.de.
 BG_PNG="$STAGE_DIR/.background/background.png"
 PY_BIN="python3"
-if [[ -x "$REPO_DIR/../.venv/bin/python" ]]; then
-    PY_BIN="$REPO_DIR/../.venv/bin/python"
-fi
+for candidate in "${DMG_DS_PYTHON:-}" "$REPO_DIR/../.venv/bin/python" "python3"; do
+    if [[ -n "$candidate" ]] && "$candidate" -c "import PIL" >/dev/null 2>&1; then
+        PY_BIN="$candidate"
+        break
+    fi
+done
 
 if "$PY_BIN" -c "import PIL" >/dev/null 2>&1; then
     "$PY_BIN" - "$BG_PNG" "$WIN_W" "$WIN_H" "$APP_X" "$APP_Y" "$APPS_X" "$APPS_Y" "$VERSION" <<'PY'
@@ -199,26 +202,89 @@ if [[ -f "$MOUNT_DIR/.VolumeIcon.icns" && -x /usr/bin/SetFile ]]; then
     /usr/bin/SetFile -a C "$MOUNT_DIR"
     /usr/bin/SetFile -a V "$MOUNT_DIR/.VolumeIcon.icns"
 fi
-if [[ -d "$MOUNT_DIR/.background" && -x /usr/bin/SetFile ]]; then
-    /usr/bin/SetFile -a V "$MOUNT_DIR/.background"
-fi
 
-# Configure Finder icon layout cleanly via AppleScript (no user focus needed if Finder unavailable, fails softly).
-osascript - "$VOL_NAME" "$WIN_W" "$WIN_H" "$ICON_SIZE" "$APP_X" "$APP_Y" "$APPS_X" "$APPS_Y" "$BG_PNG" <<'APPLESCRIPT' || echo "Warning: Finder layout script did not complete cleanly; continuing." >&2
+DS_PY="${DMG_DS_PYTHON:-python3}"
+BG_IN_DMG=""
+if [[ -n "$BG_PNG" && -f "$MOUNT_DIR/.background/background.png" ]]; then
+    BG_IN_DMG="$MOUNT_DIR/.background/background.png"
+fi
+if "$DS_PY" -c "import ds_store, mac_alias" >/dev/null 2>&1; then
+    echo "Writing Finder layout via ds_store..."
+    "$DS_PY" - "$MOUNT_DIR" "$BG_IN_DMG" "$WIN_W" "$WIN_H" "$ICON_SIZE" "$APP_X" "$APP_Y" "$APPS_X" "$APPS_Y" <<'PY'
+import sys
+from ds_store import DSStore
+from mac_alias import Alias
+
+mount_dir, bg_file, win_w, win_h, icon_sz, app_x, app_y, apps_x, apps_y = (
+    sys.argv[1],
+    sys.argv[2],
+    int(sys.argv[3]),
+    int(sys.argv[4]),
+    int(sys.argv[5]),
+    int(sys.argv[6]),
+    int(sys.argv[7]),
+    int(sys.argv[8]),
+    int(sys.argv[9]),
+)
+
+ds_path = f"{mount_dir}/.DS_Store"
+with DSStore.open(ds_path, "w+") as d:
+    d["."]["vSrn"] = ("long", 1)
+    d["."]["vstl"] = ("type", b"icnv")
+    d["."]["bwsp"] = {
+        "ContainerShowSidebar": False,
+        "ShowPathbar": False,
+        "ShowSidebar": False,
+        "ShowStatusBar": False,
+        "ShowTabView": False,
+        "ShowToolbar": False,
+        "WindowBounds": f"{{{{240, 160}}, {{{win_w}, {win_h + 28}}}}}",
+    }
+    icvp = {
+        "arrangeBy": "none",
+        "axTextSize": 13.0,
+        "backgroundColorBlue": 23.0 / 255.0,
+        "backgroundColorGreen": 24.0 / 255.0,
+        "backgroundColorRed": 25.0 / 255.0,
+        "backgroundType": 0,
+        "gridOffsetX": 0.0,
+        "gridOffsetY": 0.0,
+        "gridSpacing": 100.0,
+        "iconSize": float(icon_sz),
+        "labelOnBottom": True,
+        "scrollPositionX": 0.0,
+        "scrollPositionY": 0.0,
+        "showIconPreview": True,
+        "showItemInfo": False,
+        "textSize": 13.0,
+        "viewOptionsVersion": 1,
+    }
+    if bg_file:
+        icvp["backgroundType"] = 2
+        icvp["backgroundImageAlias"] = Alias.for_file(bg_file).to_bytes()
+    d["."]["icvp"] = icvp
+    d["Glidify.app"]["Iloc"] = (app_x, app_y)
+    d["Applications"]["Iloc"] = (apps_x, apps_y)
+PY
+else
+    # Fallback via Finder AppleScript when ds_store is not installed.
+    osascript - "$VOL_NAME" "$MOUNT_DIR" "$WIN_W" "$WIN_H" "$ICON_SIZE" "$APP_X" "$APP_Y" "$APPS_X" "$APPS_Y" "$BG_PNG" <<'APPLESCRIPT' || echo "Warning: Finder layout script did not complete cleanly; continuing." >&2
 on run argv
     set volName to item 1 of argv
-    set winW to (item 2 of argv) as integer
-    set winH to (item 3 of argv) as integer
-    set iconSz to (item 4 of argv) as integer
-    set appX to (item 5 of argv) as integer
-    set appY to (item 6 of argv) as integer
-    set appsX to (item 7 of argv) as integer
-    set appsY to (item 8 of argv) as integer
-    set bgPath to item 9 of argv
+    set mountDir to item 2 of argv
+    set winW to (item 3 of argv) as integer
+    set winH to (item 4 of argv) as integer
+    set iconSz to (item 5 of argv) as integer
+    set appX to (item 6 of argv) as integer
+    set appY to (item 7 of argv) as integer
+    set appsX to (item 8 of argv) as integer
+    set appsY to (item 9 of argv) as integer
+    set bgPath to item 10 of argv
 
     tell application "Finder"
         tell disk volName
             open
+            delay 0.5
             set current view of container window to icon view
             set toolbar visible of container window to false
             set statusbar visible of container window to false
@@ -230,19 +296,53 @@ on run argv
             set icon size of opts to iconSz
             set text size of opts to 13
             if bgPath is not "" then
-                set background picture of opts to file ".background:background.png"
+                set bgAlias to (POSIX file (mountDir & "/.background/background.png")) as alias
+                set background picture of opts to bgAlias
             end if
             set position of item "Glidify.app" of container window to {appX, appY}
             set position of item "Applications" of container window to {appsX, appsY}
-            close
-            open
             update without registering applications
-            delay 1
+            delay 2
             close
         end tell
     end tell
 end run
 APPLESCRIPT
+fi
+
+if [[ -d "$MOUNT_DIR/.background" && -x /usr/bin/SetFile ]]; then
+    /usr/bin/SetFile -a V "$MOUNT_DIR/.background"
+fi
+
+if [[ -n "$BG_PNG" ]]; then
+    python3 - "$MOUNT_DIR/.DS_Store" "$ICON_SIZE" <<'PY'
+import plistlib, sys
+ds_path, expected_icon = sys.argv[1], float(sys.argv[2])
+data = open(ds_path, "rb").read()
+idx, found_bg, found_icon = 0, False, False
+while True:
+    i = data.find(b"bplist00", idx)
+    if i == -1:
+        break
+    for end in range(i + 16, min(len(data) + 1, i + 8192)):
+        try:
+            obj = plistlib.loads(data[i:end])
+            if isinstance(obj, dict) and "backgroundType" in obj:
+                if obj.get("backgroundType") == 2 and isinstance(obj.get("backgroundImageAlias"), (bytes, bytearray)):
+                    found_bg = True
+                if obj.get("iconSize") == expected_icon:
+                    found_icon = True
+            break
+        except Exception:
+            continue
+    idx = i + 8
+if not found_bg:
+    raise SystemExit("ERROR: DMG .DS_Store is missing backgroundType=2 / backgroundImageAlias!")
+if not found_icon:
+    raise SystemExit(f"ERROR: DMG .DS_Store iconSize != {expected_icon}!")
+print("Verified DMG .DS_Store: background image linked and icon size matches.")
+PY
+fi
 
 sync
 sleep 1

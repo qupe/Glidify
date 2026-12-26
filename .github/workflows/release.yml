@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-and-release:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +27,12 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install DMG layout tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-venv"
+          "$RUNNER_TEMP/dmg-venv/bin/pip" install -q pillow ds-store mac-alias
+          echo "DMG_DS_PYTHON=$RUNNER_TEMP/dmg-venv/bin/python" >> "$GITHUB_ENV"
 
       - name: Build, archive, and sign manifest
         env:
@@ -44,7 +50,7 @@ jobs:
         run: |
           ASSETS=(build/release/*.tar.gz build/release/*.dmg build/release/update-manifest.json)
           if gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
-            gh release upload "${{ steps.meta.outputs.tag }}" "${ASSETS[@]}" --clobber
+            echo "Release ${{ steps.meta.outputs.tag }} already exists; skipping asset overwrite."
           else
             EXTRA_ARGS=()
             if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then

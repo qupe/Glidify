@@ -73,8 +73,19 @@ album, artist, playlist, search, and favorites views with backdrops sampled from
 
 requires **macos 15.4 or newer**, **apple silicon** (`arm64`), and a **spotify premium** account. the full glass look needs macos 26; intel macs are not supported.
 
-### ready build
-download the latest archive from [github releases](https://github.com/qupe/Glidify/releases), move `Glidify.app` into applications, and open it. if macos asks for permission, allow it in system settings → privacy and security.
+### homebrew
+```bash
+brew tap qupe/tap
+brew trust qupe/tap
+brew install --cask --no-quarantine glidify
+```
+
+`glidify` is ad-hoc signed (not notarized by apple). if you install without `--no-quarantine` and macos blocks the first launch, run `xattr -cr /Applications/Glidify.app`.
+
+### dmg download
+grab the latest `.dmg` from [github releases](https://github.com/qupe/Glidify/releases), drag `Glidify.app` into applications, and open it. if gatekeeper blocks it, run `xattr -cr /Applications/Glidify.app` or allow it in system settings → privacy and security.
+
+after the first install, glidify checks github releases for updates once a day and installs signed updates in place.
 
 ### from source
 needs xcode or apple command line tools (`swiftc`).
