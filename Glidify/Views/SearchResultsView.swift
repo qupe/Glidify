@@ -72,10 +72,18 @@ struct SearchResultsView: View {
     private var containerStateKey: String {
         if isLoading { return "loading" }
         if failure != nil { return "failure:\(query)" }
-        // Keep one persistent AppKit results host across all scopes so `AppKitSearchResultsDocumentView`
-        // stays attached to its window and animates `All → Songs` / `→ Albums` natively instead of
-        // tearing down into a flat SwiftUI crossfade.
-        return "results:\(query)"
+        // Match 2883aef verbatim: share identity only between All and Songs so "Songs" + top 5
+        // stay locked in place while Artists/Albums/Playlists crossfade smoothly with `offset(y: 8)`.
+        switch scope {
+        case nil, .tracks:
+            return "results:\(query):overview-or-tracks"
+        case .artists:
+            return "results:\(query):artists"
+        case .albums:
+            return "results:\(query):albums"
+        case .playlists:
+            return "results:\(query):playlists"
+        }
     }
 
     private func shown(_ kind: SearchKind, in results: SearchResults) -> ArraySlice<String> {

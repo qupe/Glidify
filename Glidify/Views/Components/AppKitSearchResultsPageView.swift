@@ -145,6 +145,9 @@ final class AppKitSearchResultsDocumentView: NSView {
     private var lastTransitionToken = ""
     private var pendingRevealAnimation = false
     private var pendingExtraTrackStartIndex: Int?
+    private var scopeAnimToken: UInt64 = 0
+    private var exitingRowsSnapshotView: NSImageView?
+    private var lastNonTrackSectionsY: CGFloat = 0
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
@@ -193,10 +196,10 @@ final class AppKitSearchResultsDocumentView: NSView {
         tableView.coordinator = coord
 
         for view: NSView in [
-            tracksHeader, tableView,
             artistsHeader, artistsShelf, artistsGrid,
             albumsHeader, albumsShelf, albumsGrid,
             playlistsHeader, playlistsShelf, playlistsGrid,
+            tracksHeader, tableView,
         ] {
             addSubview(view)
         }
@@ -224,17 +227,18 @@ final class AppKitSearchResultsDocumentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.syncEnclosingScrollViewIfNeeded()
-                if self.pendingRevealAnimation {
-                    self.pendingRevealAnimation = false
-                    self.layoutSubtreeIfNeeded()
-                    self.animateSectionReveal()
-                } else if let startIdx = self.pendingExtraTrackStartIndex {
-                    self.pendingExtraTrackStartIndex = nil
-                    self.animateExtraTrackRows(from: startIdx)
+            if pendingRevealAnimation {
+                pendingRevealAnimation = false
+                if bounds.width > 20 {
+                    _ = layoutDocumentForWidth(bounds.width)
                 }
+                animateSectionReveal()
+            } else if let startIdx = pendingExtraTrackStartIndex {
+                pendingExtraTrackStartIndex = nil
+                animateExtraTrackRows(from: startIdx)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.syncEnclosingScrollViewIfNeeded()
             }
         }
     }
@@ -260,10 +264,14 @@ final class AppKitSearchResultsDocumentView: NSView {
         accentOption: AccentColorOption,
         colorScheme: ColorScheme,
     ) {
+        let oldScope = currentScope
+        let oldArtistItems = artistItems
+        let oldAlbumItems = albumItems
+        let oldPlaylistItems = playlistItems
         let isDark = colorScheme == .dark
         let scaleChanged = abs(lastScale - uiScale) > 0.001
         let appearanceChanged = (lastAppearanceDark != isDark)
-        let scopeChanged = (currentScope != scope)
+        let scopeChanged = (oldScope != scope)
         let queryChanged = (currentQuery != query)
         self.uiScale = uiScale
         lastScale = uiScale
@@ -271,12 +279,22 @@ final class AppKitSearchResultsDocumentView: NSView {
         currentQuery = query
         currentScope = scope
 
-        let oldRowCount = rows.count
+        let isAllToTracks = !queryChanged && oldScope == nil && scope == .tracks && !oldRowCountZero(rows)
+        let isTracksToAll = !queryChanged && oldScope == .tracks && scope == nil && !oldRowCountZero(rows)
+        let oldRows = rows
+        let oldRowCount = oldRows.count
         let newRows = tracks.enumerated().map { idx, track in
             TrackTableRow(id: track.id, number: idx + 1, track: track)
         }
         let newRev = Self.computeRowsRevision(rows: newRows)
         let rowsChanged = newRev != rowsRevision
+
+        // Snapshot departing extra track rows (`5+`) right before shrinking the table on Songs → All
+        // so they fade out smoothly while Artists/Albums/Playlists fade in underneath them.
+        if isTracksToAll, oldRowCount > newRows.count, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, window != nil {
+            captureExitingExtraRowsSnapshot(from: newRows.count, to: oldRowCount)
+        }
+
         rows = newRows
         rowsRevision = newRev
 
@@ -297,9 +315,9 @@ final class AppKitSearchResultsDocumentView: NSView {
             )
         }
 
-        let artistsChanged = newArtists != artistItems || scopeChanged || scaleChanged || appearanceChanged
-        let albumsChanged = newAlbums != albumItems || scopeChanged || scaleChanged || appearanceChanged
-        let playlistsChanged = newPlaylists != playlistItems || scopeChanged || scaleChanged || appearanceChanged
+        let artistsChanged = newArtists != oldArtistItems || scopeChanged || scaleChanged || appearanceChanged
+        let albumsChanged = newAlbums != oldAlbumItems || scopeChanged || scaleChanged || appearanceChanged
+        let playlistsChanged = newPlaylists != oldPlaylistItems || scopeChanged || scaleChanged || appearanceChanged
         artistItems = newArtists
         albumItems = newAlbums
         playlistItems = newPlaylists
@@ -318,17 +336,49 @@ final class AppKitSearchResultsDocumentView: NSView {
         tracksHeader.isHidden = !showTracks
         tableView.isHidden = !showTracks
 
-        artistsHeader.isHidden = !showArtists
-        artistsShelf.isHidden = !(showArtists && isOverview)
-        artistsGrid.isHidden = !(showArtists && !isOverview)
+        if isAllToTracks && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil {
+            scopeAnimToken &+= 1
+            let token = scopeAnimToken
+            removeExitingSnapshot()
+            let fadingOut: [NSView] = [artistsHeader, artistsShelf, albumsHeader, albumsShelf, playlistsHeader, playlistsShelf]
+                .filter { !$0.isHidden }
+            if !fadingOut.isEmpty {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.20
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    for v in fadingOut {
+                        v.animator().alphaValue = 0.0
+                    }
+                } completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.scopeAnimToken == token else { return }
+                        for v in fadingOut {
+                            v.isHidden = true
+                            v.alphaValue = 1.0
+                        }
+                    }
+                }
+            }
+            artistsGrid.isHidden = true
+            albumsGrid.isHidden = true
+            playlistsGrid.isHidden = true
+        } else {
+            scopeAnimToken &+= 1
+            for v: NSView in [artistsHeader, artistsShelf, artistsGrid, albumsHeader, albumsShelf, albumsGrid, playlistsHeader, playlistsShelf, playlistsGrid] {
+                v.alphaValue = 1.0
+            }
+            artistsHeader.isHidden = !showArtists
+            artistsShelf.isHidden = !(showArtists && isOverview)
+            artistsGrid.isHidden = !(showArtists && !isOverview)
 
-        albumsHeader.isHidden = !showAlbums
-        albumsShelf.isHidden = !(showAlbums && isOverview)
-        albumsGrid.isHidden = !(showAlbums && !isOverview)
+            albumsHeader.isHidden = !showAlbums
+            albumsShelf.isHidden = !(showAlbums && isOverview)
+            albumsGrid.isHidden = !(showAlbums && !isOverview)
 
-        playlistsHeader.isHidden = !showPlaylists
-        playlistsShelf.isHidden = !(showPlaylists && isOverview)
-        playlistsGrid.isHidden = !(showPlaylists && !isOverview)
+            playlistsHeader.isHidden = !showPlaylists
+            playlistsShelf.isHidden = !(showPlaylists && isOverview)
+            playlistsGrid.isHidden = !(showPlaylists && !isOverview)
+        }
 
         if let coord = tableCoordinator {
             let oldParent = coord.parent
@@ -352,10 +402,37 @@ final class AppKitSearchResultsDocumentView: NSView {
                     coord.selectedRowId = nil
                     coord.clearHover()
                 }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                tableView.reloadData()
-                CATransaction.commit()
+                let sharedPrefixCount = min(oldRowCount, rows.count)
+                let samePrefix = !contextChanged
+                    && sharedPrefixCount > 0
+                    && tableView.numberOfRows == oldRowCount
+                    && (0 ..< sharedPrefixCount).allSatisfy { oldRows[$0].id == rows[$0].id }
+                if samePrefix {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    tableView.beginUpdates()
+                    if rows.count > oldRowCount {
+                        tableView.insertRows(at: IndexSet(oldRowCount ..< rows.count), withAnimation: [])
+                    } else if oldRowCount > rows.count {
+                        tableView.removeRows(at: IndexSet(rows.count ..< oldRowCount), withAnimation: [])
+                    }
+                    tableView.endUpdates()
+                    CATransaction.commit()
+                    if oldParent.accentOption != accentOption
+                        || oldParent.colorScheme != colorScheme
+                        || oldParent.favoriteTrackIds != favoriteTrackIds
+                        || scaleChanged
+                    {
+                        coord.reconfigureVisibleRows(reloadArtwork: false)
+                    } else if oldParent.playingUri != playingUri || oldParent.isPlaybackActive != isPlaybackActive || oldParent.currentRowId != currentRowId {
+                        coord.updatePlayingVisibleRows(oldCurrentRowId: oldParent.currentRowId, oldPlayingUri: oldParent.playingUri)
+                    }
+                } else {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    tableView.reloadData()
+                    CATransaction.commit()
+                }
             } else if oldParent.accentOption != accentOption
                 || oldParent.colorScheme != colorScheme
                 || oldParent.favoriteTrackIds != favoriteTrackIds
@@ -398,8 +475,9 @@ final class AppKitSearchResultsDocumentView: NSView {
         let transitionToken = "\(query)|\(scope?.rawValue ?? "all")"
         if transitionToken != lastTransitionToken {
             let wasAllForSameQuery = (lastTransitionToken == "\(query)|all")
+            let wasTracksForSameQuery = (lastTransitionToken == "\(query)|tracks")
             let isSameTrackPrefix = !queryChanged && (scope == nil || scope == .tracks)
-                && (wasAllForSameQuery || lastTransitionToken == "\(query)|tracks")
+                && (wasAllForSameQuery || wasTracksForSameQuery)
             lastTransitionToken = transitionToken
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 if isSameTrackPrefix {
@@ -409,14 +487,15 @@ final class AppKitSearchResultsDocumentView: NSView {
                         } else {
                             pendingExtraTrackStartIndex = oldRowCount
                         }
+                    } else if wasTracksForSameQuery && scope == nil && window != nil {
+                        animateReturningOverviewSections()
                     }
                 } else if window != nil {
                     pendingRevealAnimation = false
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.lastTransitionToken == transitionToken else { return }
-                        self.layoutSubtreeIfNeeded()
-                        self.animateSectionReveal()
+                    if bounds.width > 20 {
+                        _ = layoutDocumentForWidth(bounds.width)
                     }
+                    animateSectionReveal()
                 } else {
                     pendingRevealAnimation = true
                 }
@@ -428,6 +507,92 @@ final class AppKitSearchResultsDocumentView: NSView {
             lastLayoutKey = nextLayoutKey
             needsLayout = true
             invalidateIntrinsicContentSize()
+        }
+    }
+
+    private func oldRowCountZero(_ rows: [TrackTableRow]) -> Bool {
+        rows.isEmpty
+    }
+
+    private func removeExitingSnapshot() {
+        exitingRowsSnapshotView?.removeFromSuperview()
+        exitingRowsSnapshotView = nil
+    }
+
+    private func captureExitingExtraRowsSnapshot(from startIndex: Int, to endIndex: Int) {
+        removeExitingSnapshot()
+        guard startIndex < endIndex, tableView.numberOfRows >= endIndex else { return }
+        let startRect = tableView.rect(ofRow: startIndex)
+        let lastVisibleIdx = min(endIndex - 1, startIndex + 16)
+        let endRect = tableView.rect(ofRow: lastVisibleIdx)
+        let sliceRect = NSRect(
+            x: 0,
+            y: startRect.minY,
+            width: tableView.bounds.width,
+            height: max(1, endRect.maxY - startRect.minY),
+        )
+        guard sliceRect.width > 10, sliceRect.height > 10,
+              let rep = tableView.bitmapImageRepForCachingDisplay(in: sliceRect)
+        else { return }
+        tableView.cacheDisplay(in: sliceRect, to: rep)
+        let img = NSImage(size: sliceRect.size)
+        img.addRepresentation(rep)
+
+        let snapView = NSImageView(image: img)
+        snapView.wantsLayer = true
+        snapView.frame = NSRect(
+            x: tableView.frame.minX,
+            y: tableView.frame.minY + sliceRect.minY,
+            width: sliceRect.width,
+            height: sliceRect.height,
+        )
+        addSubview(snapView, positioned: .below, relativeTo: artistsHeader)
+        exitingRowsSnapshotView = snapView
+
+        let token = scopeAnimToken &+ 1
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            snapView.animator().alphaValue = 0.0
+        } completionHandler: { [weak self, weak snapView] in
+            MainActor.assumeIsolated {
+                guard let snapView else { return }
+                snapView.removeFromSuperview()
+                if self?.exitingRowsSnapshotView === snapView {
+                    self?.exitingRowsSnapshotView = nil
+                }
+                _ = token
+            }
+        }
+    }
+
+    private func animateReturningOverviewSections() {
+        let baseTime = CACurrentMediaTime()
+        let sections: [NSView] = [artistsHeader, artistsShelf, albumsHeader, albumsShelf, playlistsHeader, playlistsShelf]
+            .filter { !$0.isHidden }
+        for (idx, view) in sections.enumerated() {
+            view.wantsLayer = true
+            guard let layer = view.layer else { continue }
+            let t = baseTime + Double(min(idx, 5)) * 0.025
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = 0.0
+            opacity.toValue = 1.0
+            opacity.duration = 0.24
+            opacity.beginTime = t
+            opacity.fillMode = .backwards
+            opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(opacity, forKey: "searchReturnFade")
+
+            let slide = CASpringAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = 10.0
+            slide.toValue = 0.0
+            slide.mass = 1.0
+            slide.stiffness = 304.6
+            slide.damping = 30.0
+            slide.duration = slide.settlingDuration
+            slide.beginTime = t
+            slide.fillMode = .backwards
+            layer.add(slide, forKey: "searchReturnSlide")
         }
     }
 
@@ -443,70 +608,69 @@ final class AppKitSearchResultsDocumentView: NSView {
             guard let rowView = tableView.rowView(atRow: r, makeIfNecessary: false) else { continue }
             rowView.wantsLayer = true
             guard let layer = rowView.layer else { continue }
-            let delay = Double(min(r - startIndex, 9)) * 0.022
+            let delay = Double(min(r - startIndex, 9)) * 0.020
             let t = baseTime + delay
             let opacity = CABasicAnimation(keyPath: "opacity")
             opacity.fromValue = 0.0
             opacity.toValue = 1.0
-            opacity.duration = 0.24
+            opacity.duration = 0.22
             opacity.beginTime = t
             opacity.fillMode = .backwards
             opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(opacity, forKey: "searchExtraRowFade")
 
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = 10.0
+            let slide = CASpringAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = 8.0
             slide.toValue = 0.0
-            slide.duration = 0.28
+            slide.mass = 1.0
+            slide.stiffness = 304.6
+            slide.damping = 30.0
+            slide.duration = slide.settlingDuration
             slide.beginTime = t
             slide.fillMode = .backwards
-            slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             layer.add(slide, forKey: "searchExtraRowSlide")
         }
     }
 
     private func animateSectionReveal() {
         let baseTime = CACurrentMediaTime()
-        let headersAndContainers: [(view: NSView, delayStep: Int)] = [
-            (tracksHeader, 0),
-            (tableView, 1),
-            (artistsHeader, 1),
-            (artistsShelf, 2),
-            (albumsHeader, 2),
-            (albumsShelf, 3),
-            (playlistsHeader, 3),
-            (playlistsShelf, 4),
+        let headersAndContainers: [NSView] = [
+            tracksHeader, tableView,
+            artistsHeader, artistsShelf,
+            albumsHeader, albumsShelf,
+            playlistsHeader, playlistsShelf,
         ]
         var order = 0
-        for entry in headersAndContainers where !entry.view.isHidden {
-            entry.view.wantsLayer = true
-            guard let layer = entry.view.layer else { continue }
-            let delay = Double(min(order, 5)) * 0.025
+        for view in headersAndContainers where !view.isHidden {
+            view.wantsLayer = true
+            guard let layer = view.layer else { continue }
+            let delay = Double(min(order, 5)) * 0.045
             let t = baseTime + delay
 
             let opacity = CABasicAnimation(keyPath: "opacity")
             opacity.fromValue = 0.0
             opacity.toValue = 1.0
-            opacity.duration = 0.24
+            opacity.duration = 0.26
             opacity.beginTime = t
             opacity.fillMode = .backwards
             opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(opacity, forKey: "searchRevealFade")
 
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = 10.0
+            let slide = CASpringAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = 12.0
             slide.toValue = 0.0
-            slide.duration = 0.28
+            slide.mass = 1.0
+            slide.stiffness = 304.6
+            slide.damping = 30.0
+            slide.duration = slide.settlingDuration
             slide.beginTime = t
             slide.fillMode = .backwards
-            slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             layer.add(slide, forKey: "searchRevealSlide")
             order += 1
         }
-        // Stagger individual cards inside visible scoped grids so Albums/Artists/Playlists
-        // enter dynamically instead of a flat crossfade.
+        // Match 2883aef: reveal scoped grids cleanly inside the outer SwiftUI crossfade.
         for grid in [artistsGrid, albumsGrid, playlistsGrid] where !grid.isHidden {
-            grid.animateCardsReveal(baseTime: baseTime + 0.03)
+            grid.animateCardsReveal(baseTime: baseTime + 0.04)
         }
     }
 
