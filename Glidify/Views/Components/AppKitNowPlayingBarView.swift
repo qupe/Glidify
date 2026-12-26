@@ -138,6 +138,8 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     private var isSeeking = false
+    private var seekEditStartedAt: CFTimeInterval = 0
+    private var seekEditStartMs: Double = 0
     private var dragPositionMs: Double = 0
     private var activeRewindEvent: SeekRewindEvent?
     private var lastHandledRewindEventId: UInt64 = 0
@@ -146,13 +148,20 @@ final class AppKitNowPlayingBarView: NSView {
     private var rewindDisplayLink: CADisplayLink?
     private let rewindProxy = RewindProxy()
     private var isDraggingVolume = false
+    private var volumeEditStartedAt: CFTimeInterval = 0
+    private var volumeEditStartValue: Double = 0
     private var dragVolume: Double = 0
+    private var lastNonZeroVolume: Double = 50
+    private var lastVolumeSymbolName: String?
     private var optimisticIsPlaying: Bool?
     private var optimisticGeneration: UInt64 = 0
     private var lastShuffleEnabled: Bool?
     private var shuffleBounceToken = 0
     private var lastRepeatMode: RepeatMode?
     private var repeatBounceToken = 0
+    private var lastFavoriteTrackId: String?
+    private var lastFavoriteState = false
+    private var favoriteBounceToken = 0
     private var showPlaylistAddedSuccess = false
     private var currentArtworkKey: String?
     private var currentArtworkURLString: String?
@@ -387,12 +396,18 @@ final class AppKitNowPlayingBarView: NSView {
             guard let self else { return }
             if editing {
                 self.stopSeekRewind()
-                self.dragPositionMs = Double(self.playbackViewModel.interpolatedPositionMs)
+                let startMs = Double(self.playbackViewModel.interpolatedPositionMs)
+                self.seekEditStartedAt = CACurrentMediaTime()
+                self.seekEditStartMs = startMs
+                self.dragPositionMs = startMs
                 self.isSeeking = true
             } else {
                 let target = UInt32(max(0, self.dragPositionMs))
+                let dur = max(1, Double(self.playbackViewModel.displayedDurationMs ?? 0))
+                let isQuickClick = (CACurrentMediaTime() - self.seekEditStartedAt) < 0.22
+                    && abs(self.dragPositionMs - self.seekEditStartMs) / dur > 0.015
                 self.isSeeking = false
-                self.playbackViewModel.seek(to: target)
+                self.playbackViewModel.seek(to: target, animate: isQuickClick)
             }
             self.restartProgressTimerIfNeeded()
             self.updateProgressUI()
@@ -401,7 +416,7 @@ final class AppKitNowPlayingBarView: NSView {
             guard let self else { return }
             self.dragPositionMs = newValue
             if !self.isSeeking {
-                self.playbackViewModel.seek(to: UInt32(max(0, newValue)))
+                self.playbackViewModel.seek(to: UInt32(max(0, newValue)), animate: true)
             }
             self.updateProgressUI()
         }
@@ -425,6 +440,9 @@ final class AppKitNowPlayingBarView: NSView {
 
         volumeIcon.imageScaling = .scaleProportionallyDown
         volumeIcon.contentTintColor = .secondaryLabelColor
+        volumeIcon.toolTip = String(localized: "volume.title")
+        let muteClick = NSClickGestureRecognizer(target: self, action: #selector(handleVolumeIconClick))
+        volumeIcon.addGestureRecognizer(muteClick)
         volumeGroup.addSubview(volumeIcon)
 
         volumeSlider.setAccessibilityLabel(String(localized: "volume.title"))
@@ -436,17 +454,28 @@ final class AppKitNowPlayingBarView: NSView {
                 if let evt = self.playbackViewModel.volumeGlideEvent {
                     self.lastHandledVolumeGlideEventId = evt.id
                 }
-                self.dragVolume = self.playbackViewModel.sliderVolume * 100
+                let startVol = self.playbackViewModel.sliderVolume * 100
+                self.volumeEditStartedAt = CACurrentMediaTime()
+                self.volumeEditStartValue = startVol
+                self.dragVolume = startVol
                 self.isDraggingVolume = true
             } else {
+                let isQuickClick = (CACurrentMediaTime() - self.volumeEditStartedAt) < 0.22
+                    && abs(self.dragVolume - self.volumeEditStartValue) >= 6
                 self.isDraggingVolume = false
-                self.playbackViewModel.setVolumeFromSlider(self.dragVolume / 100)
+                self.playbackViewModel.setVolumeFromSlider(
+                    self.dragVolume / 100,
+                    glideThumb: isQuickClick,
+                    glideFrom: isQuickClick ? self.volumeEditStartValue / 100 : nil,
+                )
             }
         }
         volumeSlider.onValueChanged = { [weak self] newValue in
             guard let self else { return }
+            let delta = abs(newValue - self.dragVolume)
             self.dragVolume = newValue
-            self.playbackViewModel.setVolumeFromSlider(newValue / 100)
+            if newValue > 2 { self.lastNonZeroVolume = newValue }
+            self.playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: !self.isDraggingVolume && delta >= 6)
         }
         volumeGroup.addSubview(volumeSlider)
 
@@ -723,7 +752,7 @@ final class AppKitNowPlayingBarView: NSView {
         if !volumeGroup.isHidden {
             let vf = NSRect(x: rx, y: 0, width: volW, height: iconSz)
             if volumeGroup.frame != vf { volumeGroup.frame = vf }
-            let iconF = NSRect(x: 4, y: (iconSz - 16) * 0.5, width: 18, height: 16)
+            let iconF = NSRect(x: 2, y: (iconSz - 24) * 0.5, width: 22, height: 24)
             if volumeIcon.frame != iconF { volumeIcon.frame = iconF }
             let slF = NSRect(x: 28, y: (iconSz - 18) * 0.5, width: 84, height: 18)
             if volumeSlider.frame != slF { volumeSlider.frame = slF }
@@ -1029,6 +1058,11 @@ final class AppKitNowPlayingBarView: NSView {
         // Trailing buttons
         let isLocal = playbackViewModel.isPlayingLocal
         let isFav = !isLocal && (trackId.map { session.store.isFavorite($0) } ?? false)
+        if !isLocal, let trackId, lastFavoriteTrackId == trackId, lastFavoriteState != isFav {
+            favoriteBounceToken &+= 1
+        }
+        lastFavoriteTrackId = isLocal ? nil : trackId
+        lastFavoriteState = isFav
         favoriteBtn.configure(
             symbol: isFav ? Self.symHeartFill : Self.symHeart,
             pointSize: 15,
@@ -1037,6 +1071,8 @@ final class AppKitNowPlayingBarView: NSView {
             isActive: false,
             accentColor: accent,
             isEnabled: track != nil && !isLocal,
+            bounceToken: favoriteBounceToken,
+            bounceIsPositive: isFav,
         )
         favoriteBtn.setAccessibilityIdentifier(isFav ? "action.remove_favorite" : "action.add_favorite")
 
@@ -1087,8 +1123,8 @@ final class AppKitNowPlayingBarView: NSView {
         let liveVol = vm.sliderVolume * 100
         let vol = isDraggingVolume ? dragVolume : liveVol
         let refused = vm.sliderRefused
-        let volSym = vol == 0 ? Self.symVolMute : (vol < 50 ? Self.symVolLow : Self.symVolHigh)
-        volumeIcon.image = volSym?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+        updateVolumeSymbol(for: vol, animated: window != nil)
+        volumeIcon.contentTintColor = refused ? .tertiaryLabelColor : .secondaryLabelColor
         if isDraggingVolume {
             stopVolumeGlide()
             if let evt = vm.volumeGlideEvent {
@@ -1684,11 +1720,15 @@ final class AppKitNowPlayingBarView: NSView {
         }
         if activeVolumeGlideEvent != nil {
             if !isDraggingVolume, let evt = activeVolumeGlideEvent, let frac = evt.fraction(at: now) {
-                volumeSlider.setRangeAndValue(min: 0, max: 100, value: frac * 100)
+                let v = frac * 100
+                volumeSlider.setRangeAndValue(min: 0, max: 100, value: v)
+                updateVolumeSymbol(for: v, animated: true)
             } else {
                 stopVolumeGlide()
                 if !isDraggingVolume {
-                    volumeSlider.setRangeAndValue(min: 0, max: 100, value: playbackViewModel.sliderVolume * 100)
+                    let v = playbackViewModel.sliderVolume * 100
+                    volumeSlider.setRangeAndValue(min: 0, max: 100, value: v)
+                    updateVolumeSymbol(for: v, animated: true)
                 }
             }
         }
@@ -1794,6 +1834,39 @@ final class AppKitNowPlayingBarView: NSView {
     }
 
     // MARK: - Actions
+
+    private func updateVolumeSymbol(for vol: Double, animated: Bool) {
+        let name = vol <= 0.1 ? "speaker.fill" : (vol < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+        guard name != lastVolumeSymbolName else { return }
+        let hadPrevious = (lastVolumeSymbolName != nil)
+        lastVolumeSymbolName = name
+        let baseImg: NSImage? = switch name {
+        case "speaker.fill": Self.symVolMute
+        case "speaker.wave.1.fill": Self.symVolLow
+        default: Self.symVolHigh
+        }
+        guard let configured = baseImg?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)) else { return }
+        if animated && hadPrevious && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            volumeIcon.setSymbolImage(configured, contentTransition: .replace)
+        } else {
+            volumeIcon.image = configured
+        }
+    }
+
+    @objc private func handleVolumeIconClick() {
+        guard !playbackViewModel.sliderRefused else { return }
+        let current = isDraggingVolume ? dragVolume : (playbackViewModel.sliderVolume * 100)
+        let target: Double
+        if current > 0.1 {
+            lastNonZeroVolume = current
+            target = 0
+        } else {
+            target = max(20, lastNonZeroVolume)
+        }
+        stopVolumeGlide()
+        dragVolume = target
+        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true)
+    }
 
     private func togglePlayPause() {
         let nextPlaying = !(optimisticIsPlaying ?? playbackViewModel.isPlaying)
@@ -2519,6 +2592,7 @@ private final class DockIconButton: NSView {
     private var lastWeight: NSFont.Weight = .regular
     private var lastTint: NSColor = .labelColor
     private var lastRenderedScale: CGFloat = 0
+    private var lastBounceToken = 0
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
 
@@ -2664,7 +2738,8 @@ private final class DockIconButton: NSView {
         isEnabled: Bool,
         animateSymbolTransition: Bool = false,
         opticalOffsetX _: CGFloat = 0,
-        bounceToken _: Int = 0,
+        bounceToken: Int = 0,
+        bounceIsPositive: Bool = true,
     ) {
         let wasActive = self.isActive
         self.isActive = isActive
@@ -2718,6 +2793,10 @@ private final class DockIconButton: NSView {
             CATransaction.setDisableActions(true)
             iconLayer.opacity = isEnabled ? 1.0 : 0.35
             CATransaction.commit()
+            if bounceToken != lastBounceToken {
+                lastBounceToken = bounceToken
+                iconLayer.glidifyAddFavoriteBounce(isFavorited: bounceIsPositive)
+            }
         }
 
         if !isHovered && !isPressed && (wasActive != isActive || window == nil) {

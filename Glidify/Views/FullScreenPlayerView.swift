@@ -32,6 +32,7 @@ struct FullScreenPlayerView: View {
     @State private var optimisticGeneration = 0
     @State private var shuffleBounceCount = 0
     @State private var repeatBounceCount = 0
+    @State private var favoriteBounceCount = 0
     @State private var activeMode: FullScreenPlayerMode = .lyrics
     @State private var lastNonTimerMode: FullScreenPlayerMode = .lyrics
     @State private var didInitializeMode = false
@@ -533,6 +534,7 @@ struct FullScreenPlayerView: View {
 
             if track != nil {
                 Button {
+                    favoriteBounceCount += 1
                     Task {
                         await playbackViewModel.toggleCurrentTrackFavorite()
                     }
@@ -540,7 +542,7 @@ struct FullScreenPlayerView: View {
                     Image(systemName: isCurrentTrackFavorited ? "heart.fill" : "heart")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(isCurrentTrackFavorited ? Color.white : .white.opacity(0.75))
-                        .symbolEffect(.bounce, value: isCurrentTrackFavorited)
+                        .symbolEffect(.bounce, value: favoriteBounceCount)
                 }
                 .buttonStyle(PlayerControlButtonStyle(size: 36))
                 .named(.favoriteToggle(isFavorited: isCurrentTrackFavorited))
@@ -983,6 +985,8 @@ private struct FullScreenProgress: View {
 
     @State private var isHovering = false
     @State private var isDragging = false
+    @State private var editStartedAt: CFTimeInterval = 0
+    @State private var editStartMs: Double = 0
     @State private var dragPositionMs: Double = 0
     @State private var isRewindAnimating = false
     @State private var cancelledRewindId: UInt64 = 0
@@ -1014,7 +1018,7 @@ private struct FullScreenProgress: View {
                         set: { newValue in
                             dragPositionMs = newValue
                             if !isDragging {
-                                playbackViewModel.seek(to: UInt32(newValue))
+                                playbackViewModel.seek(to: UInt32(newValue), animate: true)
                             }
                         },
                     ),
@@ -1024,12 +1028,16 @@ private struct FullScreenProgress: View {
                             rewindClearTask?.cancel()
                             cancelledRewindId = playbackViewModel.seekRewindEvent?.id ?? 0
                             isRewindAnimating = false
+                            editStartedAt = CACurrentMediaTime()
+                            editStartMs = liveMs
                             dragPositionMs = liveMs
                             isDragging = true
                         } else {
                             let target = UInt32(dragPositionMs)
+                            let isQuickClick = (CACurrentMediaTime() - editStartedAt) < 0.22
+                                && abs(dragPositionMs - editStartMs) / max(1, durationMs) > 0.015
                             isDragging = false
-                            playbackViewModel.seek(to: target)
+                            playbackViewModel.seek(to: target, animate: isQuickClick)
                         }
                     },
                 )
@@ -1104,7 +1112,10 @@ private struct FullScreenBottomRow: View {
 
     @State private var isHoveringVolume = false
     @State private var isDraggingVolume = false
+    @State private var volumeEditStartedAt: CFTimeInterval = 0
+    @State private var volumeEditStartValue: Double = 0
     @State private var dragVolume: Double = 0
+    @State private var lastNonZeroVolume: Double = 50
     @State private var isVolumeAnimating = false
     @State private var cancelledVolumeGlideId: UInt64 = 0
     @State private var volumeGlideClearTask: Task<Void, Never>?
@@ -1126,10 +1137,30 @@ private struct FullScreenBottomRow: View {
                 let refused = playbackViewModel.sliderRefused
 
                 HStack(spacing: 8) {
-                    Image(systemName: displayedVolume == 0 ? "speaker.fill" : (displayedVolume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill"))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(isHoveringVolume || isDraggingVolume ? 0.95 : 0.65))
-                        .frame(width: 16)
+                    let volSymbol = displayedVolume <= 0.1 ? "speaker.fill" : (displayedVolume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+                    Button {
+                        guard !refused else { return }
+                        let target: Double
+                        if displayedVolume > 0.1 {
+                            lastNonZeroVolume = displayedVolume
+                            target = 0
+                        } else {
+                            target = max(20, lastNonZeroVolume)
+                        }
+                        volumeGlideClearTask?.cancel()
+                        dragVolume = target
+                        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true)
+                    } label: {
+                        Image(systemName: volSymbol)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(refused ? 0.35 : (isHoveringVolume || isDraggingVolume ? 0.95 : 0.65)))
+                            .contentTransition(.symbolEffect(.replace))
+                            .animation(.easeInOut(duration: 0.22), value: volSymbol)
+                            .frame(width: 16, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(refused)
 
                     Slider(
                         value: Binding(
@@ -1138,8 +1169,10 @@ private struct FullScreenBottomRow: View {
                                 volumeGlideClearTask?.cancel()
                                 cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
                                 isVolumeAnimating = false
+                                let delta = abs(newValue - dragVolume)
                                 dragVolume = newValue
-                                playbackViewModel.setVolumeFromSlider(newValue / 100)
+                                if newValue > 2 { lastNonZeroVolume = newValue }
+                                playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: !isDraggingVolume && delta >= 6)
                             },
                         ),
                         in: 0 ... 100,
@@ -1149,11 +1182,19 @@ private struct FullScreenBottomRow: View {
                                 volumeGlideClearTask?.cancel()
                                 cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
                                 isVolumeAnimating = false
+                                volumeEditStartedAt = CACurrentMediaTime()
+                                volumeEditStartValue = displayedVolume
                                 dragVolume = displayedVolume
                                 isDraggingVolume = true
                             } else {
+                                let isQuickClick = (CACurrentMediaTime() - volumeEditStartedAt) < 0.22
+                                    && abs(dragVolume - volumeEditStartValue) >= 6
                                 isDraggingVolume = false
-                                playbackViewModel.setVolumeFromSlider(dragVolume / 100)
+                                playbackViewModel.setVolumeFromSlider(
+                                    dragVolume / 100,
+                                    glideThumb: isQuickClick,
+                                    glideFrom: isQuickClick ? volumeEditStartValue / 100 : nil,
+                                )
                             }
                         },
                     )

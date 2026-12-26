@@ -1105,6 +1105,47 @@ func configureAppKitDetailScrollView(_ scrollView: NSScrollView, documentView: N
     scrollView.setAccessibilityIdentifier(accessibilityId)
 }
 
+extension CALayer {
+    /// Shared SF-Symbol-matched heart bounce for AppKit controls (Now Playing bar + TrackTable rows).
+    /// Respects Reduce Motion and bounces around `center` (pass `nil` when `anchorPoint` is `(0.5, 0.5)`).
+    func glidifyAddFavoriteBounce(isFavorited: Bool, baseScale: CGFloat = 1.0, center: CGPoint? = nil) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        removeAnimation(forKey: "glidifyHeartBounce")
+        let keyframe = CAKeyframeAnimation(keyPath: "transform")
+        let factors: [CGFloat] = isFavorited ? [0.84, 1.24, 0.96, 1.03, 1.0] : [1.0, 0.82, 1.02, 1.0]
+        keyframe.values = factors.map { factor in
+            let s = baseScale * factor
+            if let center {
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, center.x, center.y, 0)
+                t = CATransform3DScale(t, s, s, 1)
+                t = CATransform3DTranslate(t, -center.x, -center.y, 0)
+                return t
+            }
+            return CATransform3DMakeScale(s, s, 1)
+        }
+        if isFavorited {
+            keyframe.keyTimes = [0.0, 0.30, 0.58, 0.80, 1.0]
+            keyframe.duration = 0.38
+            keyframe.timingFunctions = [
+                CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0),
+                CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0),
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .easeOut),
+            ]
+        } else {
+            keyframe.keyTimes = [0.0, 0.32, 0.72, 1.0]
+            keyframe.duration = 0.28
+            keyframe.timingFunctions = [
+                CAMediaTimingFunction(name: .easeIn),
+                CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0),
+                CAMediaTimingFunction(name: .easeOut),
+            ]
+        }
+        add(keyframe, forKey: "glidifyHeartBounce")
+    }
+}
+
 @MainActor
 func configureAppKitTrackTableView(_ tableView: TrackNSTableView) {
     tableView.style = .plain

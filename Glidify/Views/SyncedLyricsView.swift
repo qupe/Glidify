@@ -477,6 +477,20 @@ struct SyncedLyricsView: View {
                         }
                     }
                 }
+                .onChange(of: scrollActivity.isManualScrolling) { wasManual, isManual in
+                    guard wasManual, !isManual, lyrics.isSynced else { return }
+                    let targetLineId: String? = if let activeIndex, activeIndex < lyrics.lines.count {
+                        lyrics.lines[activeIndex].id
+                    } else {
+                        lyrics.lines.first?.id
+                    }
+                    if let targetLineId {
+                        lastScrolledLineId = targetLineId
+                        withAnimation(.easeInOut(duration: 0.42)) {
+                            proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        }
+                    }
+                }
                 .onChange(of: isRenderActive) { wasActive, active in
                     guard !wasActive, active, lyrics.isSynced, !scrollActivity.isManualScrolling else { return }
                     let posMs = max(0, Int(playbackViewModel.interpolatedPositionMs) + currentOffsetMs)
@@ -525,18 +539,8 @@ struct SyncedLyricsView: View {
                         // Isolated leaf view observes `scrollActivity.isManualScrolling` so scroll-start
                         // and clicking Sync never invalidate `SyncedLyricsView` or any lyric rows.
                         LyricsSyncButtonOverlay(scrollActivity: scrollActivity) {
-                            scrollActivity.isManualScrolling = false
                             resumeTask?.cancel()
-                            let targetLineId: String? = if let activeIndex, activeIndex < lyrics.lines.count {
-                                lyrics.lines[activeIndex].id
-                            } else {
-                                lyrics.lines.first?.id
-                            }
-                            if let targetLineId {
-                                withAnimation(.easeInOut(duration: 0.36)) {
-                                    proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
-                                }
-                            }
+                            scrollActivity.isManualScrolling = false
                         }
                     }
 

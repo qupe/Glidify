@@ -26,6 +26,7 @@ struct TrackRow: View {
 
     @State private var isHoveringRow = false
     @State private var isTogglingFavorite = false
+    @State private var favoriteBounceCount = 0
     @State private var showNewPlaylistDialog = false
     @State private var showPlaylistAddedSuccess = false
     private let audioPrefs = SmartAudioPreferences.shared
@@ -106,11 +107,13 @@ struct TrackRow: View {
 
             // Heart button (favorite status from store)
             Button {
+                favoriteBounceCount += 1
                 toggleFavorite()
             } label: {
                 Image(systemName: isFavorited ? "heart.fill" : "heart")
                     .font(.system(size: 12.5 * s, weight: .regular))
                     .foregroundStyle(isFavorited ? .red : .secondary)
+                    .symbolEffect(.bounce, value: favoriteBounceCount)
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }

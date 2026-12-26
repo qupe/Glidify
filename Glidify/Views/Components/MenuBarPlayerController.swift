@@ -646,9 +646,14 @@ private struct MenuBarPopoverView: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var isSeeking = false
+    @State private var seekEditStartedAt: CFTimeInterval = 0
+    @State private var seekEditStartMs: Double = 0
+    @State private var isHoveringSeek = false
     @State private var dragPositionMs: Double = 0
     @State private var lastNonZeroVolume: Double = 0.7
     @State private var isDraggingVolume = false
+    @State private var volumeEditStartedAt: CFTimeInterval = 0
+    @State private var volumeEditStartValue: Double = 0
     @State private var hoveredControl: String?
     @State private var isRewindAnimating = false
     @State private var cancelledRewindId: UInt64 = 0
@@ -683,8 +688,7 @@ private struct MenuBarPopoverView: View {
 
     private var volumeSymbol: String {
         if state.volumeValue <= 0.001 { return "speaker.fill" }
-        if state.volumeValue < 0.34 { return "speaker.wave.1.fill" }
-        if state.volumeValue < 0.67 { return "speaker.wave.2.fill" }
+        if state.volumeValue < 0.50 { return "speaker.wave.1.fill" }
         return "speaker.wave.3.fill"
     }
 
@@ -952,7 +956,7 @@ private struct MenuBarPopoverView: View {
     private var seekSection: some View {
         let evt = playbackViewModel.seekRewindEvent
         let running = playbackViewModel.isPlaying || isRewindAnimating
-        return TimelineView(.animation(minimumInterval: isRewindAnimating ? (1.0 / 60.0) : 0.25, paused: !running || isSeeking || !state.isPopoverVisible)) { _ in
+        return TimelineView(.animation(minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHoveringSeek ? 0.1 : 0.25), paused: !running || isSeeking || !state.isPopoverVisible)) { _ in
             let maxDur = max(1, durationMs)
             let liveMs = isSeeking ? dragPositionMs : Double(playbackViewModel.interpolatedPositionMs)
             let liveFrac = min(1, max(0, liveMs / maxDur))
@@ -968,6 +972,9 @@ private struct MenuBarPopoverView: View {
                         set: { next in
                             dragPositionMs = next
                             state.livePositionMs = next
+                            if !isSeeking && durationMs > 0 {
+                                playbackViewModel.seek(to: UInt32(max(0, min(durationMs, next))), animate: true)
+                            }
                         },
                     ),
                     in: 0 ... maxDur,
@@ -977,9 +984,14 @@ private struct MenuBarPopoverView: View {
                             rewindClearTask?.cancel()
                             cancelledRewindId = playbackViewModel.seekRewindEvent?.id ?? 0
                             isRewindAnimating = false
-                            dragPositionMs = Double(playbackViewModel.interpolatedPositionMs)
+                            let startMs = Double(playbackViewModel.interpolatedPositionMs)
+                            seekEditStartedAt = CACurrentMediaTime()
+                            seekEditStartMs = startMs
+                            dragPositionMs = startMs
                         } else if durationMs > 0 {
-                            playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))))
+                            let isQuickClick = (CACurrentMediaTime() - seekEditStartedAt) < 0.22
+                                && abs(dragPositionMs - seekEditStartMs) / max(1, durationMs) > 0.015
+                            playbackViewModel.seek(to: UInt32(max(0, min(durationMs, dragPositionMs))), animate: isQuickClick)
                         }
                     },
                 )
@@ -1000,6 +1012,7 @@ private struct MenuBarPopoverView: View {
                 .foregroundStyle(.white.opacity(0.60))
             }
             .frame(height: isCompact ? 24 : 30)
+            .onHover { isHoveringSeek = $0 }
         }
     }
 
@@ -1181,9 +1194,10 @@ private struct MenuBarPopoverView: View {
                 volumeGlideClearTask?.cancel()
                 cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
                 isVolumeAnimating = false
+                let delta = abs(next - state.volumeValue)
                 state.volumeValue = next
                 if next > 0.02 { lastNonZeroVolume = next }
-                playbackViewModel.setVolumeFromSlider(next)
+                playbackViewModel.setVolumeFromSlider(next, glideThumb: !isDraggingVolume && delta >= 0.06)
             },
         )
     }
@@ -1194,10 +1208,18 @@ private struct MenuBarPopoverView: View {
             volumeGlideClearTask?.cancel()
             cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
             isVolumeAnimating = false
+            volumeEditStartedAt = CACurrentMediaTime()
+            volumeEditStartValue = state.volumeValue
         }
         playbackViewModel.setVolumeDragging(editing)
         if !editing {
-            playbackViewModel.setVolumeFromSlider(state.volumeValue)
+            let isQuickClick = (CACurrentMediaTime() - volumeEditStartedAt) < 0.22
+                && abs(state.volumeValue - volumeEditStartValue) >= 0.06
+            playbackViewModel.setVolumeFromSlider(
+                state.volumeValue,
+                glideThumb: isQuickClick,
+                glideFrom: isQuickClick ? volumeEditStartValue : nil,
+            )
         }
     }
 
@@ -1217,6 +1239,8 @@ private struct MenuBarPopoverView: View {
             Image(systemName: volumeSymbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(playbackViewModel.sliderRefused ? 0.32 : 0.78))
+                .contentTransition(.symbolEffect(.replace))
+                .animation(.easeInOut(duration: 0.22), value: volumeSymbol)
                 .frame(width: 20, height: 20)
         }
         .buttonStyle(.plain)

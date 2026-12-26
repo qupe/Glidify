@@ -2376,6 +2376,13 @@ final class TrackTableRowCellView: NSTableCellView {
             if heartHoverChanged {
                 animateCenteredScale(heartButton.layer, to: targetHeartScale, spring: true, stiffness: 815.6, damping: 40.0)
             }
+            if favoriteChanged {
+                heartButton.layer?.glidifyAddFavoriteBounce(
+                    isFavorited: isFavorite,
+                    baseScale: targetHeartScale,
+                    center: CGPoint(x: heartButton.bounds.midX, y: heartButton.bounds.midY),
+                )
+            }
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)

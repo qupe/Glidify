@@ -239,6 +239,7 @@ final class PlaybackViewModel {
         remoteSync: Bool = true,
         isSleepFade: Bool = false,
         glideThumb: Bool = false,
+        glideFrom: Double? = nil,
     ) {
         if !isSleepFade && !force {
             SleepTimerController.shared.clearPendingVolumeRestore()
@@ -252,9 +253,11 @@ final class PlaybackViewModel {
             let rampDuration = (!isSleepFade && isPlaying && delta >= Self.volumeRampThreshold)
                 ? Self.volumeRampDuration(for: delta, isRemote: false)
                 : 0
-            if glideThumb, abs(clamped - targetRef) > 0.002 {
-                let visualStart = volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? targetRef
-                emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.18, rampDuration))
+            if glideThumb {
+                let visualStart = glideFrom ?? volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? targetRef
+                if abs(clamped - visualStart) > 0.002 {
+                    emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.32, rampDuration))
+                }
             }
             LocalAudioEngine.shared.setVolume(clamped, rampDuration: rampDuration)
             return
@@ -276,6 +279,14 @@ final class PlaybackViewModel {
            active.deviceId == targetId,
            abs(clamped - active.target) < 0.005
         {
+            if glideThumb {
+                let visualStart = glideFrom ?? volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? sliderVolume
+                if abs(clamped - visualStart) > 0.002 {
+                    let isRemote = !isLocalSoloist
+                    let est = isRemote ? Self.remoteRampEstimatedDuration(for: abs(clamped - visualStart)) : Self.volumeRampDuration(for: abs(clamped - visualStart), isRemote: false)
+                    emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.32, est))
+                }
+            }
             draggedVolumeLockUntil = max(draggedVolumeLockUntil, Date().addingTimeInterval(isUserDraggingVolume ? 2.5 : 1.6))
             return
         }
@@ -293,9 +304,11 @@ final class PlaybackViewModel {
             ? (isRemote ? Self.remoteRampEstimatedDuration(for: delta) : Self.volumeRampDuration(for: delta, isRemote: false))
             : 0
 
-        if glideThumb, abs(clamped - sliderVolume) > 0.002 {
-            let visualStart = volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? sliderVolume
-            emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.18, estimatedRampDuration))
+        if glideThumb {
+            let visualStart = glideFrom ?? volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? sliderVolume
+            if abs(clamped - visualStart) > 0.002 {
+                emitVolumeGlide(from: visualStart, to: clamped, duration: max(0.32, estimatedRampDuration))
+            }
         }
 
         draggedVolume = DraggedVolume(
@@ -522,7 +535,7 @@ final class PlaybackViewModel {
     /// Emitted when volume is stepped via keyboard shortcuts so sliders animate smoothly.
     private(set) var volumeGlideEvent: SeekRewindEvent?
 
-    private func emitVolumeGlide(from: Double, to: Double, duration: CFTimeInterval = 0.20) {
+    private func emitVolumeGlide(from: Double, to: Double, duration: CFTimeInterval = 0.30) {
         let clampedFrom = max(0, min(1, from))
         let clampedTo = max(0, min(1, to))
         guard abs(clampedTo - clampedFrom) > 0.002 else { return }
@@ -1569,7 +1582,13 @@ final class PlaybackViewModel {
         updateNowPlayingInfo()
     }
 
-    func seek(to positionMs: UInt32) {
+    func seek(to positionMs: UInt32, animate: Bool = false) {
+        let prevDur = Double(displayedDurationMs ?? trackDurationMs)
+        let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        let targetFrac = prevDur > 0 ? Double(positionMs) / prevDur : 0
+        if animate, prevDur > 0, abs(targetFrac - prevFrac) > 0.015 {
+            emitSeekTransition(fromFraction: prevFrac, toFraction: targetFrac, duration: 0.30)
+        }
         if activeSource == .local {
             clearPendingSeek()
             LocalAudioEngine.shared.seek(toMs: positionMs)

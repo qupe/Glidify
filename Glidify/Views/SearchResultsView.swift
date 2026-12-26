@@ -54,10 +54,12 @@ struct SearchResultsView: View {
     @Environment(AppStore.self) private var store
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(TrackService.self) private var trackService
+    @Environment(PlaylistService.self) private var playlistService
     @Environment(SearchService.self) private var searchService
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var newPlaylistTrackId: String?
 
     /// How many tracks vs cards "All" overview shows so wide shelves stay populated.
     private static let overviewTrackLimit = 5
@@ -70,18 +72,10 @@ struct SearchResultsView: View {
     private var containerStateKey: String {
         if isLoading { return "loading" }
         if failure != nil { return "failure:\(query)" }
-        // Share identity only between All and Songs so "Songs" + top 5 stay locked in place,
-        // while Artists/Albums/Playlists crossfade cleanly instead of sliding up from below.
-        switch scope {
-        case nil, .tracks:
-            return "results:\(query):overview-or-tracks"
-        case .artists:
-            return "results:\(query):artists"
-        case .albums:
-            return "results:\(query):albums"
-        case .playlists:
-            return "results:\(query):playlists"
-        }
+        // Keep one persistent AppKit results host across all scopes so `AppKitSearchResultsDocumentView`
+        // stays attached to its window and animates `All → Songs` / `→ Albums` natively instead of
+        // tearing down into a flat SwiftUI crossfade.
+        return "results:\(query)"
     }
 
     private func shown(_ kind: SearchKind, in results: SearchResults) -> ArraySlice<String> {
@@ -171,6 +165,14 @@ struct SearchResultsView: View {
             guard let trackIds = searchResults?.trackIds, !trackIds.isEmpty else { return }
             await trackService.ensureFavoriteStatuses(trackIds: trackIds)
         }
+        .newPlaylistPrompt(
+            isPresented: Binding(
+                get: { newPlaylistTrackId != nil },
+                set: { if !$0 { newPlaylistTrackId = nil } },
+            ),
+            trackId: newPlaylistTrackId,
+            onAdded: {},
+        )
     }
 
     @ViewBuilder
@@ -182,104 +184,32 @@ struct SearchResultsView: View {
         playlists: [Playlist],
         scale s: CGFloat,
     ) -> some View {
-        // Key reveal by containerStateKey so All ↔ Songs keeps "Songs" and rows 0..<5 stationary
-        // while Artists/Albums/Playlists mount cleanly at the top with a normal fade-in.
-        let sectionToken = containerStateKey
-        let hasTracks = !tracks.isEmpty
-        let hasArtists = !artists.isEmpty
-        let hasAlbums = !albums.isEmpty
-        let overviewTracks = Array(tracks.prefix(Self.overviewTrackLimit))
-        let extraTracks = scope == .tracks ? Array(tracks.dropFirst(Self.overviewTrackLimit)) : []
-
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if !overviewTracks.isEmpty {
-                    SectionHeader(Text(SearchKind.tracks.title))
-                        .searchStaggered(order: 0, token: sectionToken, reduceMotion: reduceMotion)
-
-                    ForEach(Array(overviewTracks.enumerated()), id: \.element.id) { index, track in
-                        TrackRow(
-                            track: track,
-                            index: index,
-                            currentlyPlayingURI: playbackViewModel.currentTrackUri,
-                            currentSection: .searchResults,
-                            onDoubleTap: {
-                                await playbackViewModel.play(uri: track.uri)
-                            },
-                        )
-                        .padding(.horizontal, 12)
-                        .searchStaggered(
-                            order: min(index, 5),
-                            step: 0.024,
-                            offsetY: 8,
-                            token: sectionToken,
-                            reduceMotion: reduceMotion,
-                        )
-                    }
-                }
-
-                if !extraTracks.isEmpty {
-                    ForEach(Array(extraTracks.enumerated()), id: \.element.id) { extraIndex, track in
-                        let index = Self.overviewTrackLimit + extraIndex
-                        TrackRow(
-                            track: track,
-                            index: index,
-                            currentlyPlayingURI: playbackViewModel.currentTrackUri,
-                            currentSection: .searchResults,
-                            onDoubleTap: {
-                                await playbackViewModel.play(uri: track.uri)
-                            },
-                        )
-                        .padding(.horizontal, 12)
-                        .searchStaggered(
-                            order: min(extraIndex, 9),
-                            step: 0.020,
-                            offsetY: 8,
-                            token: sectionToken,
-                            reduceMotion: reduceMotion,
-                        )
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: 8)),
-                                    removal: .opacity,
-                                ),
-                        )
-                    }
-                }
-
-                if !artists.isEmpty {
-                    let order = hasTracks ? 1 : 0
-                    VStack(alignment: .leading, spacing: 0) {
-                        SectionHeader(Text(SearchKind.artists.title))
-                        cards(artists) { ArtistCard(artist: $0, size: 120) }
-                    }
-                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
-                    .transition(.opacity)
-                }
-
-                if !albums.isEmpty {
-                    let order = (hasTracks ? 1 : 0) + (hasArtists ? 1 : 0)
-                    VStack(alignment: .leading, spacing: 0) {
-                        SectionHeader(Text(SearchKind.albums.title))
-                        cards(albums) { AlbumCard(album: $0, size: 140) }
-                    }
-                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
-                    .transition(.opacity)
-                }
-
-                if !playlists.isEmpty {
-                    let order = (hasTracks ? 1 : 0) + (hasArtists ? 1 : 0) + (hasAlbums ? 1 : 0)
-                    VStack(alignment: .leading, spacing: 0) {
-                        SectionHeader(Text(SearchKind.playlists.title))
-                        cards(playlists) {
-                            PlaylistCard(playlist: $0, subtitle: localizedTextString("metadata.by_owner", $0.ownerName), size: 140)
-                        }
-                    }
-                    .searchStaggered(order: order, token: sectionToken, reduceMotion: reduceMotion)
-                    .transition(.opacity)
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                AppKitSearchResultsBridge(
+                    query: query,
+                    scope: scope,
+                    tracks: tracks,
+                    artists: artists,
+                    albums: albums,
+                    playlists: playlists,
+                    currentRowId: nil,
+                    playingUri: playbackViewModel.currentTrackUri,
+                    isPlaybackActive: playbackViewModel.isPlaying,
+                    favoriteTrackIds: store.favoriteTrackIds,
+                    uiScale: s,
+                    accentOption: AccentColorState.shared.option,
+                    colorScheme: colorScheme,
+                    store: store,
+                    trackService: trackService,
+                    playlistService: playlistService,
+                    playbackViewModel: playbackViewModel,
+                    navigationCoordinator: navigationCoordinator,
+                    onNewPlaylist: { trackId in
+                        newPlaylistTrackId = trackId
+                    },
+                )
+                .frame(maxWidth: .infinity)
 
                 if let scope, !searchResults.exhausted.contains(scope) {
                     let isLoadingMore = searchService.loadingMore.contains(scope)
@@ -296,23 +226,8 @@ struct SearchResultsView: View {
             }
             .padding(.bottom, 28 * s)
             .trackpadScrollOptimized()
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: scope)
         }
         .glidifyScrollEdgeSoftTop()
-    }
-
-    /// A row of cards under "All", a wrapping grid under the kind's own scope.
-    @ViewBuilder
-    private func cards<Entity: Identifiable>(_ entities: [Entity], card: @escaping (Entity) -> some View) -> some View {
-        if scope == nil {
-            CardRow {
-                ForEach(entities) { card($0) }
-            }
-        } else {
-            CardGrid {
-                ForEach(entities) { card($0) }
-            }
-        }
     }
 }
 
