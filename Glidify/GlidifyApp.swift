@@ -240,9 +240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await soloist
             allowTermination()
         }
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            allowTermination()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.allowTermination()
+            }
         }
         return .terminateLater
     }

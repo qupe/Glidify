@@ -465,7 +465,10 @@ final class AppUpdater {
 
             state = .installing
             try launchSwapHelper(targetApp: targetAppURL, stagedApp: stagedApp, stagingDir: stagingDir)
-            NSApp.terminate(nil)
+            // Defer terminate off the MainActor Task so AppKit's nested quit run loop cannot deadlock MainActor tasks.
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
             debugLog("Updater", "Install failed: \(error.localizedDescription)")
@@ -563,12 +566,26 @@ final class AppUpdater {
         STAGING="$4"
         BACKUP="$STAGING/backup.app"
 
-        for _ in $(seq 1 80); do
+        for _ in $(seq 1 60); do
             if ! /bin/kill -0 "$PID" 2>/dev/null; then
                 break
             fi
             /bin/sleep 0.25
         done
+
+        if /bin/kill -0 "$PID" 2>/dev/null; then
+            /bin/kill -TERM "$PID" 2>/dev/null || true
+            for _ in $(seq 1 8); do
+                if ! /bin/kill -0 "$PID" 2>/dev/null; then
+                    break
+                fi
+                /bin/sleep 0.25
+            done
+        fi
+        if /bin/kill -0 "$PID" 2>/dev/null; then
+            /bin/kill -KILL "$PID" 2>/dev/null || true
+            /bin/sleep 0.25
+        fi
 
         if [ -e "$TARGET" ]; then
             /bin/mv "$TARGET" "$BACKUP" || exit 1

@@ -132,7 +132,9 @@ final class AppLanguageState {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         try? proc.run()
-        NSApp.terminate(nil)
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+        }
     }
 
     private static func systemPreferredSupportedLanguage() -> AppLanguage {
