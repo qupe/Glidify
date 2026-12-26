@@ -2490,7 +2490,14 @@ private final class PassThroughSymbolHostView: NSHostingView<DockMorphSymbolCont
 }
 
 private final class DockIconButton: NSView {
-    private static var cgImageCache: [String: CGImage] = [:]
+    private static let cgImageCache: NSCache<NSString, CGImage> = {
+        let c = NSCache<NSString, CGImage>()
+        c.countLimit = 256
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            c.removeAllObjects()
+        }
+        return c
+    }()
 
     private let useSymbolMorph: Bool
     private let scaleLayer = CALayer()
@@ -2767,7 +2774,7 @@ private final class DockIconButton: NSView {
                 iconLayer.add(pop, forKey: "symbolPop")
             }
         }
-        if let hit = Self.cgImageCache[key] {
+        if let hit = Self.cgImageCache.object(forKey: key as NSString) {
             iconLayer.contents = hit
         } else if let symbol {
             let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
@@ -2781,7 +2788,7 @@ private final class DockIconButton: NSView {
                     ])
                 }
                 if let cg = renderedCG {
-                    Self.cgImageCache[key] = cg
+                    Self.cgImageCache.setObject(cg, forKey: key as NSString)
                     iconLayer.contents = cg
                 } else {
                     iconLayer.contents = img

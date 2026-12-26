@@ -49,6 +49,10 @@ final class PlayerModel {
     /// Guards an optimistic queue reorder against stale pre-reorder cluster echoes
     /// so rows never bounce back and forth during the Spotify Connect round-trip.
     private var pendingQueueReorder: (expected: [String], previous: [String], currentUri: String?, expiresAt: Double)?
+    /// Holds transient partial queue snapshots (e.g. Spotify emitting only 3-4 rows mid-reload
+    /// when jumping to a `.previous` track) so the Queue tab never collapses to y=0 or flashes `Up Next`.
+    private var deferredPartialQueue: QueueState?
+    private var deferredPartialQueueTask: Task<Void, Never>?
 
     /// The devices as the cluster reported them; nil until it has.
     private var reportedDevices: [Device]?
@@ -107,22 +111,18 @@ final class PlayerModel {
                 let sameCurrent = snapshot.queue?.currentTrack?.uri == pending.currentUri
                 if now >= pending.expiresAt {
                     pendingQueueReorder = nil
-                    queue = snapshot.queue
-                    queueEntries = Queue(snapshot.queue)
+                    commitQueueWithPartialGuard(snapshot.queue)
                 } else if incomingSig == pending.expected {
                     pendingQueueReorder = nil
-                    queue = snapshot.queue
-                    queueEntries = Queue(snapshot.queue)
+                    commitQueueWithPartialGuard(snapshot.queue)
                 } else if incomingSig == pending.previous && sameCurrent {
                     // Ignore stale pre-reorder echo until Spotify commits `set_queue`.
                 } else {
                     pendingQueueReorder = nil
-                    queue = snapshot.queue
-                    queueEntries = Queue(snapshot.queue)
+                    commitQueueWithPartialGuard(snapshot.queue)
                 }
             } else {
-                queue = snapshot.queue
-                queueEntries = Queue(snapshot.queue)
+                commitQueueWithPartialGuard(snapshot.queue)
             }
         }
         if snapshot.devices != reportedDevices {
@@ -151,6 +151,9 @@ final class PlayerModel {
     /// Optimistically replaces the displayed queue during drag-and-drop reorder;
     /// ignores stale pre-reorder cluster echoes briefly until Spotify confirms or times out.
     func setQueueOptimistically(_ next: QueueState, previous: QueueState? = nil, holdSeconds: Double = 2.5) {
+        deferredPartialQueueTask?.cancel()
+        deferredPartialQueueTask = nil
+        deferredPartialQueue = nil
         if let previous {
             pendingQueueReorder = (
                 expected: Self.queueSignature(next.nextTracks),
@@ -164,11 +167,49 @@ final class PlayerModel {
     }
 
     func clearPendingQueueReorder(revertingTo previous: QueueState? = nil) {
+        deferredPartialQueueTask?.cancel()
+        deferredPartialQueueTask = nil
+        deferredPartialQueue = nil
         pendingQueueReorder = nil
         if let previous {
             queue = previous
             queueEntries = Queue(previous)
         }
+    }
+
+    private func commitQueueWithPartialGuard(_ incoming: QueueState?) {
+        if let incoming, let current = queue, Self.isLikelyTransientPartialQueue(incoming: incoming, current: current) {
+            deferredPartialQueue = incoming
+            deferredPartialQueueTask?.cancel()
+            deferredPartialQueueTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled, let self, let held = self.deferredPartialQueue else { return }
+                self.deferredPartialQueue = nil
+                self.deferredPartialQueueTask = nil
+                self.queue = held
+                self.queueEntries = Queue(held)
+            }
+            return
+        }
+        deferredPartialQueueTask?.cancel()
+        deferredPartialQueueTask = nil
+        deferredPartialQueue = nil
+        queue = incoming
+        queueEntries = Queue(incoming)
+    }
+
+    private static func isLikelyTransientPartialQueue(incoming: QueueState, current: QueueState) -> Bool {
+        let currentTotal = current.previousTracks.count + (current.currentTrack != nil ? 1 : 0) + current.nextTracks.count
+        let incomingTotal = incoming.previousTracks.count + (incoming.currentTrack != nil ? 1 : 0) + incoming.nextTracks.count
+        guard incoming.previousTracks.isEmpty else { return false }
+        let sameContext = (incoming.context != nil && incoming.context == current.context)
+            || (incoming.contextName != nil && incoming.contextName == current.contextName)
+        guard sameContext else { return false }
+        // Transient empty `prev_tracks` burst while `next_tracks` stays full would yank rows up and back down.
+        if current.previousTracks.count >= 3 {
+            return true
+        }
+        return currentTotal >= 10 && incomingTotal <= 12 && incomingTotal * 3 < currentTotal
     }
 
     private static func queueSignature(_ items: [QueueItem]?) -> [String] {
@@ -218,6 +259,20 @@ struct Queue {
                 (entry, track, .next(index: index, trackUri: track.uri, uid: entry.uid))
             }
         }
+    }
+
+    /// Bounded variant that stops once `limit` resolved rows are gathered (avoids scanning long queues).
+    func nextRows(in tracks: [String: Track], limit: Int) -> [(entry: QueueEntry, track: Track, row: PlaybackViewModel.QueueRow)] {
+        guard limit > 0 else { return [] }
+        var result: [(entry: QueueEntry, track: Track, row: PlaybackViewModel.QueueRow)] = []
+        result.reserveCapacity(min(limit, nextTracks.count))
+        for (index, entry) in nextTracks.enumerated() {
+            if let track = tracks[entry.trackId] {
+                result.append((entry, track, .next(index: index, trackUri: track.uri, uid: entry.uid)))
+                if result.count >= limit { break }
+            }
+        }
+        return result
     }
 
     /// Every row's track id, in play order, which is what a metadata fetch needs.

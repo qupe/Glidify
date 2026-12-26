@@ -155,6 +155,17 @@ nonisolated struct TrackLyrics: Codable, Sendable, Equatable {
         }
         return active
     }
+
+    /// Milliseconds until the next line becomes active after `positionMs`, using the exact same
+    /// `+80ms` lead threshold as `activeLineIndex(at:)`. Returns `nil` when unsynced or on the last line.
+    func msUntilNextLine(after positionMs: Int) -> Int? {
+        guard isSynced, !lines.isEmpty else { return nil }
+        let adjusted = positionMs + 80
+        for line in lines where line.startTimeMs > adjusted {
+            return max(16, line.startTimeMs - adjusted)
+        }
+        return nil
+    }
 }
 
 /// Port of Vitrine's `KaraokeTiming`: splits lines into words/syllables and assigns

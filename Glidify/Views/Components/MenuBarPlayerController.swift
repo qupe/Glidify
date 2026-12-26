@@ -272,8 +272,6 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
         return img
     }
 
-    private static let backdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
-
     /// Downscales artwork once per track so the popover gradient avoids live Gaussian blur stalls.
     static func makeSoftBackdropImage(from source: NSImage) -> Image? {
         let targetSize = NSSize(width: 48, height: 48)
@@ -295,7 +293,7 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
         let blurred = sat.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 6.5])
             .cropped(to: ciInput.extent)
-        guard let outCG = backdropCIContext.createCGImage(blurred, from: ciInput.extent) else { return nil }
+        guard let outCG = ArtworkColorExtractor.sharedCIContext.createCGImage(blurred, from: ciInput.extent) else { return nil }
         return Image(nsImage: NSImage(cgImage: outCG, size: targetSize))
     }
 }

@@ -31,7 +31,7 @@ final class FloatingLyricsController {
     @ObservationIgnored private var contentView: FloatingLyricsGlassView?
     @ObservationIgnored private var isObserving = false
     @ObservationIgnored private var observationGeneration: UInt64 = 0
-    @ObservationIgnored private var syncTimer: Timer?
+    @ObservationIgnored private var syncBoundaryTask: Task<Void, Never>?
     @ObservationIgnored private var moveObserver: NSObjectProtocol?
     @ObservationIgnored private var lyricsLoadTask: Task<Void, Never>?
     @ObservationIgnored private var hintClearTask: Task<Void, Never>?
@@ -336,8 +336,8 @@ final class FloatingLyricsController {
     private func stopObserving() {
         isObserving = false
         observationGeneration &+= 1
-        syncTimer?.invalidate()
-        syncTimer = nil
+        syncBoundaryTask?.cancel()
+        syncBoundaryTask = nil
         lyricsLoadTask?.cancel()
         lyricsLoadTask = nil
     }
@@ -370,19 +370,42 @@ final class FloatingLyricsController {
     }
 
     private func restartTimerIfNeeded() {
-        let shouldRun = isVisible && PlaybackViewModel.shared.isPlaying && lastIsSynced
-        if shouldRun {
-            guard syncTimer == nil else { return }
-            let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.refreshContent()
+        syncBoundaryTask?.cancel()
+        syncBoundaryTask = nil
+        guard isVisible, PlaybackViewModel.shared.isPlaying, lastIsSynced else { return }
+
+        syncBoundaryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.isVisible {
+                let vm = PlaybackViewModel.shared
+                guard vm.isPlaying, self.lastIsSynced else { break }
+
+                let sleepMs: Int
+                if (CACurrentMediaTime() - self.trackSwitchedAt) < 0.85 {
+                    // Stay responsive during the 0.75s stale-timestamp guard right after a track switch.
+                    sleepMs = 80
+                } else if let track = vm.currentTrack,
+                          case let .loaded(lyrics) = LyricsStore.shared.state(for: track.id),
+                          lyrics.isSynced
+                {
+                    let offsetMs = LyricsPreferences.shared.offsetMs(for: track.id)
+                    let rawPosMs = max(0, Int(vm.interpolatedPositionMs) + offsetMs)
+                    let posMs = self.sanitizedPositionMs(for: track.id, rawMs: rawPosMs)
+                    guard let waitMs = lyrics.msUntilNextLine(after: posMs) else {
+                        break
+                    }
+                    sleepMs = min(waitMs + 10, 2000)
+                } else {
+                    break
                 }
+
+                do {
+                    try await Task.sleep(for: .milliseconds(sleepMs))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, self.isVisible else { break }
+                self.refreshContent()
             }
-            RunLoop.main.add(timer, forMode: .common)
-            syncTimer = timer
-        } else {
-            syncTimer?.invalidate()
-            syncTimer = nil
         }
     }
 

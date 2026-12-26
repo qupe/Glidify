@@ -167,6 +167,7 @@ final class AppStore {
         let span = PerfProbe.beginSpan("AppStore.upsertTracks", detail: "\(newTracks.count) tracks")
         defer { PerfProbe.endSpan(span) }
         var updated = tracks
+        var didChange = false
         for var track in newTracks {
             if let existing = updated[track.id] {
                 if track.playCount == nil, let existingPlayCount = existing.playCount {
@@ -178,10 +179,16 @@ final class AppStore {
                 {
                     track.albumName = existingAlbumName
                 }
+                if existing == track {
+                    continue
+                }
             }
             updated[track.id] = track
+            didChange = true
         }
-        tracks = updated
+        if didChange {
+            tracks = updated
+        }
     }
 
     /// Upsert a single album. What we already know is never downgraded: a stub
@@ -224,9 +231,11 @@ final class AppStore {
         let span = PerfProbe.beginSpan("AppStore.upsertAlbums", detail: "\(newAlbums.count) albums")
         defer { PerfProbe.endSpan(span) }
         var updated = albums
+        var didChange = false
         for album in newAlbums {
             guard let existing = updated[album.id] else {
                 updated[album.id] = album
+                didChange = true
                 continue
             }
             guard album.detailsLoaded || !existing.detailsLoaded else { continue }
@@ -238,9 +247,15 @@ final class AppStore {
                 merged.totalDurationMs = existing.totalDurationMs
                 merged.tracksLoaded = true
             }
+            if existing == merged {
+                continue
+            }
             updated[album.id] = merged
+            didChange = true
         }
-        albums = updated
+        if didChange {
+            albums = updated
+        }
     }
 
     /// Upsert a single artist
@@ -254,10 +269,17 @@ final class AppStore {
         let span = PerfProbe.beginSpan("AppStore.upsertArtists", detail: "\(newArtists.count) artists")
         defer { PerfProbe.endSpan(span) }
         var updated = artists
+        var didChange = false
         for artist in newArtists {
+            if updated[artist.id] == artist {
+                continue
+            }
             updated[artist.id] = artist
+            didChange = true
         }
-        artists = updated
+        if didChange {
+            artists = updated
+        }
     }
 
     /// Record an artist's fetched album list. The albums themselves go through

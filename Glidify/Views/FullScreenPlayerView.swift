@@ -125,13 +125,29 @@ struct FullScreenPlayerView: View {
         let resolved = resolvedImage
         let hasResolved = (resolved != nil)
         let activeImage = resolved ?? instant?.image
-        let activeArtKey = (hasResolved ? cachedArtURL : instant?.key) ?? targetURL
+        // Never emit a new `artKey` while its image/palette are still nil — otherwise
+        // SpicyMeshBackdrop fades to black `defaultPalette` and stops listening for the decoded image.
+        let activeArtKey: String? = if hasResolved {
+            cachedArtURL
+        } else if instant != nil {
+            instant?.key ?? targetURL
+        } else {
+            cachedArtURL
+        }
         let activeBlurred: Image? = if hasResolved {
             cachedBlurredArtImage ?? activeImage
+        } else if let instant {
+            instant.blurred ?? instant.image
         } else {
-            instant?.blurred ?? instant?.image ?? activeImage
+            cachedBlurredArtImage ?? cachedArtImage
         }
-        let activePalette = hasResolved ? palette : (instant?.palette ?? ArtworkColorExtractor.defaultPalette)
+        let activePalette: [Color] = if hasResolved {
+            palette
+        } else if let instant {
+            instant.palette
+        } else {
+            palette
+        }
         return (activeImage, activeArtKey, activeBlurred, activePalette)
     }
 
@@ -627,15 +643,15 @@ struct FullScreenPlayerView: View {
 
     private func snapVisualStateForOpen() {
         let targetURL = track?.images.url(for: 640, scale: displayScale)?.absoluteString
+        let allTrackURLs = Set(track?.images.variants.map { $0.url.absoluteString } ?? [])
         snapGeneration &+= 1
-        if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale),
-           targetURL == nil || instant.key == targetURL
-        {
+        if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale) {
             cachedArtImage = instant.image
             cachedBlurredArtImage = instant.blurred ?? instant.image
-            cachedArtURL = instant.key
+            cachedArtURL = (targetURL == nil || instant.key == targetURL) ? instant.key : nil
             palette = instant.palette
-            hasSnappedVisualForOpen = true
+            // If only a 300px variant was warm-cached, still let `loadArtworkIfNeeded` upgrade to 640px cleanly.
+            hasSnappedVisualForOpen = (targetURL == nil || instant.key == targetURL || allTrackURLs.contains(instant.key))
         } else if cachedArtURL != targetURL {
             cachedArtImage = nil
             cachedBlurredArtImage = nil
@@ -756,6 +772,22 @@ private struct SpicyMeshBackdrop: View {
     @State private var isTransitioning = false
     @State private var transitionEndTask: Task<Void, Never>?
     @State private var lastSnapGeneration: UInt64 = 0
+    @State private var lastAppliedSignature: String = ""
+
+    private var paletteSignature: Int {
+        var hasher = Hasher()
+        for color in palette {
+            let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.black
+            hasher.combine(Int((ns.redComponent * 255).rounded()))
+            hasher.combine(Int((ns.greenComponent * 255).rounded()))
+            hasher.combine(Int((ns.blueComponent * 255).rounded()))
+        }
+        return hasher.finalize()
+    }
+
+    private var backdropSignature: String {
+        "\(artKey ?? "")|\(artImage != nil ? 1 : 0)|\(paletteSignature)"
+    }
 
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
@@ -819,15 +851,23 @@ private struct SpicyMeshBackdrop: View {
         }
         .onAppear {
             lastSnapGeneration = snapGeneration
+            lastAppliedSignature = backdropSignature
             transition.snap(palette: palette, image: artImage)
         }
         .onChange(of: snapGeneration) { _, newGen in
             lastSnapGeneration = newGen
+            lastAppliedSignature = backdropSignature
             transitionEndTask?.cancel()
             transition.snap(palette: palette, image: artImage)
             isTransitioning = false
         }
-        .onChange(of: artKey) { _, _ in
+        .onChange(of: backdropSignature) { _, newSig in
+            guard newSig != lastAppliedSignature else { return }
+            // Never crossfade to an empty dark frame while a real artwork URL is still decoding.
+            if artImage == nil && artKey != nil && !lastAppliedSignature.isEmpty && lastAppliedSignature.contains("|1|") {
+                return
+            }
+            lastAppliedSignature = newSig
             guard isActive, snapGeneration == lastSnapGeneration else {
                 lastSnapGeneration = snapGeneration
                 transitionEndTask?.cancel()

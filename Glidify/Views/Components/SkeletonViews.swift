@@ -9,7 +9,18 @@ import SwiftUI
 
 // MARK: - Shimmer Effect
 
-private struct SkeletonShimmerModifier: ViewModifier {
+private struct SkeletonShimmerManagedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var skeletonShimmerManaged: Bool {
+        get { self[SkeletonShimmerManagedKey.self] }
+        set { self[SkeletonShimmerManagedKey.self] = newValue }
+    }
+}
+
+private struct ActiveSkeletonShimmerModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDimmed = false
 
@@ -22,7 +33,11 @@ private struct SkeletonShimmerModifier: ViewModifier {
             .opacity(isDimmed ? 0.42 : 1.0)
             .onChange(of: shimmerEnabled, initial: true) { _, enabled in
                 if enabled {
-                    isDimmed = false
+                    var resetTx = Transaction()
+                    resetTx.disablesAnimations = true
+                    withTransaction(resetTx) {
+                        isDimmed = false
+                    }
                     withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
                         isDimmed = true
                     }
@@ -34,6 +49,28 @@ private struct SkeletonShimmerModifier: ViewModifier {
                     }
                 }
             }
+            .onDisappear {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isDimmed = false
+                }
+            }
+    }
+}
+
+private struct SkeletonShimmerModifier: ViewModifier {
+    @Environment(\.skeletonShimmerManaged) private var isShimmerManaged
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isShimmerManaged {
+            content
+        } else {
+            content
+                .modifier(ActiveSkeletonShimmerModifier())
+                .environment(\.skeletonShimmerManaged, true)
+        }
     }
 }
 
@@ -191,6 +228,7 @@ struct DetailPageSkeleton: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .skeletonShimmer()
     }
 }
 
@@ -339,6 +377,7 @@ struct TrackTableSkeleton: View {
             .padding(.vertical, outerVerticalPadding)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .skeletonShimmer()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
             if w > 0, abs(w - contentWidth) >= 8 {
                 contentWidth = w
@@ -387,6 +426,7 @@ struct CardShelfSkeleton: View {
             .padding(.vertical, 12 * s)
         }
         .disabled(true)
+        .skeletonShimmer()
     }
 }
 
@@ -429,6 +469,7 @@ struct CardGridSkeleton: View {
         }
         .padding(.horizontal, 28 * s)
         .padding(.vertical, 10 * s)
+        .skeletonShimmer()
     }
 }
 
@@ -464,6 +505,7 @@ struct StartpageTopTracksSkeleton: View {
             }
         }
         .padding(.horizontal, 28 * s)
+        .skeletonShimmer()
     }
 }
 
@@ -514,6 +556,7 @@ struct StartpageSkeleton: View {
             CardShelfSkeleton(count: 8, cardSize: 150)
         }
         .padding(.bottom, 24 * s)
+        .skeletonShimmer()
     }
 }
 
@@ -594,6 +637,7 @@ struct LibraryListSkeleton: View {
             .scrollIndicators(.never)
             .disabled(true)
         }
+        .skeletonShimmer()
     }
 }
 
@@ -644,6 +688,7 @@ struct SearchResultsSkeleton: View {
         }
         .scrollIndicators(.hidden)
         .disabled(true)
+        .skeletonShimmer()
     }
 
     private func sectionTitleBone(width: CGFloat, scale s: CGFloat) -> some View {
@@ -734,6 +779,7 @@ struct LyricsSkeleton: View {
             ),
         )
         .clipped()
+        .skeletonShimmer()
     }
 }
 
@@ -749,6 +795,7 @@ struct InsightTextSkeleton: View {
             }
         }
         .padding(.vertical, 2)
+        .skeletonShimmer()
     }
 }
 
@@ -770,5 +817,6 @@ struct LoadMoreSkeletonRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .opacity(0.65)
+        .skeletonShimmer()
     }
 }

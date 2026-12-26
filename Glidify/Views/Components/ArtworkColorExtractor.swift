@@ -158,7 +158,7 @@ enum ArtworkColorExtractor {
         return Image(decorative: blurred, scale: 1.0)
     }
 
-    private nonisolated static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
+    nonisolated static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
 
     private nonisolated static func rgbToHSB(r: Double, g: Double, b: Double) -> (hue: Double, sat: Double, bri: Double) {
         let maxC = max(r, max(g, b))

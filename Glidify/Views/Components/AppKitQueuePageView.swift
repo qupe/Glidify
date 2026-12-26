@@ -43,6 +43,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     private var currentRowId: String?
     private var contextRoute: Route?
     private var rowsRevision = 0
+    private var swapFadeToken: UInt64 = 0
     private var hasMeta = false
     private var hasDevice = false
     private var hasContext = false
@@ -60,6 +61,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
     private var lastHasDevice = false
     private var lastColumnHeaderMinY: CGFloat?
     private var needsInitialScrollToCurrent = true
+    private var lastUserClickedTrackId: String?
+    private var lastUserClickedAt: CFTimeInterval = 0
 
     var onNewPlaylist: ((String) -> Void)?
 
@@ -700,34 +703,78 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         let oldRows = rows
         let oldCurrentRowId = currentRowId
         let hadExistingRows = !oldRows.isEmpty
-        let oldTrackIds = Set(oldRows.map(\.track.id))
-        let newTrackIds = Set(built.rows.map(\.track.id))
-        let queueContentsChanged = oldRows.map(\.track.id) != built.rows.map(\.track.id)
-        let isMajorQueueSwap = hadExistingRows
-            && !built.rows.isEmpty
-            && (now < pendingDeviceCrossfadeUntil || queueContentsChanged)
-            && !(oldTrackIds == newTrackIds && oldRows.count == built.rows.count && !queueContentsChanged)
+        let oldIds = oldRows.map(\.id)
+        let newIds = built.rows.map(\.id)
+        let idsAndOrderIdentical = (oldIds == newIds)
+        let oldTrackIdList = oldRows.map(\.track.id)
+        let newTrackIdList = built.rows.map(\.track.id)
+        let sameTracksAndOrder = hadExistingRows && oldTrackIdList == newTrackIdList
+        let oldTrackIdSet = Set(oldTrackIdList)
+        let newTrackIdSet = Set(newTrackIdList)
+        let overlapCount = oldTrackIdSet.intersection(newTrackIdSet).count
+        let minCount = max(1, min(oldTrackIdSet.count, newTrackIdSet.count))
+        let isSameQueueFamily = hadExistingRows && !built.rows.isEmpty && (Double(overlapCount) / Double(minCount) >= 0.25)
 
-        // Capture scroll anchor BEFORE reloadData so switching devices/queues never snaps to top.
-        var savedScrollAnchor: (trackId: String?, isCurrent: Bool, offsetY: CGFloat, rawY: CGFloat)?
+        // Snapshot visible rows' live visual state before reload so same-queue updates animate smoothly
+        // (zero 1-frame snap even when `previousTracks` shifts indices or cells are recycled).
+        var oldSnapshotsByTrackId: [String: [TrackRowTransitionSnapshot]] = [:]
+        if rowsChanged && hadExistingRows && !isEffectivelyHidden, let sv = enclosingScrollView, let doc = sv.documentView {
+            let clipOriginY = sv.contentView.bounds.origin.y
+            let visRange = tableView.rows(in: tableView.visibleRect)
+            if visRange.length > 0 {
+                for r in visRange.location ..< min(oldRows.count, visRange.location + visRange.length) {
+                    let oldRow = oldRows[r]
+                    let rectInDoc = tableView.convert(tableView.rect(ofRow: r), to: doc)
+                    let screenY = rectInDoc.minY - clipOriginY
+                    let wasPlaying = (oldRow.id == oldCurrentRowId)
+                    let snap: TrackRowTransitionSnapshot
+                    if let cell = tableView.view(atColumn: 0, row: r, makeIfNecessary: false) as? TrackTableRowCellView {
+                        snap = cell.captureTransitionSnapshot(
+                            screenY: screenY,
+                            isDimmed: oldRow.isDimmed,
+                            isPlaying: wasPlaying,
+                            number: oldRow.number,
+                        )
+                    } else {
+                        let contentAlpha: CGFloat = (oldRow.track.isPlayable && !oldRow.isDimmed) ? 1.0 : 0.5
+                        snap = TrackRowTransitionSnapshot(
+                            screenY: screenY,
+                            isDimmed: oldRow.isDimmed,
+                            isPlaying: wasPlaying,
+                            number: oldRow.number,
+                            contentAlpha: contentAlpha,
+                            pillBackgroundColor: nil,
+                            pillBorderWidth: 0,
+                            pillBorderColor: nil,
+                            playAlpha: 0,
+                            waveAlpha: wasPlaying ? 1 : 0,
+                            digitsAlpha: wasPlaying ? 0 : 1,
+                        )
+                    }
+                    oldSnapshotsByTrackId[oldRow.track.id, default: []].append(snap)
+                }
+            }
+        }
+
+        // Anchor to the row the user just clicked (if recent) or the top visible row so clicking
+        // a different track in the queue never teleports the viewport to the old playing row's offset.
+        var savedScrollAnchor: (trackId: String?, offsetY: CGFloat, rawY: CGFloat)?
         if !needsInitialScrollToCurrent && rowsChanged && hadExistingRows && !isEffectivelyHidden, let sv = enclosingScrollView {
             let clipOriginY = sv.contentView.bounds.origin.y
-            if let oldCur = oldCurrentRowId,
-               let oldCurIdx = oldRows.firstIndex(where: { $0.id == oldCur })
+            if let clickedId = lastUserClickedTrackId,
+               (now - lastUserClickedAt) < 2.5,
+               let clickedIdx = oldRows.firstIndex(where: { $0.track.id == clickedId })
             {
-                let curRect = tableView.convert(tableView.rect(ofRow: oldCurIdx), to: sv.documentView)
-                let curOffsetY = curRect.minY - clipOriginY
-                if curOffsetY >= -tableView.rowHeight && curOffsetY <= sv.contentSize.height {
-                    savedScrollAnchor = (oldRows[oldCurIdx].track.id, true, curOffsetY, clipOriginY)
-                }
+                let rowRect = tableView.convert(tableView.rect(ofRow: clickedIdx), to: sv.documentView)
+                savedScrollAnchor = (clickedId, rowRect.minY - clipOriginY, clipOriginY)
             }
             if savedScrollAnchor == nil {
                 let visRange = tableView.rows(in: tableView.visibleRect)
                 if visRange.length > 0, visRange.location < oldRows.count {
                     let rowRect = tableView.convert(tableView.rect(ofRow: visRange.location), to: sv.documentView)
-                    savedScrollAnchor = (oldRows[visRange.location].track.id, false, rowRect.minY - clipOriginY, clipOriginY)
+                    savedScrollAnchor = (oldRows[visRange.location].track.id, rowRect.minY - clipOriginY, clipOriginY)
                 } else {
-                    savedScrollAnchor = (nil, false, 0, clipOriginY)
+                    savedScrollAnchor = (nil, 0, clipOriginY)
                 }
             }
         }
@@ -750,22 +797,188 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             coord.parent = rep
 
             if rowsChanged {
-                let shouldFade = isMajorQueueSwap && !contextChanged && !isEffectivelyHidden
-                if shouldFade {
-                    Self.addCrossfade(to: tableView, key: "queueRowsCrossfade", duration: 0.28)
+                swapFadeToken &+= 1
+                let activeToken = swapFadeToken
+                tableView.layer?.removeAnimation(forKey: "queueRowsCrossfade")
+                tableView.layer?.removeAnimation(forKey: "queueRowsSwapDip")
+
+                if !contextChanged && (idsAndOrderIdentical || sameTracksAndOrder) && hadExistingRows && !isEffectivelyHidden && tableView.numberOfRows == rows.count {
+                    // Exact same tracks in the exact same order: update live cells in place
+                    // (zero reloadData, zero prepareForReuse, zero artwork clear/blink).
+                    if tableView.alphaValue < 0.99 {
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = 0.14
+                            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                            tableView.animator().alphaValue = 1.0
+                        }
+                    }
+                    coord.reconfigureVisibleRows(reloadArtwork: false)
+                } else if !contextChanged && !isSameQueueFamily && now < pendingDeviceCrossfadeUntil && !isEffectivelyHidden {
+                    // Output device switched to a different queue: gentle dip (never on same-device Spotify shifts).
+                    pendingDeviceCrossfadeUntil = 0
+                    let anchorCopy = savedScrollAnchor
+                    savedScrollAnchor = nil
+                    tableView.wantsLayer = true
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.08
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        tableView.animator().alphaValue = 0.38
+                    } completionHandler: { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, self.swapFadeToken == activeToken else { return }
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            self.tableView.reloadData()
+                            CATransaction.commit()
+                            if self.bounds.width > 20 {
+                                let h = self.layoutDocumentForWidth(self.bounds.width)
+                                self.notifyHeightIfNeeded(h)
+                            }
+                            if self.needsInitialScrollToCurrent {
+                                self.scrollToCurrentTrackOnOpenIfNeeded()
+                            } else if let anchorCopy {
+                                self.restoreScrollAnchor(anchorCopy)
+                            }
+                            NSAnimationContext.runAnimationGroup { ctx in
+                                ctx.duration = 0.20
+                                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                                self.tableView.animator().alphaValue = 1.0
+                            }
+                        }
+                    }
+                    return
+                } else {
+                    if contextChanged {
+                        coord.selectedRowId = nil
+                        coord.clearHover()
+                    }
                     if now < pendingDeviceCrossfadeUntil {
                         pendingDeviceCrossfadeUntil = 0
                     }
-                }
-                if contextChanged {
-                    coord.selectedRowId = nil
-                    coord.clearHover()
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                }
-                tableView.reloadData()
-                if contextChanged {
-                    CATransaction.commit()
+
+                    // Prefer in-place CollectionDifference row updates for same-queue shifts so surviving
+                    // rows keep their live cells, artwork NSImages, and running layer animations.
+                    var appliedInPlaceDiff = false
+                    var insertedIndices = IndexSet()
+                    if isSameQueueFamily && !contextChanged && !isEffectivelyHidden && tableView.numberOfRows == oldRows.count {
+                        let oldOcc = Self.occurrenceKeys(for: oldRows)
+                        let newOcc = Self.occurrenceKeys(for: rows)
+                        let diff = newOcc.difference(from: oldOcc)
+                        if diff.count <= 80 {
+                            var removed = IndexSet()
+                            for change in diff.removals {
+                                if case let .remove(offset, _, _) = change { removed.insert(offset) }
+                            }
+                            for change in diff.insertions {
+                                if case let .insert(offset, _, _) = change { insertedIndices.insert(offset) }
+                            }
+                            if oldRows.count - removed.count + insertedIndices.count == rows.count {
+                                CATransaction.begin()
+                                CATransaction.setDisableActions(true)
+                                tableView.beginUpdates()
+                                if !removed.isEmpty {
+                                    tableView.removeRows(at: removed, withAnimation: [])
+                                }
+                                if !insertedIndices.isEmpty {
+                                    tableView.insertRows(at: insertedIndices, withAnimation: [])
+                                }
+                                tableView.endUpdates()
+                                CATransaction.commit()
+                                appliedInPlaceDiff = true
+                            }
+                        }
+                    }
+
+                    if !appliedInPlaceDiff {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        tableView.reloadData()
+                        CATransaction.commit()
+                    }
+
+                    if tableView.alphaValue < 0.99 {
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = 0.16
+                            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                            tableView.animator().alphaValue = 1.0
+                        }
+                    }
+
+                    if bounds.width > 20 {
+                        let h = layoutDocumentForWidth(bounds.width)
+                        notifyHeightIfNeeded(h)
+                    }
+                    if needsInitialScrollToCurrent {
+                        scrollToCurrentTrackOnOpenIfNeeded()
+                    } else if let anchor = savedScrollAnchor {
+                        restoreScrollAnchor(anchor)
+                        savedScrollAnchor = nil
+                    }
+                    if !contextChanged && !isEffectivelyHidden,
+                       let sv = enclosingScrollView, let doc = sv.documentView
+                    {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        tableView.layoutSubtreeIfNeeded()
+                        if let win = tableView.window {
+                            let mousePt = win.mouseLocationOutsideOfEventStream
+                            let localPt = tableView.convert(mousePt, from: nil)
+                            if tableView.visibleRect.contains(localPt) {
+                                coord.updateHover(rowIndex: tableView.row(at: localPt), windowPoint: mousePt)
+                            } else {
+                                coord.clearHover()
+                            }
+                        }
+                        CATransaction.commit()
+                        if appliedInPlaceDiff {
+                            coord.reconfigureVisibleRows(reloadArtwork: false)
+                        }
+                        let newClipY = sv.contentView.bounds.origin.y
+                        let newVisible = tableView.rows(in: tableView.visibleRect)
+                        if newVisible.length > 0 {
+                            for r in newVisible.location ..< min(rows.count, newVisible.location + newVisible.length) {
+                                let row = rows[r]
+                                guard let rowView = tableView.rowView(atRow: r, makeIfNecessary: false) else { continue }
+                                rowView.wantsLayer = true
+                                guard let layer = rowView.layer else { continue }
+                                if var bucket = oldSnapshotsByTrackId[row.track.id], !bucket.isEmpty {
+                                    let prev = bucket.removeFirst()
+                                    oldSnapshotsByTrackId[row.track.id] = bucket
+                                    let newRectInDoc = tableView.convert(tableView.rect(ofRow: r), to: doc)
+                                    let newScreenY = newRectInDoc.minY - newClipY
+                                    let deltaY = prev.screenY - newScreenY
+                                    if abs(deltaY) > 1.0 {
+                                        let slide = CASpringAnimation(keyPath: "transform.translation.y")
+                                        slide.fromValue = deltaY
+                                        slide.toValue = 0
+                                        slide.mass = 0.85
+                                        slide.stiffness = 420
+                                        slide.damping = 34
+                                        slide.duration = slide.settlingDuration
+                                        layer.add(slide, forKey: "queueRowGlideY")
+                                    }
+                                    if !appliedInPlaceDiff,
+                                       let cell = tableView.view(atColumn: 0, row: r, makeIfNecessary: false) as? TrackTableRowCellView
+                                    {
+                                        cell.animateTransition(
+                                            from: prev,
+                                            isDimmed: row.isDimmed,
+                                            isPlaying: row.id == currentRowId,
+                                            number: row.number,
+                                        )
+                                    }
+                                } else if !oldTrackIdSet.contains(row.track.id) {
+                                    let fade = CABasicAnimation(keyPath: "opacity")
+                                    fade.fromValue = 0.25
+                                    fade.toValue = 1.0
+                                    fade.duration = 0.18
+                                    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                                    layer.add(fade, forKey: "queueRowEnterFade")
+                                }
+                            }
+                        }
+                    }
+                    return
                 }
             } else if let old = oldCoordParent {
                 if old.accentOption != accentOption
@@ -791,6 +1004,17 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         }
     }
 
+    private static func occurrenceKeys(for rows: [TrackTableRow]) -> [String] {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(rows.count)
+        return rows.map { row in
+            let tid = row.track.id
+            let n = counts[tid, default: 0]
+            counts[tid] = n + 1
+            return "\(tid)#\(n)"
+        }
+    }
+
     private static func addCrossfade(to view: NSView, key: String, duration: CFTimeInterval) {
         view.wantsLayer = true
         guard let layer = view.layer else { return }
@@ -801,7 +1025,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         layer.add(fade, forKey: key)
     }
 
-    private func restoreScrollAnchor(_ anchor: (trackId: String?, isCurrent: Bool, offsetY: CGFloat, rawY: CGFloat)) {
+    private func restoreScrollAnchor(_ anchor: (trackId: String?, offsetY: CGFloat, rawY: CGFloat)) {
         func apply() {
             guard let sv = enclosingScrollView, let doc = sv.documentView else { return }
             let clip = sv.contentView
@@ -810,14 +1034,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             let maxY = max(minY, doc.bounds.height + insets.bottom - clip.bounds.height)
 
             var desiredY = anchor.rawY
-            if anchor.isCurrent,
-               let curId = currentRowId,
-               let curIdx = rows.firstIndex(where: { $0.id == curId })
-            {
-                let curRect = tableView.convert(tableView.rect(ofRow: curIdx), to: doc)
-                desiredY = curRect.minY - anchor.offsetY
-            } else if let tid = anchor.trackId,
-                      let idx = rows.firstIndex(where: { $0.track.id == tid })
+            if let tid = anchor.trackId,
+               let idx = rows.firstIndex(where: { $0.track.id == tid })
             {
                 let rowRect = tableView.convert(tableView.rect(ofRow: idx), to: doc)
                 desiredY = rowRect.minY - anchor.offsetY
@@ -884,6 +1102,8 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             navigationCoordinator: navigationCoordinator,
             onPlayRow: { [weak self] row in
                 guard let self, self.plays.indices.contains(row.number - 1) else { return }
+                self.lastUserClickedTrackId = row.track.id
+                self.lastUserClickedAt = CACurrentMediaTime()
                 self.playbackViewModel.play(queueRow: self.plays[row.number - 1])
             },
             onReorder: { [weak self] rowId, insertionRow in

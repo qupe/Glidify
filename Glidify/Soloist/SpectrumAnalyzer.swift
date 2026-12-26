@@ -39,7 +39,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: RingState())
-    private let workerQueue = DispatchQueue(label: "com.qupe.Glidify.Spectrum", qos: .userInteractive)
+    private let workerQueue = DispatchQueue(label: "com.qupe.Glidify.Spectrum", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     private var isActive = false
     private var workerGeneration: UInt64 = 0

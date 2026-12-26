@@ -2133,39 +2133,43 @@ final class PlaybackViewModel {
         }
     }
 
-    /// Downloads `url` and publishes it as the Now Playing artwork.
+    /// Downloads (via `SmartArtworkStore` dedup + disk cache) and publishes the Now Playing artwork.
     private func downloadAlbumArt(from url: URL) {
         Task {
-            do {
-                let data: Data
-                if url.isFileURL {
-                    data = try Data(contentsOf: url)
-                } else {
-                    let (downloaded, _) = try await URLSession.shared.data(from: url)
-                    data = downloaded
-                }
-                guard let image = NSImage(data: data) else { return }
-
-                // Update Now Playing on main actor
-                await MainActor.run {
-                    // The track may have moved on while this was downloading; publishing
-                    // now would put the old cover next to the new title.
-                    guard self.currentTrack?.images.mediumURL == url else { return }
-                    var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                    // Mark closure as @Sendable to fix crash - MPNowPlayingInfoCenter executes
-                    // the closure on an internal dispatch queue, not on MainActor
-                    info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in
-                        image
-                    }
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-                }
-            } catch {
-                // Forget the URL so the next update retries instead of treating the
-                // failed download as the cover already on screen.
+            let data: Data?
+            if url.isFileURL {
+                data = try? Data(contentsOf: url)
+            } else {
+                data = await SmartArtworkStore.shared.fetchData(for: url)
+            }
+            guard let data else {
                 if self.lastAlbumArtURL == url.absoluteString {
                     self.lastAlbumArtURL = nil
                 }
+                return
             }
+            let image: NSImage? = await Task.detached(priority: .userInitiated) {
+                guard let cg = decodeThumbnailCGImage(from: data, maxPixelSize: 512) else {
+                    return NSImage(data: data)
+                }
+                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }.value
+            guard let image else {
+                if self.lastAlbumArtURL == url.absoluteString {
+                    self.lastAlbumArtURL = nil
+                }
+                return
+            }
+
+            // The track may have moved on while this was loading; publishing now would put the old cover next to the new title.
+            guard self.currentTrack?.images.mediumURL == url else { return }
+            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            // Mark closure as @Sendable to fix crash - MPNowPlayingInfoCenter executes
+            // the closure on an internal dispatch queue, not on MainActor
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in
+                image
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
 

@@ -89,7 +89,7 @@ if [[ -z "$TAG" ]]; then
     fi
 fi
 
-"$REPO_DIR/build-local.sh" --no-install
+"$REPO_DIR/build-local.sh" --no-install --wmo
 
 OUT_DIR="$REPO_DIR/build/release"
 rm -rf "$OUT_DIR"

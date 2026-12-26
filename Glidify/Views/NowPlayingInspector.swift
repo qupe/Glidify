@@ -10,16 +10,14 @@ import SwiftUI
 /// The window's inspector: the playing track's cover, title, artist and album, and the next eight
 /// tracks of the queue, each of which plays on a click.
 struct NowPlayingInspector: View {
-    @Environment(AppStore.self) private var store
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
-    @Environment(PlayerModel.self) private var player
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(WindowState.self) private var windowState
 
     static let width: CGFloat = 350
 
     /// How many of the next tracks it lists.
-    private static let upNextLimit = 14
+    static let upNextLimit = 14
 
     private let lyricsStore = LyricsStore.shared
     @State private var isHoveringArt = false
@@ -77,7 +75,7 @@ struct NowPlayingInspector: View {
 
                         Divider()
 
-                        upNext
+                        InspectorUpNextSection(limit: Self.upNextLimit)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 18)
@@ -194,16 +192,22 @@ struct NowPlayingInspector: View {
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.bottom, 16)
     }
+}
 
-    /// The next tracks the store has metadata for, at most eight.
-    private var upNextRows: ArraySlice<(entry: QueueEntry, track: Track, row: PlaybackViewModel.QueueRow)> {
-        player.queueEntries.nextRows(in: store.tracks).prefix(Self.upNextLimit)
-    }
+/// Isolated child view so `store.tracks` / queue mutations never invalidate the hero cover or lyrics card.
+private struct InspectorUpNextSection: View {
+    let limit: Int
+    @Environment(AppStore.self) private var store
+    @Environment(PlayerModel.self) private var player
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
 
-    private var upNext: some View {
-        let rows = upNextRows.enumerated().map { (id: $0.element.entry.uid ?? String($0.offset), next: $0.element) }
+    var body: some View {
+        let rows = player.queueEntries.nextRows(in: store.tracks, limit: limit)
+            .enumerated()
+            .map { (id: $0.element.entry.uid ?? String($0.offset), next: $0.element) }
         let queueSignature = rows.map(\.id).joined(separator: "|")
-        return VStack(alignment: .leading, spacing: 6) {
+
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("inspector.up_next")
                     .font(.headline)

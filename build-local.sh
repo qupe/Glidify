@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build and install Glidify.app from source without requiring full Xcode.
-# Usage: ./build-local.sh [--debug] [--no-install]
+# Usage: ./build-local.sh [--debug] [--no-install] [--wmo]
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_DIR="$REPO_DIR/Glidify"
@@ -10,14 +10,16 @@ PBXPROJ="$REPO_DIR/Glidify.xcodeproj/project.pbxproj"
 
 BUILD_CONFIG="Release"
 INSTALL_APP=true
+USE_WMO=false
 
 for arg in "$@"; do
     case "$arg" in
         --debug) BUILD_CONFIG="Debug" ;;
         --no-install) INSTALL_APP=false ;;
+        --wmo) USE_WMO=true ;;
         *)
             echo "Unknown option: $arg" >&2
-            echo "Usage: $0 [--debug] [--no-install]" >&2
+            echo "Usage: $0 [--debug] [--no-install] [--wmo]" >&2
             exit 1
             ;;
     esac
@@ -89,7 +91,7 @@ else
 fi
 
 FLAGS_STAMP="$CACHE_DIR/flags.stamp"
-CURRENT_STAMP="${BUILD_CONFIG}|${SDK_PATH}|${SWIFT_FLAGS[*]}"
+CURRENT_STAMP="${BUILD_CONFIG}|${USE_WMO}|${SDK_PATH}|${SWIFT_FLAGS[*]}"
 if [[ ! -f "$FLAGS_STAMP" ]] || [[ "$(cat "$FLAGS_STAMP")" != "$CURRENT_STAMP" ]]; then
     rm -rf "$OBJ_DIR"
     mkdir -p "$OBJ_DIR"
@@ -123,22 +125,36 @@ with open(obj_list_path, "w") as fp:
 PY
 
 SWIFT_MODULE_OUT="$OBJ_DIR/Glidify.swiftmodule"
-swiftc \
-    "${SWIFT_FLAGS[@]}" \
-    -incremental \
-    -enable-batch-mode \
-    -j "$NCPU" \
-    -module-name Glidify \
-    -emit-module \
-    -emit-module-path "$SWIFT_MODULE_OUT" \
-    -emit-object \
-    -output-file-map "$FILE_MAP" \
-    "${SWIFT_FILES[@]}"
+if [[ "$USE_WMO" == true && "$BUILD_CONFIG" == "Release" ]]; then
+    echo "Compiling with -whole-module-optimization..."
+    swiftc \
+        "${SWIFT_FLAGS[@]}" \
+        -whole-module-optimization \
+        -num-threads "$NCPU" \
+        -module-name Glidify \
+        -emit-module \
+        -emit-module-path "$SWIFT_MODULE_OUT" \
+        -o "$OBJ_DIR/Glidify-wmo.o" \
+        "${SWIFT_FILES[@]}"
+    OBJ_FILES=("$OBJ_DIR/Glidify-wmo.o")
+else
+    swiftc \
+        "${SWIFT_FLAGS[@]}" \
+        -incremental \
+        -enable-batch-mode \
+        -j "$NCPU" \
+        -module-name Glidify \
+        -emit-module \
+        -emit-module-path "$SWIFT_MODULE_OUT" \
+        -emit-object \
+        -output-file-map "$FILE_MAP" \
+        "${SWIFT_FILES[@]}"
 
-OBJ_FILES=()
-while IFS= read -r obj; do
-    OBJ_FILES+=("$obj")
-done < "$OBJ_LIST"
+    OBJ_FILES=()
+    while IFS= read -r obj; do
+        OBJ_FILES+=("$obj")
+    done < "$OBJ_LIST"
+fi
 
 swiftc \
     -sdk "$SDK_PATH" \

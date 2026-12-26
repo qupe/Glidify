@@ -407,6 +407,8 @@ actor SmartArtworkStore {
     private var isEnabled: Bool = true
     private var maxBytes: Int64 = SmartCacheBudget(totalMB: CachePreferences.defaultDiskLimitMB).artworkBytes
     private var writesSincePrune = 0
+    private var inFlightFetches: [URL: Task<Data?, Never>] = [:]
+    private var isPruningInBackground = false
 
     let urlSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -431,6 +433,10 @@ actor SmartArtworkStore {
     }
 
     func cachedData(for url: URL) -> Data? {
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            return data
+        }
         guard isEnabled else { return nil }
         if let fileURL = fileURL(for: url),
            let data = try? Data(contentsOf: fileURL),
@@ -448,20 +454,35 @@ actor SmartArtworkStore {
     }
 
     func fetchData(for url: URL) async -> Data? {
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            return data
+        }
         if let hit = cachedData(for: url) {
             return hit
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.timeoutInterval = 15
-        guard let (data, response) = try? await urlSession.data(for: request) else {
-            return nil
+        if let existing = inFlightFetches[url] {
+            return await existing.value
         }
-        guard !data.isEmpty else { return nil }
-        if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
-            return nil
+        let session = urlSession
+        // Unstructured task so one cancelled scrolling row doesn't abort a fetch shared by visible views.
+        let task = Task<Data?, Never> {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.timeoutInterval = 15
+            guard let (data, response) = try? await session.data(for: request) else {
+                return nil
+            }
+            guard !data.isEmpty else { return nil }
+            if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
+                return nil
+            }
+            await SmartArtworkStore.shared.store(data: data, response: response, for: url)
+            return data
         }
-        store(data: data, response: response, for: url)
-        return data
+        inFlightFetches[url] = task
+        let result = await task.value
+        inFlightFetches.removeValue(forKey: url)
+        return result
     }
 
     func store(data: Data, response: URLResponse?, for url: URL) {
@@ -482,10 +503,19 @@ actor SmartArtworkStore {
         SmartCacheIO.ensureDirectory(dir)
         try? data.write(to: fileURL, options: .atomic)
         writesSincePrune += 1
-        if writesSincePrune >= Self.pruneEveryWrites {
+        if writesSincePrune >= Self.pruneEveryWrites, !isPruningInBackground {
             writesSincePrune = 0
-            SmartCacheIO.pruneDirectory(at: dir, maxBytes: maxBytes, maxFiles: nil, maxAge: Self.maxAgeSeconds)
+            isPruningInBackground = true
+            let limit = maxBytes
+            Task.detached(priority: .utility) {
+                SmartCacheIO.pruneDirectory(at: dir, maxBytes: limit, maxFiles: nil, maxAge: Self.maxAgeSeconds)
+                await SmartArtworkStore.shared.finishBackgroundPrune()
+            }
         }
+    }
+
+    private func finishBackgroundPrune() {
+        isPruningInBackground = false
     }
 
     func prune(maxBytes: Int64) {

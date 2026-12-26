@@ -49,6 +49,7 @@ struct SyncedLyricsView: View {
     @State private var lastDualScrollHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
     @State private var deferredTranslateTask: Task<Void, Never>?
     @State private var scrollActivity = LyricsScrollActivity()
+    @State private var boundaryScheduler = LyricsBoundaryScheduler()
 
     private var trackId: String? {
         track?.id
@@ -578,18 +579,33 @@ struct SyncedLyricsView: View {
         .background {
             // Isolate `positionRevision` observation to a zero-cost leaf so pause echoes and
             // remote seeks never re-evaluate all lyric rows in `SyncedLyricsView.body`.
-            LyricsPausedPositionObserver {
+            LyricsPositionObserver {
                 syncActiveIndex(for: lyrics)
+                boundaryScheduler.schedule(
+                    lyrics: lyrics,
+                    isActive: isRenderActive,
+                    isPlaying: playbackViewModel.isPlaying,
+                    offsetMs: currentOffsetMs,
+                    playbackViewModel: playbackViewModel,
+                ) {
+                    syncActiveIndex(for: lyrics)
+                }
             }
         }
         .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(currentOffsetMs)") {
             syncActiveIndex(for: lyrics)
-            guard lyrics.isSynced, isRenderActive, playbackViewModel.isPlaying else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(66))
-                guard !Task.isCancelled else { break }
+            boundaryScheduler.schedule(
+                lyrics: lyrics,
+                isActive: isRenderActive,
+                isPlaying: playbackViewModel.isPlaying,
+                offsetMs: currentOffsetMs,
+                playbackViewModel: playbackViewModel,
+            ) {
                 syncActiveIndex(for: lyrics)
             }
+        }
+        .onDisappear {
+            boundaryScheduler.cancel()
         }
     }
 
@@ -673,9 +689,54 @@ private struct LyricsSyncButtonOverlay: View {
     }
 }
 
-private struct LyricsPausedPositionObserver: View {
+@MainActor
+private final class LyricsBoundaryScheduler {
+    private var task: Task<Void, Never>?
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+
+    func schedule(
+        lyrics: TrackLyrics,
+        isActive: Bool,
+        isPlaying: Bool,
+        offsetMs: Int,
+        playbackViewModel: PlaybackViewModel,
+        syncNow: @escaping @MainActor () -> Void,
+    ) {
+        task?.cancel()
+        task = nil
+        guard lyrics.isSynced, isActive, isPlaying else { return }
+        task = Task { @MainActor [weak playbackViewModel] in
+            while !Task.isCancelled, let vm = playbackViewModel, vm.isPlaying {
+                let posMs = max(0, Int(vm.interpolatedPositionMs) + offsetMs)
+                guard let waitMs = lyrics.msUntilNextLine(after: posMs) else {
+                    break
+                }
+                // Sleep precisely until the next line boundary (+10ms settle margin);
+                // cap at 2s as a drift safety net while seeks/pauses cancel immediately via positionRevision.
+                let sleepMs = min(waitMs + 10, 2000)
+                do {
+                    try await Task.sleep(for: .milliseconds(sleepMs))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                syncNow()
+            }
+        }
+    }
+
+    deinit {
+        task?.cancel()
+    }
+}
+
+private struct LyricsPositionObserver: View {
     @Environment(PlaybackViewModel.self) private var playbackViewModel
-    let onPositionChangedWhilePaused: () -> Void
+    let onPositionChanged: () -> Void
 
     var body: some View {
         Color.clear
@@ -683,9 +744,7 @@ private struct LyricsPausedPositionObserver: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: playbackViewModel.positionRevision) { _, _ in
-                if !playbackViewModel.isPlaying {
-                    onPositionChangedWhilePaused()
-                }
+                onPositionChanged()
             }
     }
 }
@@ -1574,13 +1633,30 @@ struct ActiveKaraokeWordLine: View {
     let isRtl: Bool
     let offsetMs: Int
     let isPlaybackAnimating: Bool
+    private let joinedFlags: [Bool]
 
     @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    init(
+        words: [TimedLyricWord],
+        fontSize: CGFloat,
+        isRtl: Bool,
+        offsetMs: Int,
+        isPlaybackAnimating: Bool,
+    ) {
+        self.words = words
+        self.fontSize = fontSize
+        self.isRtl = isRtl
+        self.offsetMs = offsetMs
+        self.isPlaybackAnimating = isPlaybackAnimating
+        self.joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { _ in
             KaraokeWordFlow(
                 words: words,
+                joinedFlags: joinedFlags,
                 positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
                 fontSize: fontSize,
                 isRtl: isRtl,
@@ -1646,6 +1722,7 @@ struct StaticKaraokeWordFlow: View, Equatable {
 
 private struct KaraokeWordFlow: View {
     let words: [TimedLyricWord]
+    let joinedFlags: [Bool]
     let positionMs: Int
     let fontSize: CGFloat
     let isRtl: Bool
@@ -1653,7 +1730,6 @@ private struct KaraokeWordFlow: View {
     let inactiveOpacity: Double
 
     var body: some View {
-        let joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
         WordWrapLayout(
             spaceWidth: fontSize * 0.26,
             lineSpacing: 2,
@@ -1689,7 +1765,6 @@ private struct KaraokeWordView: View {
     private static let glowFromMs: Double = 900
     private static let glowFullMs: Double = 2400
     private static let glowFadeMs: Double = 450
-    private static let glowRadius: CGFloat = 9
     private static let dimAlpha: Double = 0.30
 
     private var sweepProgress: Double {

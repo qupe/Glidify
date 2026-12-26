@@ -27,19 +27,43 @@ final class LocalLibraryStore {
     }
 
     private(set) var folders: [LocalFolderBookmark] = []
-    private(set) var tracks: [LocalTrack] = []
+    private(set) var tracks: [LocalTrack] = [] {
+        didSet {
+            rebuildTrackIndexes()
+        }
+    }
     private(set) var isScanning = false
     private(set) var lastError: String?
 
+    @ObservationIgnored private var tracksById: [String: LocalTrack] = [:]
+    @ObservationIgnored private var cachedTotalSizeBytes: Int64 = 0
+    @ObservationIgnored private var cachedTotalDurationMs: Int = 0
     private var activeScopedFolders: [String: URL] = [:]
     private var scanTask: Task<Void, Never>?
 
     var totalSizeBytes: Int64 {
-        tracks.reduce(0) { $0 + $1.fileSizeBytes }
+        _ = tracks.count
+        return cachedTotalSizeBytes
     }
 
     var totalDurationMs: Int {
-        tracks.reduce(0) { $0 + $1.durationMs }
+        _ = tracks.count
+        return cachedTotalDurationMs
+    }
+
+    private func rebuildTrackIndexes() {
+        var map: [String: LocalTrack] = [:]
+        map.reserveCapacity(tracks.count)
+        var sizeSum: Int64 = 0
+        var durSum: Int = 0
+        for track in tracks {
+            map[track.id] = track
+            sizeSum += track.fileSizeBytes
+            durSum += track.durationMs
+        }
+        tracksById = map
+        cachedTotalSizeBytes = sizeSum
+        cachedTotalDurationMs = durSum
     }
 
     private nonisolated struct PersistedPayload: Codable, Sendable {
@@ -85,7 +109,8 @@ final class LocalLibraryStore {
 
     func track(forId id: String?) -> LocalTrack? {
         guard let id else { return nil }
-        return tracks.first { $0.id == id }
+        _ = tracks.count
+        return tracksById[id]
     }
 
     func track(forUri uri: String?) -> LocalTrack? {
@@ -688,6 +713,7 @@ final class LocalLibraryStore {
         else { return }
         folders = decoded.folders
         tracks = decoded.tracks
+        rebuildTrackIndexes()
     }
 
     private func persistToDisk() {

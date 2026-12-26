@@ -2140,15 +2140,22 @@ private final class PaletteItemRowView: NSView {
 
     override var isFlipped: Bool { true }
 
-    private static var symbolCache: [String: NSImage] = [:]
+    private static let symbolCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        SmartCacheManager.shared.registerMemoryTrimHandler {
+            c.removeAllObjects()
+        }
+        return c
+    }()
     private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
 
     private static func cachedSymbolImage(named name: String) -> NSImage? {
-        if let hit = symbolCache[name] { return hit }
+        if let hit = symbolCache.object(forKey: name as NSString) { return hit }
         guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(symbolConfig)
         else { return nil }
-        symbolCache[name] = img
+        symbolCache.setObject(img, forKey: name as NSString)
         return img
     }
 

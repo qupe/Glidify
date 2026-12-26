@@ -1266,18 +1266,19 @@ private enum AppKitMutedArtworkCache {
         }
         return c
     }()
-    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-
     static func mutedImage(from source: NSImage, key: String, saturation: Double) -> NSImage {
         if saturation >= 0.995 { return source }
         let cacheKey = "\(key)#sat=\(Int((saturation * 100).rounded()))" as NSString
         if let hit = cache.object(forKey: cacheKey) { return hit }
-        guard let tiff = source.tiffRepresentation, let ciImage = CIImage(data: tiff),
+        guard let srcCG = source.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let filter = CIFilter(name: "CIColorControls")
         else { return source }
+        let ciImage = CIImage(cgImage: srcCG)
         filter.setValue(ciImage, forKey: kCIInputImageKey)
         filter.setValue(saturation, forKey: kCIInputSaturationKey)
-        guard let out = filter.outputImage, let cg = ciContext.createCGImage(out, from: out.extent) else {
+        guard let out = filter.outputImage,
+              let cg = ArtworkColorExtractor.sharedCIContext.createCGImage(out, from: out.extent)
+        else {
             return source
         }
         let img = NSImage(cgImage: cg, size: source.size)

@@ -43,37 +43,28 @@ nonisolated struct GlidifyTrackDragPayload: Codable, Sendable {
 
 @MainActor
 enum AppKitArtworkCache {
-    static let cache: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
-        c.countLimit = 450
-        c.totalCostLimit = 48 * 1_048_576
-        SmartCacheManager.shared.registerMemoryTrimHandler {
-            c.removeAllObjects()
-        }
-        return c
-    }()
-
-    private static var inFlight: [NSString: Task<NSImage?, Never>] = [:]
+    private static var inFlight: [NSString: Task<CGImage?, Never>] = [:]
     private static var placeholderCache: [String: NSImage] = [:]
 
     static func cacheKey(url: URL, maxPixelSize: Int) -> NSString {
-        "\(url.absoluteString)#\(maxPixelSize)" as NSString
+        SharedDecodedArtworkCache.cacheKey(url: url, maxPixelSize: maxPixelSize)
     }
 
     static func cachedImage(for url: URL, maxPixelSize: Int) -> NSImage? {
-        cache.object(forKey: cacheKey(url: url, maxPixelSize: maxPixelSize))
+        SharedDecodedArtworkCache.nsImage(for: url, maxPixelSize: maxPixelSize)
     }
 
     static func loadImage(for url: URL, maxPixelSize: Int) async -> NSImage? {
         let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
-        if let hit = cache.object(forKey: key) {
+        if let hit = SharedDecodedArtworkCache.nsImage(for: url, maxPixelSize: maxPixelSize) {
             return hit
         }
         if let existing = inFlight[key] {
-            return await existing.value
+            guard let cg = await existing.value else { return nil }
+            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         }
 
-        let task = Task<NSImage?, Never> {
+        let task = Task<CGImage?, Never> {
             let data: Data?
             if url.isFileURL {
                 data = try? Data(contentsOf: url)
@@ -84,18 +75,16 @@ enum AppKitArtworkCache {
                 return nil
             }
             return await Task.detached(priority: .userInitiated) {
-                Self.decodeNSImage(from: data, maxPixelSize: maxPixelSize)
+                decodeThumbnailCGImage(from: data, maxPixelSize: maxPixelSize)
             }.value
         }
 
         inFlight[key] = task
-        let image = await task.value
+        let cg = await task.value
         inFlight.removeValue(forKey: key)
-        if let image {
-            let cost = max(1024, Int(image.size.width * image.size.height * 4))
-            cache.setObject(image, forKey: key, cost: cost)
-        }
-        return image
+        guard let cg else { return nil }
+        SharedDecodedArtworkCache.store(cg, for: url, maxPixelSize: maxPixelSize)
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
     static func placeholder(
@@ -1779,6 +1768,20 @@ enum TrackTableRowCellPool {
     }
 }
 
+struct TrackRowTransitionSnapshot {
+    let screenY: CGFloat
+    let isDimmed: Bool
+    let isPlaying: Bool
+    let number: Int
+    let contentAlpha: CGFloat
+    let pillBackgroundColor: CGColor?
+    let pillBorderWidth: CGFloat
+    let pillBorderColor: CGColor?
+    let playAlpha: Float
+    let waveAlpha: Float
+    let digitsAlpha: Float
+}
+
 final class TrackTableRowCellView: NSTableCellView {
     private static let addedDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -1835,9 +1838,11 @@ final class TrackTableRowCellView: NSTableCellView {
     private var canLinkAlbum = false
     private var hasTag = false
     private var configuredRowId: String?
+    private var configuredTrackId: String?
     private var lastHoverState = false
     private var lastSelectedState = false
     private var lastPlayingState = false
+    private var lastContentAlpha: CGFloat = 1.0
     private var lastFavoriteState = false
     private var lastHeartHovered = false
     private var lastArtistUnderlined = false
@@ -1907,6 +1912,7 @@ final class TrackTableRowCellView: NSTableCellView {
         pillView.addSubview(artView)
 
         configureLabel(titleLabel, alignment: .left, lineBreak: .byTruncatingTail)
+        titleLabel.wantsLayer = true
         pillView.addSubview(titleLabel)
 
         tagLabel.wantsLayer = true
@@ -1980,6 +1986,8 @@ final class TrackTableRowCellView: NSTableCellView {
         heartButton.layer?.removeAllAnimations()
         moreButton.layer?.removeAllAnimations()
         artView.layer?.removeAllAnimations()
+        titleLabel.layer?.removeAllAnimations()
+        artistLabel.layer?.removeAllAnimations()
         playButton.layer?.transform = CATransform3DIdentity
         waveformView.layer?.transform = CATransform3DIdentity
         numberLabel.layer?.transform = CATransform3DIdentity
@@ -1988,9 +1996,11 @@ final class TrackTableRowCellView: NSTableCellView {
         artView.layer?.transform = CATransform3DIdentity
         CATransaction.commit()
         configuredRowId = nil
+        configuredTrackId = nil
         lastHoverState = false
         lastSelectedState = false
         lastPlayingState = false
+        lastContentAlpha = 1.0
         lastFavoriteState = false
         lastHeartHovered = false
         lastArtistUnderlined = false
@@ -2090,8 +2100,9 @@ final class TrackTableRowCellView: NSTableCellView {
         self.onOpenArtist = onOpenArtist
         self.onOpenAlbum = onOpenAlbum
 
-        let sameRow = (configuredRowId == row.id)
+        let sameRow = (configuredRowId == row.id) || (configuredTrackId == row.track.id)
         configuredRowId = row.id
+        configuredTrackId = row.track.id
         let isHeartHot = isHovered && hoverZone == .heartButton
         let hoverChanged = sameRow && (lastHoverState != isHovered)
         let selectionChanged = sameRow && (lastSelectedState != isSelected)
@@ -2242,9 +2253,26 @@ final class TrackTableRowCellView: NSTableCellView {
 
         // Title + Artist + Tag + Artwork
         let contentAlpha: CGFloat = (row.track.isPlayable && !row.isDimmed) ? 1.0 : 0.5
-        artView.alphaValue = contentAlpha
-        titleLabel.alphaValue = contentAlpha
-        artistLabel.alphaValue = contentAlpha
+        let contentAlphaChanged = sameRow && abs(lastContentAlpha - contentAlpha) > 0.01
+        lastContentAlpha = contentAlpha
+        if contentAlphaChanged {
+            animateLayerOpacity(artView, to: contentAlpha, duration: 0.22, timing: .easeInEaseOut)
+            animateLayerOpacity(titleLabel, to: contentAlpha, duration: 0.22, timing: .easeInEaseOut)
+            animateLayerOpacity(artistLabel, to: contentAlpha, duration: 0.22, timing: .easeInEaseOut)
+        } else if !sameRow || abs(CGFloat(titleLabel.layer?.opacity ?? Float(contentAlpha)) - contentAlpha) > 0.01 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            artView.layer?.removeAnimation(forKey: "anim_opacity")
+            titleLabel.layer?.removeAnimation(forKey: "anim_opacity")
+            artistLabel.layer?.removeAnimation(forKey: "anim_opacity")
+            artView.alphaValue = contentAlpha
+            titleLabel.alphaValue = contentAlpha
+            artistLabel.alphaValue = contentAlpha
+            artView.layer?.opacity = Float(contentAlpha)
+            titleLabel.layer?.opacity = Float(contentAlpha)
+            artistLabel.layer?.opacity = Float(contentAlpha)
+            CATransaction.commit()
+        }
         toolTip = row.track.unplayableMessage
 
         titleLabel.font = NSFont.systemFont(ofSize: 13 * s, weight: isPlaying ? .medium : .regular)
@@ -2631,15 +2659,103 @@ final class TrackTableRowCellView: NSTableCellView {
         return t
     }
 
+    func captureTransitionSnapshot(
+        screenY: CGFloat,
+        isDimmed: Bool,
+        isPlaying: Bool,
+        number: Int,
+    ) -> TrackRowTransitionSnapshot {
+        let pillLayer = pillView.layer
+        let rawBG = pillLayer?.presentation()?.value(forKey: "backgroundColor") ?? pillLayer?.value(forKey: "backgroundColor")
+        let bg: CGColor? = if let rawBG, CFGetTypeID(rawBG as CFTypeRef) == CGColor.typeID {
+            NSColor(cgColor: rawBG as! CGColor)?.usingColorSpace(.sRGB)?.cgColor ?? (rawBG as! CGColor)
+        } else {
+            nil
+        }
+        let rawBorder = pillLayer?.presentation()?.value(forKey: "borderColor") ?? pillLayer?.value(forKey: "borderColor")
+        let borderColor: CGColor? = if let rawBorder, CFGetTypeID(rawBorder as CFTypeRef) == CGColor.typeID {
+            NSColor(cgColor: rawBorder as! CGColor)?.usingColorSpace(.sRGB)?.cgColor ?? (rawBorder as! CGColor)
+        } else {
+            nil
+        }
+        let borderWidth = (pillLayer?.presentation()?.value(forKey: "borderWidth") as? CGFloat)
+            ?? (pillLayer?.value(forKey: "borderWidth") as? CGFloat)
+            ?? 0
+        let contentAlpha = CGFloat(titleLabel.layer?.presentation()?.opacity ?? titleLabel.layer?.opacity ?? Float(lastContentAlpha))
+        return TrackRowTransitionSnapshot(
+            screenY: screenY,
+            isDimmed: isDimmed,
+            isPlaying: isPlaying,
+            number: number,
+            contentAlpha: contentAlpha,
+            pillBackgroundColor: bg,
+            pillBorderWidth: borderWidth,
+            pillBorderColor: borderColor,
+            playAlpha: playButton.layer?.presentation()?.opacity ?? playButton.layer?.opacity ?? Float(playButton.alphaValue),
+            waveAlpha: waveformView.layer?.presentation()?.opacity ?? waveformView.layer?.opacity ?? Float(waveformView.alphaValue),
+            digitsAlpha: numberLabel.layer?.presentation()?.opacity ?? numberLabel.layer?.opacity ?? Float(numberLabel.alphaValue),
+        )
+    }
+
+    /// Animates cell properties from a pre-`reloadData` snapshot so rows never snap in 1 frame
+    /// even when `previousTracks` shifts indices or cells are recycled.
+    func animateTransition(
+        from prev: TrackRowTransitionSnapshot,
+        isDimmed: Bool,
+        isPlaying: Bool,
+        number: Int,
+    ) {
+        let dimmedChanged = (prev.isDimmed != isDimmed)
+        let playingChanged = (prev.isPlaying != isPlaying)
+
+        if dimmedChanged || abs(prev.contentAlpha - lastContentAlpha) > 0.01 {
+            animateLayerOpacity(artView, from: prev.contentAlpha, to: lastContentAlpha, duration: 0.24, timing: .easeInEaseOut)
+            animateLayerOpacity(titleLabel, from: prev.contentAlpha, to: lastContentAlpha, duration: 0.24, timing: .easeInEaseOut)
+            animateLayerOpacity(artistLabel, from: prev.contentAlpha, to: lastContentAlpha, duration: 0.24, timing: .easeInEaseOut)
+        }
+
+        if let pillLayer = pillView.layer {
+            let targetBG = pillLayer.backgroundColor ?? NSColor.clear.cgColor
+            let targetBorderColor = pillLayer.borderColor ?? NSColor.clear.cgColor
+            let targetBorderWidth = pillLayer.borderWidth
+            if playingChanged || dimmedChanged {
+                animateLayerColor(pillLayer, keyPath: "backgroundColor", from: prev.pillBackgroundColor, to: targetBG, duration: 0.24, timing: .easeOut)
+                animateLayerFloat(pillLayer, keyPath: "borderWidth", from: prev.pillBorderWidth, to: targetBorderWidth, duration: 0.24, timing: .easeOut)
+                animateLayerColor(pillLayer, keyPath: "borderColor", from: prev.pillBorderColor, to: targetBorderColor, duration: 0.24, timing: .easeOut)
+            }
+        }
+
+        if columns.contains(.number) {
+            let targetPlay = CGFloat(playButton.alphaValue)
+            let targetWave = CGFloat(waveformView.alphaValue)
+            let targetDigits = CGFloat(numberLabel.alphaValue)
+            if playingChanged
+                || abs(CGFloat(prev.playAlpha) - targetPlay) > 0.01
+                || abs(CGFloat(prev.waveAlpha) - targetWave) > 0.01
+                || abs(CGFloat(prev.digitsAlpha) - targetDigits) > 0.01
+            {
+                animateLayerOpacity(playButton, from: CGFloat(prev.playAlpha), to: targetPlay, duration: 0.20, timing: .easeOut)
+                animateLayerOpacity(waveformView, from: CGFloat(prev.waveAlpha), to: targetWave, duration: 0.20, timing: .easeOut)
+                animateLayerOpacity(numberLabel, from: CGFloat(prev.digitsAlpha), to: targetDigits, duration: 0.20, timing: .easeOut)
+                animateCenteredScale(playButton.layer, to: targetPlay > 0.5 ? 1.0 : 0.80, spring: false, duration: 0.20, timing: .easeOut)
+                animateCenteredScale(waveformView.layer, to: targetWave > 0.5 ? 1.0 : 0.80, spring: false, duration: 0.20, timing: .easeOut)
+                animateCenteredScale(numberLabel.layer, to: targetDigits > 0.5 ? 1.0 : 0.80, spring: false, duration: 0.20, timing: .easeOut)
+            } else if prev.number != number, targetDigits > 0.5 {
+                animateLayerOpacity(numberLabel, from: 0.25, to: targetDigits, duration: 0.16, timing: .easeOut)
+            }
+        }
+    }
+
     private func animateLayerColor(
         _ layer: CALayer?,
         keyPath: String,
+        from explicitFrom: CGColor? = nil,
         to target: CGColor,
         duration: CFTimeInterval,
         timing: CAMediaTimingFunctionName = .easeOut,
     ) {
         guard let layer else { return }
-        let rawCurrent = layer.presentation()?.value(forKey: keyPath) ?? layer.value(forKey: keyPath)
+        let rawCurrent = explicitFrom ?? layer.presentation()?.value(forKey: keyPath) ?? layer.value(forKey: keyPath)
         let fallbackClear = NSColor.white.withAlphaComponent(0.0).usingColorSpace(.sRGB)?.cgColor ?? NSColor.clear.cgColor
         let current: CGColor = if let rawCurrent, CFGetTypeID(rawCurrent as CFTypeRef) == CGColor.typeID {
             NSColor(cgColor: rawCurrent as! CGColor)?.usingColorSpace(.sRGB)?.cgColor ?? (rawCurrent as! CGColor)
@@ -2663,12 +2779,14 @@ final class TrackTableRowCellView: NSTableCellView {
     private func animateLayerFloat(
         _ layer: CALayer?,
         keyPath: String,
+        from explicitFrom: CGFloat? = nil,
         to target: CGFloat,
         duration: CFTimeInterval,
         timing: CAMediaTimingFunctionName = .easeOut,
     ) {
         guard let layer else { return }
-        let current = (layer.presentation()?.value(forKey: keyPath) as? CGFloat)
+        let current = explicitFrom
+            ?? (layer.presentation()?.value(forKey: keyPath) as? CGFloat)
             ?? (layer.value(forKey: keyPath) as? CGFloat)
             ?? 0
         let key = "anim_\(keyPath)"
@@ -2687,6 +2805,7 @@ final class TrackTableRowCellView: NSTableCellView {
 
     private func animateLayerOpacity(
         _ view: NSView,
+        from explicitFrom: CGFloat? = nil,
         to target: CGFloat,
         duration: CFTimeInterval,
         timing: CAMediaTimingFunctionName = .easeOut,
@@ -2695,7 +2814,7 @@ final class TrackTableRowCellView: NSTableCellView {
             view.alphaValue = target
             return
         }
-        let current = layer.presentation()?.opacity ?? layer.opacity
+        let current = explicitFrom.map(Float.init) ?? layer.presentation()?.opacity ?? layer.opacity
         let targetF = Float(target)
         layer.removeAnimation(forKey: "anim_opacity")
         let anim = CABasicAnimation(keyPath: "opacity")

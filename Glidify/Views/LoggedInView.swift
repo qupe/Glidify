@@ -275,12 +275,14 @@ struct LoggedInView: View {
         // Inside the environment below, so the modifier reads the services from it.
         .modifier(LoggedInLifecycleModifier())
         .onAppear {
+            #if DEBUG
             PerfBenchRunner.startIfRequested(
                 store: session.store,
                 coordinator: navigationCoordinator,
                 windowState: windowState,
                 playbackViewModel: playbackViewModel,
             )
+            #endif
         }
         .environment(session: session)
         .environment(navigationCoordinator)

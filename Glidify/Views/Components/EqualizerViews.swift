@@ -779,7 +779,7 @@ private struct EQPitchCard: View {
                 }
                 .frame(height: 26)
 
-                TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { _ in
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { _ in
                     let p = currentProgress(at: CACurrentMediaTime())
                     let pitchTint = eqLerpSRGB(Self.offTintRGB, onTintRGB, p).color
                     let sliderOpacity = eqLerp(0.36, 1.0, p)

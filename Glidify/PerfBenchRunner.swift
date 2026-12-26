@@ -9,6 +9,7 @@
 //  RunLoop busy time, and Mach CPU/RAM.
 //
 
+#if DEBUG
 import AppKit
 import CoreFoundation
 import Darwin.Mach
@@ -1869,3 +1870,4 @@ final class PerfBenchRunner: NSObject {
         try? "{\"name\":\"DONE\"}\n".write(to: readyURL, atomically: true, encoding: .utf8)
     }
 }
+#endif
