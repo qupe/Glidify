@@ -32,7 +32,7 @@ struct InteractiveCardButtonStyle: ButtonStyle {
             .brightness(isHovering && !configuration.isPressed ? 0.03 : 0)
             .contentShape(.rect(cornerRadius: 10))
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isHovering)
+            .animation(MotionTokens.hover, value: isHovering)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
@@ -57,7 +57,7 @@ struct ClickableMetadataText: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
 

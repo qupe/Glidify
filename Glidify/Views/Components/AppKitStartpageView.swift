@@ -909,8 +909,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
 
             let shift = CASpringAnimation(keyPath: "transform.translation.y")
             shift.mass = 1.0
-            shift.stiffness = 341.51
-            shift.damping = 32.52
+            shift.stiffness = MotionTokens.panelSpec.stiffness
+            shift.damping = MotionTokens.panelSpec.damping
             shift.fromValue = 6.0
             shift.toValue = 0.0
             shift.duration = shift.settlingDuration
@@ -927,8 +927,8 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
 
                     let shift = CASpringAnimation(keyPath: "transform.translation.y")
                     shift.mass = 1.0
-                    shift.stiffness = 341.51
-                    shift.damping = 32.52
+                    shift.stiffness = MotionTokens.panelSpec.stiffness
+                    shift.damping = MotionTokens.panelSpec.damping
                     shift.fromValue = 6.0
                     shift.toValue = 0.0
                     shift.duration = shift.settlingDuration
@@ -1299,8 +1299,8 @@ private func applySpringScale(_ view: NSView, scale: CGFloat, offsetX: CGFloat =
     t = CATransform3DTranslate(t, -b.midX, -b.midY, 0)
     let anim = CASpringAnimation(keyPath: "transform")
     anim.mass = 1.0
-    anim.stiffness = 685.4
-    anim.damping = 39.8
+    anim.stiffness = MotionTokens.hoverSpec.stiffness
+    anim.damping = MotionTokens.hoverSpec.damping
     anim.fromValue = layer.presentation()?.transform ?? layer.transform
     anim.toValue = t
     anim.duration = anim.settlingDuration

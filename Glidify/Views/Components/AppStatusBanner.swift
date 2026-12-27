@@ -83,8 +83,8 @@ struct AppStatusBanner: View {
 
     var body: some View {
         let anim: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .spring(response: 0.34, dampingFraction: 0.86)
+            ? MotionTokens.fadeFast
+            : MotionTokens.panel
         let isDark = colorScheme == .dark
         let baseWash = isDark ? Color.white : Color.black
 

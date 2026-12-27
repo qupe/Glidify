@@ -149,8 +149,8 @@ struct OnboardingView: View {
         }
         isMovingForward = target.rawValue > step.rawValue
         let anim: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .spring(response: 0.44, dampingFraction: 0.88)
+            ? MotionTokens.fadeFast
+            : MotionTokens.panel
         withAnimation(anim) {
             step = target
         }
@@ -319,7 +319,7 @@ struct GlidifyBrandLogoLockup: View {
             guard shouldReveal, !skipEntrance else { return }
             if !ribbonSettled {
                 let anim: Animation = reduceMotion
-                    ? .easeOut(duration: 0.18)
+                    ? MotionTokens.fadeFast
                     : .spring(response: 0.56, dampingFraction: 0.84)
                 withAnimation(anim) {
                     ribbonSettled = true
@@ -327,7 +327,7 @@ struct GlidifyBrandLogoLockup: View {
             }
             if !wordmarkSettled {
                 let anim: Animation = reduceMotion
-                    ? .easeOut(duration: 0.18)
+                    ? MotionTokens.fadeFast
                     : .spring(response: 0.58, dampingFraction: 0.86).delay(0.08)
                 withAnimation(anim) {
                     wordmarkSettled = true
@@ -391,7 +391,7 @@ private struct OnboardingLanguageSwitcher: View {
             .focusable(false)
             .focusEffectDisabled()
             .onHover { hovering in
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) {
+                withAnimation(MotionTokens.hover) {
                     isCompactHovered = hovering
                 }
             }
@@ -442,7 +442,7 @@ private struct OnboardingLanguageSwitcher: View {
                     .focusable(false)
                     .focusEffectDisabled()
                     .onHover { hovering in
-                        withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.press) {
                             if hovering {
                                 hoveredLang = lang
                             } else if hoveredLang == lang {
@@ -620,7 +620,7 @@ private struct OnboardingConnectStep: View {
             }
             .opacity(copyVisible ? 1 : 0)
             .offset(y: copyVisible || reduceMotion ? 0 : 10)
-            .animation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.84), value: authViewModel.isAuthorizing)
+            .animation(reduceMotion ? MotionTokens.fadeFast : MotionTokens.panel, value: authViewModel.isAuthorizing)
 
             Spacer(minLength: 44)
         }
@@ -628,7 +628,7 @@ private struct OnboardingConnectStep: View {
         .onChange(of: revealLogo, initial: true) { _, active in
             guard active, !skipEntrance, !showCopy else { return }
             let delay = reduceMotion ? 0.0 : 0.14
-            withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.50, dampingFraction: 0.86).delay(delay)) {
+            withAnimation(reduceMotion ? MotionTokens.fadeFast : .spring(response: 0.50, dampingFraction: 0.86).delay(delay)) {
                 showCopy = true
             }
         }
@@ -1264,8 +1264,8 @@ struct SetupGuideAccordion<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let anim: Animation = reduceMotion
-                    ? .easeOut(duration: 0.14)
-                    : .spring(response: 0.30, dampingFraction: 0.88)
+                    ? MotionTokens.fadeFast
+                    : MotionTokens.pill
                 withAnimation(anim) {
                     isExpanded.toggle()
                 }
@@ -1368,7 +1368,7 @@ private struct OnboardingPrimaryCTAStyle: ButtonStyle {
             .opacity(isEnabled ? 1.0 : 0.45)
             .scaleEffect(isEnabled ? (pressed ? 0.96 : (hovering ? 1.035 : 1.0)) : 1.0)
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: hovering)
+            .animation(MotionTokens.hover, value: hovering)
             .animation(.easeOut(duration: 0.10), value: pressed)
     }
 }

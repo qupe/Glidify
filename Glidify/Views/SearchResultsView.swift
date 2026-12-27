@@ -162,11 +162,11 @@ struct SearchResultsView: View {
             .padding(.bottom, 8 * s)
         }
         .animation(
-            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88),
+            reduceMotion ? nil : MotionTokens.panel,
             value: containerStateKey,
         )
         .animation(
-            reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88),
+            reduceMotion ? nil : MotionTokens.pill,
             value: hasAnyResults,
         )
         .task(id: searchResults?.trackIds.count ?? 0) {
@@ -372,7 +372,7 @@ private struct SearchCapsulePressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.96 : (isHovering ? 1.035 : 1.0)))
             .brightness(isHovering && !configuration.isPressed ? 0.04 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.76), value: isHovering)
+            .animation(reduceMotion ? nil : MotionTokens.hover, value: isHovering)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
@@ -398,7 +398,7 @@ private struct SearchStaggeredModifier: ViewModifier {
                     return
                 }
                 isVisible = false
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86).delay(Double(order) * step)) {
+                withAnimation(MotionTokens.panel.delay(Double(order) * step)) {
                     isVisible = true
                 }
             }
@@ -408,7 +408,7 @@ private struct SearchStaggeredModifier: ViewModifier {
                     return
                 }
                 isVisible = false
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86).delay(Double(order) * step)) {
+                withAnimation(MotionTokens.panel.delay(Double(order) * step)) {
                     isVisible = true
                 }
             }

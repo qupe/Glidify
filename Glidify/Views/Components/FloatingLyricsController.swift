@@ -669,7 +669,7 @@ private final class FloatingLyricsGlassView: NSView {
     private static let pillTopY: CGFloat = 24
     private static let pillHeight: CGFloat = FloatingLyricsController.pillHeight // 106pt
     // Exact timings copied 1-to-1 from SyncedLyricsView.swift (.easeInOut(0.42) scroll, .easeOut(0.18) fade, 0.50 inactive).
-    private static let slideDuration: CFTimeInterval = 0.42
+    private static let slideDuration: CFTimeInterval = MotionTokens.lyricsSlideDuration
     private static let opacityFadeDuration: CFTimeInterval = 0.18
     private static let translationFadeDuration: CFTimeInterval = 0.28
     private static let inactiveOpacity: Float = 0.50

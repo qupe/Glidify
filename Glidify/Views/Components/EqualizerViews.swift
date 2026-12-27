@@ -186,7 +186,7 @@ struct EqualizerFullScreenInlineView: View {
             }
         }
         .onChange(of: isSavingPreset) { _, open in
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            withAnimation(MotionTokens.pill) {
                 saveBarExpand = open ? 1 : 0
             }
         }
@@ -220,7 +220,7 @@ struct EqualizerFullScreenInlineView: View {
         if isPresetMenuOpen {
             closePresetMenu()
         } else {
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(MotionTokens.fadeFast) {
                 isPresetMenuOpen = true
             }
         }
@@ -247,14 +247,14 @@ struct EqualizerFullScreenInlineView: View {
             selectedCustomId: settings.activeCustomPresetId,
             onSelectBuiltIn: { preset in
                 closePresetMenu()
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                withAnimation(MotionTokens.pill) {
                     settings.applyPreset(preset)
                     bandAnimVersion &+= 1
                 }
             },
             onSelectCustom: { preset in
                 closePresetMenu()
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                withAnimation(MotionTokens.pill) {
                     settings.applyCustomPreset(preset)
                     bandAnimVersion &+= 1
                 }
@@ -264,7 +264,7 @@ struct EqualizerFullScreenInlineView: View {
                 newPresetName = settings.activeCustomPresetId.flatMap { id in
                     settings.customPresets.first(where: { $0.id == id })?.name
                 } ?? ""
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                withAnimation(MotionTokens.pill) {
                     isSavingPreset = true
                     saveBarExpand = 1
                 }
@@ -335,7 +335,7 @@ struct EqualizerFullScreenInlineView: View {
                     .opacity(isAvailable ? 1.0 : 0.45)
                     .allowsHitTesting(isAvailable)
                     .disabled(!isAvailable)
-                    .animation(.easeInOut(duration: 0.22), value: isAvailable)
+                    .animation(MotionTokens.fade, value: isAvailable)
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named("eqRoot"))
                     } action: { rect in
@@ -383,7 +383,7 @@ struct EqualizerFullScreenInlineView: View {
                                 emphasized: false,
                                 enabled: true,
                             ) {
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                withAnimation(MotionTokens.pill) {
                                     isSavingPreset = false
                                     saveBarExpand = 0
                                     newPresetName = ""
@@ -412,7 +412,7 @@ struct EqualizerFullScreenInlineView: View {
                             offFillRGB: offFillRGB,
                             gainOnRGB: gainOnRGB,
                             onReset: {
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                withAnimation(MotionTokens.pill) {
                                     settings.resetEQ()
                                     bandAnimVersion &+= 1
                                 }
@@ -447,7 +447,7 @@ struct EqualizerFullScreenInlineView: View {
                                     trackFillColor: bandBaseRGB.color,
                                     onChange: { db, animateCurve in
                                         if animateCurve {
-                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                            withAnimation(MotionTokens.pill) {
                                                 settings.setBand(index, db: db)
                                             }
                                         } else {
@@ -455,7 +455,7 @@ struct EqualizerFullScreenInlineView: View {
                                         }
                                     },
                                     onReset: {
-                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                        withAnimation(MotionTokens.pill) {
                                             settings.setBand(index, db: 0)
                                             bandAnimVersion &+= 1
                                         }
@@ -504,7 +504,7 @@ struct EqualizerFullScreenInlineView: View {
         let trimmed = newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         settings.saveCustomPreset(name: trimmed)
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        withAnimation(MotionTokens.pill) {
             isSavingPreset = false
             saveBarExpand = 0
             newPresetName = ""
@@ -562,8 +562,8 @@ private struct EQCrossfadeCard: View {
         }
         .onChange(of: settings.crossfadeEnabled) { _, on in
             let animation: Animation = on
-                ? .spring(response: 0.44, dampingFraction: 0.84)
-                : .spring(response: 0.34, dampingFraction: 0.90)
+                ? MotionTokens.panel
+                : MotionTokens.panel
             withAnimation(animation) {
                 crossfadeExpand = on ? 1 : 0
             }
@@ -604,7 +604,7 @@ private struct EQCrossfadeBody: View, Animatable {
                         .contentTransition(.identity)
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .animation(.easeOut(duration: 0.14), value: durationSec)
+                .animation(MotionTokens.fadeFast, value: durationSec)
             }
             .opacity(p1)
             .offset(y: (1 - p1) * -6)
@@ -667,7 +667,7 @@ private struct EQGainRow: View {
                     .foregroundStyle(.white.opacity(eqLerp(0.34, 0.62, p)))
                     .onTapGesture(count: 2) {
                         guard eqActive else { return }
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        withAnimation(MotionTokens.pill) {
                             settings.eqPreampDb = 0
                         }
                     }
@@ -688,10 +688,10 @@ private struct EQGainRow: View {
                         .foregroundStyle(.white.opacity(textAlpha))
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .animation(.spring(response: 0.22, dampingFraction: 0.88), value: rounded)
+                .animation(MotionTokens.hover, value: rounded)
                 .onTapGesture(count: 2) {
                     guard eqActive else { return }
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    withAnimation(MotionTokens.pill) {
                         settings.eqPreampDb = 0
                     }
                 }
@@ -769,13 +769,13 @@ private struct EQPitchCard: View {
                         .foregroundStyle(.white.opacity(0.96))
                     Spacer()
                     EQGlassActionPill(title: String(localized: "eq.reset"), emphasized: false, enabled: isAvailable && abs(settings.pitchSemitones) > 0.05) {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        withAnimation(MotionTokens.pill) {
                             settings.resetPitch()
                         }
                     }
                     .opacity(isAvailable && abs(settings.pitchSemitones) > 0.05 ? 1 : 0)
                     .allowsHitTesting(isAvailable && abs(settings.pitchSemitones) > 0.05)
-                    .animation(.easeInOut(duration: 0.20), value: abs(settings.pitchSemitones) > 0.05)
+                    .animation(MotionTokens.fade, value: abs(settings.pitchSemitones) > 0.05)
                 }
                 .frame(height: 26)
 
@@ -809,7 +809,7 @@ private struct EQPitchCard: View {
                         .focusable(false)
 
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                            withAnimation(MotionTokens.pill) {
                                 settings.resetPitch()
                             }
                         } label: {
@@ -1014,8 +1014,8 @@ private struct EQPresetPillButton: View {
         .focusable(false)
         .focusEffectDisabled()
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
-        .animation(.spring(response: 0.26, dampingFraction: 0.80), value: isOpen)
+        .animation(MotionTokens.hover, value: isHovering)
+        .animation(MotionTokens.pill, value: isOpen)
     }
 }
 
@@ -1186,7 +1186,7 @@ private struct EQGlassActionPill: View {
         .focusEffectDisabled()
         .disabled(!enabled)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.20, dampingFraction: 0.74), value: isHovering)
+        .animation(MotionTokens.press, value: isHovering)
     }
 }
 
@@ -1460,7 +1460,7 @@ private struct EQCurveNodeDot: View {
             .frame(width: 6.6, height: 6.6)
             .scaleEffect(isHot ? (4.6 / 3.3) : 1.0)
         }
-        .animation(.easeInOut(duration: 0.20), value: isHot)
+        .animation(MotionTokens.fade, value: isHot)
     }
 }
 
@@ -1934,7 +1934,7 @@ private struct RotatedPitchSliderHost: NSViewRepresentable {
                 if let pending = coordinator.pendingAnimatedValue, abs(pending - targetVal) < 0.005 {
                     coordinator.pendingAnimatedValue = nil
                     if abs(st.value - targetVal) > 0.005 {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        withAnimation(MotionTokens.pill) {
                             st.value = targetVal
                         }
                     }

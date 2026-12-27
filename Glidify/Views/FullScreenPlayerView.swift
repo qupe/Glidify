@@ -243,7 +243,7 @@ struct FullScreenPlayerView: View {
                     .animation(
                         showRightPane
                             ? .spring(response: 0.38, dampingFraction: 0.86)
-                            : .easeOut(duration: 0.14),
+                            : MotionTokens.fadeFast,
                         value: showRightPane,
                     )
                 }
@@ -533,7 +533,7 @@ struct FullScreenPlayerView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .leading)
             .geometryGroup()
-            .animation(.easeInOut(duration: 0.32), value: track?.id)
+            .animation(MotionTokens.fadeSlow, value: track?.id)
 
             if track != nil {
                 Button {
@@ -563,7 +563,7 @@ struct FullScreenPlayerView: View {
                 Image(systemName: "shuffle")
                     .font(.system(size: 16, weight: playbackViewModel.isShuffleEnabled ? .bold : .regular))
                     .foregroundStyle(.white.opacity(playbackViewModel.isShuffleEnabled ? 1.0 : 0.54))
-                    .animation(.easeInOut(duration: 0.20), value: playbackViewModel.isShuffleEnabled)
+                    .animation(MotionTokens.fade, value: playbackViewModel.isShuffleEnabled)
             }
             .buttonStyle(PlayerControlButtonStyle(size: 38))
             .disabled(!hasPlayback || !playbackViewModel.canShuffle)
@@ -976,7 +976,7 @@ private struct HoverLinkText: View {
         .frame(minWidth: 0, alignment: .leading)
         .clipped()
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.16), value: isHovering)
+        .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
 
@@ -1056,7 +1056,7 @@ private struct FullScreenProgress: View {
             }
             .frame(width: width)
             .onHover { isHovering = $0 }
-            .animation(.easeOut(duration: 0.15), value: isHovering)
+            .animation(MotionTokens.fadeFast, value: isHovering)
         }
         .onChange(of: playbackViewModel.seekRewindEvent?.id, initial: true) { _, _ in
             rewindClearTask?.cancel()
@@ -1205,7 +1205,7 @@ private struct FullScreenBottomRow: View {
                 }
                 .frame(maxWidth: 180)
                 .onHover { isHoveringVolume = $0 }
-                .animation(.easeOut(duration: 0.15), value: isHoveringVolume)
+                .animation(MotionTokens.fadeFast, value: isHoveringVolume)
 
                 Spacer()
 
@@ -1274,12 +1274,12 @@ private struct FullScreenDeviceBadge: View {
             }
         }
         .onChange(of: device?.id) { _, _ in
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            withAnimation(MotionTokens.panel) {
                 displayedDevice = device
             }
         }
         .onChange(of: device?.name) { _, _ in
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            withAnimation(MotionTokens.panel) {
                 displayedDevice = device
             }
         }
@@ -1311,7 +1311,7 @@ private struct PlayerControlButtonStyle: ButtonStyle {
             .focusable(false)
             .focusEffectDisabled()
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isHovering)
+            .animation(MotionTokens.pill, value: isHovering)
             .animation(.easeInOut(duration: 0.14), value: configuration.isPressed)
     }
 }

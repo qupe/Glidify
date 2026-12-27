@@ -1265,8 +1265,8 @@ private final class AppKitAlbumCardView: NSView {
         t = CATransform3DTranslate(t, -b.midX, -b.midY, 0)
         let anim = CASpringAnimation(keyPath: "transform")
         anim.mass = 1.0
-        anim.stiffness = 685.4
-        anim.damping = 37.7
+        anim.stiffness = MotionTokens.hoverSpec.stiffness
+        anim.damping = MotionTokens.hoverSpec.damping
         anim.fromValue = layer.presentation()?.transform ?? layer.transform
         anim.toValue = t
         anim.duration = anim.settlingDuration

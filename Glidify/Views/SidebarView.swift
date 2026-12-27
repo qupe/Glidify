@@ -167,8 +167,8 @@ struct SidebarView: View {
             .padding(.bottom, 12)
             .trackpadScrollOptimized()
         }
-        .animation(sidebarHoverStyle == .glide ? .spring(response: 0.28, dampingFraction: 0.84) : nil, value: hoveredItem)
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: selection)
+        .animation(sidebarHoverStyle == .glide ? MotionTokens.pill : nil, value: hoveredItem)
+        .animation(MotionTokens.pill, value: selection)
         .onChange(of: LocalLibraryStore.shared.showInSidebar) { _, visible in
             if !visible && selection == .localFiles {
                 selection = .startpage
@@ -208,8 +208,8 @@ struct SidebarView: View {
         let s = UIScaleState.shared.scale
         let showBanner = updater.shouldShowSidebarBanner && updater.availableRelease != nil
         let collapseAnim: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .spring(response: 0.36, dampingFraction: 0.88)
+            ? MotionTokens.fadeFast
+            : MotionTokens.panel
 
         return VStack(spacing: 0) {
             if let release = updater.availableRelease {
@@ -288,8 +288,8 @@ struct SidebarView: View {
                             }
                         }
                     )
-                    .animation(.easeOut(duration: 0.14), value: isProfileHovered)
-                    .animation(.easeOut(duration: 0.14), value: selection == .profile)
+                    .animation(MotionTokens.fadeFast, value: isProfileHovered)
+                    .animation(MotionTokens.fadeFast, value: selection == .profile)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -304,7 +304,7 @@ struct SidebarView: View {
                                 .fill(isSettingsHovered ? Color.primary.opacity(0.09) : .clear)
                         )
                         .scaleEffect(isSettingsHovered ? 1.1 : 1.0)
-                        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isSettingsHovered)
+                        .animation(MotionTokens.hover, value: isSettingsHovered)
                 }
                 .buttonStyle(.borderless)
                 .onHover { isSettingsHovered = $0 }
@@ -353,9 +353,9 @@ private struct SidebarNavRow: View {
         let s = UIScaleState.shared.scale
         let isListHover = hoverStyle == .list
         let iconSpring: Animation = isListHover
-            ? .interpolatingSpring(mass: 1.0, stiffness: 685.4, damping: 39.8)
-            : .spring(response: 0.26, dampingFraction: 0.78)
-        let rowSpring: Animation = .interpolatingSpring(mass: 1.0, stiffness: 685.4, damping: 39.8)
+            ? MotionTokens.hover
+            : MotionTokens.pill
+        let rowSpring: Animation = MotionTokens.hover
 
         Button(action: action) {
             HStack(spacing: 9 * s) {
@@ -395,7 +395,7 @@ private struct SidebarNavRow: View {
                             .fill(Color.primary.opacity(isHovered && !isSelected ? 0.075 : 0.0))
                             .scaleEffect(isHovered && !isSelected ? 1.016 : 1.0)
                             .offset(x: isHovered && !isSelected ? 3.0 : 0.0)
-                            .animation(.easeOut(duration: 0.18), value: isHovered && !isSelected)
+                            .animation(MotionTokens.fadeFast, value: isHovered && !isSelected)
                             .animation(rowSpring, value: isHovered && !isSelected)
                     } else if isHovered && !isSelected {
                         RoundedRectangle(cornerRadius: 8)
@@ -414,7 +414,7 @@ private struct SidebarNavRow: View {
                                 RoundedRectangle(cornerRadius: 8)
                                     .strokeBorder(accentColor.opacity(0.24), lineWidth: 0.75)
                             }
-                            .animation(isListHover ? .easeOut(duration: 0.18) : nil, value: isHovered)
+                            .animation(isListHover ? MotionTokens.fadeFast : nil, value: isHovered)
                             .matchedGeometryEffect(id: "sidebarSelection", in: selectionNamespace)
                     }
                 }
@@ -571,8 +571,8 @@ private struct SidebarUpdateButton: View {
                 }
         }
         .scaleEffect(isHovered ? 1.015 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
-        .animation(.easeOut(duration: 0.14), value: isDismissHovered)
+        .animation(MotionTokens.hover, value: isHovered)
+        .animation(MotionTokens.fadeFast, value: isDismissHovered)
     }
 }
 

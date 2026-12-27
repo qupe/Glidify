@@ -157,11 +157,11 @@ struct DetailTopBar: View {
                         .transition(.opacity)
                 }
             }
-            .animation(animateSectionChanges ? .spring(response: 0.36, dampingFraction: 0.86) : nil, value: showCompactSidebarNav ? isSidebarVisible : false)
-            .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: showsQueueScrollButton)
-            .animation(animateSectionChanges ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: isAlbumsSection)
-            .animation(animateSectionChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: albumService.sort)
-            .animation(animateSectionChanges ? .easeInOut(duration: 0.22) : nil, value: title?.id ?? "")
+            .animation(animateSectionChanges ? MotionTokens.panel : nil, value: showCompactSidebarNav ? isSidebarVisible : false)
+            .animation(animateSectionChanges ? MotionTokens.panel : nil, value: showsQueueScrollButton)
+            .animation(animateSectionChanges ? MotionTokens.panel : nil, value: isAlbumsSection)
+            .animation(animateSectionChanges ? MotionTokens.panel : nil, value: albumService.sort)
+            .animation(animateSectionChanges ? MotionTokens.fade : nil, value: title?.id ?? "")
 
             Spacer(minLength: 10 * s)
 
@@ -186,7 +186,7 @@ struct DetailTopBar: View {
                 )
                 .frame(width: searchWidth)
                 .padding(.leading, isInspectorOpen ? 8 * s : 0)
-                .animation(.spring(response: 0.34, dampingFraction: 0.88), value: isInspectorOpen)
+                .animation(MotionTokens.panel, value: isInspectorOpen)
             } else {
                 Color.clear
                     .frame(width: max(0, trailingSearchReservedWidth), height: 1)
@@ -233,8 +233,8 @@ struct CompactSidebarTopBarNav: View {
         .padding(.horizontal, 8 * scale)
         .frame(height: 34 * scale)
         .glidifyGlassSurface(in: Capsule())
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: selection)
-        .animation(.spring(response: 0.20, dampingFraction: 0.80), value: hoveredKey)
+        .animation(MotionTokens.pill, value: selection)
+        .animation(MotionTokens.press, value: hoveredKey)
     }
 
     private func navButton(for item: NavigationItem) -> some View {
@@ -302,7 +302,7 @@ struct TopBarGlassCircleButton: View {
                 .glidifyGlassSurface(in: Circle())
                 .contentShape(.circle)
                 .scaleEffect(isHovered ? 1.07 : 1.0)
-                .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
+                .animation(MotionTokens.hover, value: isHovered)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -355,9 +355,9 @@ private struct AlbumSortPicker: View {
                     .glidifyGlassSurface(in: Capsule())
             }
             .background(LiquidGlassMenuAnchor(box: anchorBox))
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: albumService.sort)
+            .animation(MotionTokens.panel, value: albumService.sort)
             .scaleEffect(isHovered ? 1.03 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
+            .animation(MotionTokens.hover, value: isHovered)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -487,7 +487,7 @@ struct DetailTopBarActionsPill: View {
                                 .fill(Color.primary.opacity(isHoveringShare ? 0.12 : 0)),
                         )
                         .scaleEffect(isHoveringShare ? 1.06 : 1.0)
-                        .animation(.easeOut(duration: 0.18), value: isHoveringShare)
+                        .animation(MotionTokens.fadeFast, value: isHoveringShare)
                 }
                 .buttonStyle(.plain)
                 .help("action.share")
@@ -520,7 +520,7 @@ struct DetailTopBarActionsPill: View {
                         )
                         .background(LiquidGlassMenuAnchor(box: moreAnchorBox))
                         .scaleEffect(lit ? 1.06 : 1.0)
-                        .animation(.easeOut(duration: 0.16), value: lit)
+                        .animation(MotionTokens.fadeFast, value: lit)
                 }
                 .buttonStyle(.plain)
                 .help("action.more")
@@ -553,7 +553,7 @@ struct DetailTopBarActionsPill: View {
                         .fill(Color.primary.opacity(isHoveringHome && !isOnStartpage ? 0.12 : 0)),
                 )
                 .scaleEffect(isHoveringHome && !isOnStartpage ? 1.08 : 1.0)
-                .animation(.easeOut(duration: 0.18), value: isHoveringHome)
+                .animation(MotionTokens.fadeFast, value: isHoveringHome)
             }
             .buttonStyle(.plain)
             .help("nav.startpage")
@@ -572,7 +572,7 @@ struct DetailTopBarActionsPill: View {
                 .fill(.clear)
                 .glidifyGlassSurface(in: Capsule())
         }
-        .animation(animateLayoutChanges ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: layoutState)
+        .animation(animateLayoutChanges ? MotionTokens.panel : nil, value: layoutState)
         .onAppear {
             if let url = resolvedShareURL { cachedShareURL = url }
             if let ctx = resolvedContext { cachedContext = ctx }
@@ -812,7 +812,7 @@ private struct TopBarPillIconButton: View {
                         .fill(Color.primary.opacity(isHovered ? 0.12 : 0)),
                 )
                 .scaleEffect(isHovered ? 1.06 : 1.0)
-                .animation(.easeOut(duration: 0.18), value: isHovered)
+                .animation(MotionTokens.fadeFast, value: isHovered)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -859,13 +859,13 @@ private struct NavigationHistoryToolbarControl: View {
             .disabled(!navigationCoordinator.canNavigateBackward)
             .opacity(navigationCoordinator.canNavigateBackward ? 1.0 : 0.42)
             .onHover { isHoveringBack = $0 }
-            .animation(.easeOut(duration: 0.18), value: isHoveringBack)
+            .animation(MotionTokens.fadeFast, value: isHoveringBack)
 
             Rectangle()
                 .fill(Color.primary)
                 .frame(width: 1, height: 13 * scale)
                 .opacity(hideSeparator ? 0 : 0.24)
-                .animation(.easeInOut(duration: 0.22), value: hideSeparator)
+                .animation(MotionTokens.fade, value: hideSeparator)
 
             Button {
                 navigationCoordinator.navigateForward()
@@ -886,7 +886,7 @@ private struct NavigationHistoryToolbarControl: View {
             .disabled(!navigationCoordinator.canNavigateForward)
             .opacity(navigationCoordinator.canNavigateForward ? 1.0 : 0.42)
             .onHover { isHoveringForward = $0 }
-            .animation(.easeOut(duration: 0.18), value: isHoveringForward)
+            .animation(MotionTokens.fadeFast, value: isHoveringForward)
         }
     }
 }
@@ -940,7 +940,7 @@ struct TopBarSearchPill: View {
 
             if !text.isEmpty {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(MotionTokens.fadeFast) {
                         text = ""
                     }
                 } label: {
@@ -970,9 +970,9 @@ struct TopBarSearchPill: View {
                 .strokeBorder(Color.primary.opacity(isFocused ? 0.22 : (isHovered ? 0.10 : 0.0)), lineWidth: 1)
         }
         .scaleEffect(isFocused ? 1.018 : (isHovered ? 1.008 : 1.0))
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isFocused)
-        .animation(.easeOut(duration: 0.18), value: isHovered)
-        .animation(.easeOut(duration: 0.16), value: text.isEmpty)
+        .animation(MotionTokens.pill, value: isFocused)
+        .animation(MotionTokens.fadeFast, value: isHovered)
+        .animation(MotionTokens.fadeFast, value: text.isEmpty)
         .onHover { isHovered = $0 }
         .onTapGesture {
             if isGlobalToolbar {
@@ -1034,7 +1034,7 @@ private struct SearchTextFieldRepresentable: NSViewRepresentable {
             }
                 if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                     if !parent.text.isEmpty {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(MotionTokens.fadeFast) {
                             parent.text = ""
                         }
                     } else {

@@ -2996,8 +2996,8 @@ private final class DockIconButton: NSView {
             spring.fromValue = scaleLayer.presentation()?.transform ?? scaleLayer.transform
             spring.toValue = t
             spring.mass = 1
-            spring.stiffness = useSymbolMorph ? 420 : 815.7
-            spring.damping = useSymbolMorph ? 36 : 44.6
+            spring.stiffness = useSymbolMorph ? MotionTokens.pillSpec.stiffness : MotionTokens.hoverSpec.stiffness
+            spring.damping = useSymbolMorph ? MotionTokens.pillSpec.damping : MotionTokens.hoverSpec.damping
             spring.duration = spring.settlingDuration
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -3010,8 +3010,8 @@ private final class DockIconButton: NSView {
                 mSpring.fromValue = host.layer?.presentation()?.transform ?? host.layer?.transform ?? mt
                 mSpring.toValue = mt
                 mSpring.mass = 1
-                mSpring.stiffness = 420
-                mSpring.damping = 36
+                mSpring.stiffness = MotionTokens.pillSpec.stiffness
+                mSpring.damping = MotionTokens.pillSpec.damping
                 mSpring.duration = mSpring.settlingDuration
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -3234,13 +3234,13 @@ private final class DockArtworkButton: NSView {
         overlayLayer.opacity = isHovered ? 1.0 : 0.0
         CATransaction.commit()
 
-        // Exact match with SwiftUI .spring(response: 0.22, dampingFraction: 0.72)
+        // Unified hover curve matching SwiftUI MotionTokens.hover.
         let spring = CASpringAnimation(keyPath: "transform")
         spring.fromValue = artLayer.presentation()?.transform ?? artLayer.transform
         spring.toValue = t
         spring.mass = 1
-        spring.stiffness = 815.7
-        spring.damping = 41.1
+        spring.stiffness = MotionTokens.hoverSpec.stiffness
+        spring.damping = MotionTokens.hoverSpec.damping
         spring.duration = spring.settlingDuration
         CATransaction.begin()
         CATransaction.setDisableActions(true)

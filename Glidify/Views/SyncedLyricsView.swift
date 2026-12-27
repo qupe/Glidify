@@ -141,7 +141,7 @@ struct SyncedLyricsView: View {
             .id(transitionKey)
             .transition(.opacity)
         }
-        .animation(.easeInOut(duration: 0.34), value: transitionKey)
+        .animation(MotionTokens.fadeSlow, value: transitionKey)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .onAppear {
@@ -268,13 +268,13 @@ struct SyncedLyricsView: View {
     }
 
     private func openInsight(for lineText: String) {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+        withAnimation(MotionTokens.pill) {
             activeInsightLine = lineText
         }
     }
 
     private func toggleInsight(for lineText: String) {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+        withAnimation(MotionTokens.pill) {
             if activeInsightLine == lineText {
                 activeInsightLine = nil
             } else {
@@ -285,7 +285,7 @@ struct SyncedLyricsView: View {
 
     private func dismissInsight() {
         guard activeInsightLine != nil else { return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+        withAnimation(MotionTokens.pill) {
             activeInsightLine = nil
         }
     }
@@ -473,7 +473,7 @@ struct SyncedLyricsView: View {
                             proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                         }
                     } else {
-                        withAnimation(.easeInOut(duration: 0.42)) {
+                        withAnimation(MotionTokens.lyricsSlide) {
                             proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                         }
                     }
@@ -487,7 +487,7 @@ struct SyncedLyricsView: View {
                     }
                     if let targetLineId {
                         lastScrolledLineId = targetLineId
-                        withAnimation(.easeInOut(duration: 0.42)) {
+                        withAnimation(MotionTokens.lyricsSlide) {
                             proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                         }
                     }
@@ -557,8 +557,8 @@ struct SyncedLyricsView: View {
                 }
                 .padding(.horizontal, compact ? 10 : 18)
                 .padding(.bottom, compact ? 10 : 20)
-                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: activeInsightLine)
-                .animation(.spring(response: 0.30, dampingFraction: 0.88), value: translationStore.applePackNeedsDownloadPair)
+                .animation(MotionTokens.pill, value: activeInsightLine)
+                .animation(MotionTokens.pill, value: translationStore.applePackNeedsDownloadPair)
             }
         }
         .translationTask(offlineDownloadConfig) { session in
@@ -652,7 +652,7 @@ private struct LyricsGlassActionButton: View {
         }
         .buttonStyle(LyricsGlassActionButtonStyle(isHovered: isHovered))
         .onHover { isHovered = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isHovered)
+        .animation(MotionTokens.hover, value: isHovered)
     }
 }
 
@@ -670,7 +670,7 @@ private struct LyricsSyncButtonOverlay: View {
         .opacity(showSync ? 1 : 0)
         .allowsHitTesting(showSync)
         .accessibilityHidden(!showSync)
-        .animation(.easeOut(duration: 0.16), value: showSync)
+        .animation(MotionTokens.fadeFast, value: showSync)
     }
 }
 
@@ -773,7 +773,7 @@ private struct LyricsGlassActionButtonStyle: ButtonStyle {
                     .allowsHitTesting(false),
             )
             .scaleEffect(configuration.isPressed ? 0.97 : (isHovered ? 1.03 : 1.0))
-            .animation(.spring(response: 0.16, dampingFraction: 0.72), value: configuration.isPressed)
+            .animation(MotionTokens.press, value: configuration.isPressed)
     }
 }
 
@@ -911,7 +911,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                             )
                             .equatable()
                             .opacity(inactiveOpacity)
-                            .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
+                            .animation(MotionTokens.fadeFast, value: inactiveOpacity)
                             .allowsHitTesting(false)
                         }
                     } else {
@@ -919,7 +919,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                             .font(.system(size: isSynced ? fontSize : unsyncedFontSize, weight: .bold))
                             .foregroundStyle(.white)
                             .opacity(isActive ? 1.0 : inactiveOpacity)
-                            .animation(.easeOut(duration: 0.18), value: inactiveOpacity)
+                            .animation(MotionTokens.fadeFast, value: inactiveOpacity)
                             .multilineTextAlignment(line.isRtl ? .trailing : .leading)
                             .lineSpacing(2)
                     }
@@ -1000,7 +1000,7 @@ private struct VitrineLyricLineRow: View, Equatable {
             }
         }
         .animation(.easeOut(duration: 0.24), value: isActive)
-        .animation(.easeOut(duration: 0.16), value: isHovering)
+        .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
 
@@ -1089,7 +1089,7 @@ private struct FloatingLyricInsightCard: View {
                     targetCode: targetLanguage,
                     compact: compact,
                     onClose: {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        withAnimation(MotionTokens.pill) {
                             selectedWordToken = nil
                         }
                     },
@@ -1117,8 +1117,8 @@ private struct FloatingLyricInsightCard: View {
         .contentShape(.rect(cornerRadius: 18))
         // Consume internal background taps so empty-space dismiss only closes on clicks outside the card.
         .onTapGesture {}
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedWordToken)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: geniusState)
+        .animation(MotionTokens.panel, value: selectedWordToken)
+        .animation(MotionTokens.panel, value: geniusState)
         .task(id: "\(track?.id ?? "")|\(lineText)|\(targetLanguage)") {
             selectedWordToken = nil
             translatedAnnotation = nil
@@ -1154,7 +1154,7 @@ private struct FloatingLyricInsightCard: View {
                         isSelected: isSelected,
                         compact: compact,
                     ) {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        withAnimation(MotionTokens.pill) {
                             if isSelected {
                                 selectedWordToken = nil
                             } else {
@@ -1241,14 +1241,14 @@ private struct FloatingLyricInsightCard: View {
                                         .combined(with: .offset(y: -5)),
                                 ))
                         }
-                        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: langKey)
+                        .animation(MotionTokens.panel, value: langKey)
                     }
                     .frame(maxHeight: compact ? 64 : 104)
 
                     HStack(spacing: 8) {
                         if !sameAsTarget {
                             Button {
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                withAnimation(MotionTokens.panel) {
                                     prefs.translateGeniusAnnotations.toggle()
                                 }
                             } label: {
@@ -1313,7 +1313,7 @@ private struct FloatingLyricInsightCard: View {
         }()
 
         let lineResult = await lineTask
-        withAnimation(.easeOut(duration: 0.18)) {
+        withAnimation(MotionTokens.fadeFast) {
             translatedLine = lineResult
             isTranslatingLine = false
         }
@@ -1336,14 +1336,14 @@ private struct FloatingLyricInsightCard: View {
 
         let cacheKey = referent.map { "genius-ref-\($0.id)" } ?? "genius-song-\(knowledge.songId)"
         if let cached = translationStore.translatedAnnotation(forKey: cacheKey, source: src, target: tgt) {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            withAnimation(MotionTokens.panel) {
                 translatedAnnotation = cached
             }
             return
         }
         isTranslatingAnnotation = true
         let translated = await translationStore.ensureLongTextTranslated(body, cacheKey: cacheKey, sourceHint: src, targetCode: tgt)
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+        withAnimation(MotionTokens.panel) {
             translatedAnnotation = translated
             isTranslatingAnnotation = false
         }
@@ -1379,8 +1379,8 @@ private struct ClickableInsightWordChip: View {
         .buttonStyle(.plain)
         .scaleEffect(isHovering ? 1.03 : 1.0)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
-        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isSelected)
+        .animation(MotionTokens.hover, value: isHovering)
+        .animation(MotionTokens.hover, value: isSelected)
     }
 }
 
@@ -1631,7 +1631,7 @@ private struct WordBreakdownPanel: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(.white.opacity(0.10), lineWidth: 0.6)
         }
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: insight != nil)
+        .animation(MotionTokens.pill, value: insight != nil)
     }
 }
 

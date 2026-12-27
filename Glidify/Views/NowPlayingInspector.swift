@@ -79,7 +79,7 @@ struct NowPlayingInspector: View {
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 18)
-                    .animation(.easeInOut(duration: 0.25), value: showInspectorLyrics)
+                    .animation(MotionTokens.fade, value: showInspectorLyrics)
                     .background {
                         Color.clear
                             .contentShape(.rect)
@@ -140,7 +140,7 @@ struct NowPlayingInspector: View {
                         }
                     }
                     .scaleEffect(isHoveringArt ? 1.02 : 1.0)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isHoveringArt)
+                    .animation(MotionTokens.hover, value: isHoveringArt)
             }
             .buttonStyle(.plain)
             .onHover { isHoveringArt = $0 }
@@ -186,7 +186,7 @@ struct NowPlayingInspector: View {
             .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
             .clipped()
             .lineLimit(1)
-            .animation(.easeInOut(duration: 0.30), value: track.id)
+            .animation(MotionTokens.fadeSlow, value: track.id)
         }
         .frame(width: heroSize, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
@@ -216,7 +216,7 @@ private struct InspectorUpNextSection: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
-                    .animation(.easeInOut(duration: 0.22), value: player.queueEntries.nextTracks.count)
+                    .animation(MotionTokens.fade, value: player.queueEntries.nextTracks.count)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -241,7 +241,7 @@ private struct InspectorUpNextSection: View {
                 .transition(.opacity)
             }
             .padding(.horizontal, 14)
-            .animation(.easeInOut(duration: 0.26), value: queueSignature)
+            .animation(MotionTokens.fade, value: queueSignature)
         }
     }
 }
@@ -383,7 +383,7 @@ private struct InspectorHeroArtwork: View {
         .animation(.easeInOut(duration: 0.42), value: displayedKey)
         .task(id: images) {
             guard let url = images.url(for: size, scale: displayScale) else {
-                withAnimation(.easeInOut(duration: 0.35)) {
+                withAnimation(MotionTokens.fadeSlow) {
                     displayedImage = nil
                     displayedKey = nil
                 }
@@ -563,8 +563,8 @@ private struct InspectorDualSubtitlesButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovered)
-        .animation(.easeOut(duration: 0.16), value: enabled)
+        .animation(MotionTokens.hover, value: isHovered)
+        .animation(MotionTokens.fadeFast, value: enabled)
         .help("lyrics.dual_subtitles")
         .accessibilityLabel("lyrics.dual_subtitles")
     }
@@ -624,7 +624,7 @@ private struct UpNextRow: View {
         .offset(x: isHovering ? 3 : 0)
         .contentShape(.rect)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+        .animation(MotionTokens.hover, value: isHovering)
         // Dimmed, with the reason, as in every other list.
         .opacity(track.isPlayable ? 1 : 0.5)
         .help(ifAny: track.unplayableMessage)

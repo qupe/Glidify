@@ -715,9 +715,9 @@ final class LibraryListRowCellView: NSTableCellView {
             }
             if hoverChanged || dropChanged {
                 if isCompact {
-                    animateCenteredScale(artContainer.layer, to: artScale, offsetX: 0, stiffness: 685.4, damping: 39.8)
+                    animateCenteredScale(artContainer.layer, to: artScale, offsetX: 0, stiffness: MotionTokens.hoverSpec.stiffness, damping: MotionTokens.hoverSpec.damping)
                 } else {
-                    animateCenteredScale(pillView.layer, to: pillScale, offsetX: pillOffsetX, stiffness: 685.4, damping: 39.8)
+                    animateCenteredScale(pillView.layer, to: pillScale, offsetX: pillOffsetX, stiffness: MotionTokens.hoverSpec.stiffness, damping: MotionTokens.hoverSpec.damping)
                 }
             }
         } else {

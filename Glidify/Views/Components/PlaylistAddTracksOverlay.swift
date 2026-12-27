@@ -1393,8 +1393,8 @@ final class PlaylistAddTracksNSView: NSView, NSTextFieldDelegate {
 
         let posAnim = CASpringAnimation(keyPath: "position")
         posAnim.mass = 1.0
-        posAnim.stiffness = 584
-        posAnim.damping = 41.5
+        posAnim.stiffness = MotionTokens.pillSpec.stiffness
+        posAnim.damping = MotionTokens.pillSpec.damping
         posAnim.initialVelocity = 0
         posAnim.fromValue = currentPos
         posAnim.toValue = targetPos
@@ -1402,8 +1402,8 @@ final class PlaylistAddTracksNSView: NSView, NSTextFieldDelegate {
 
         let boundsAnim = CASpringAnimation(keyPath: "bounds")
         boundsAnim.mass = 1.0
-        boundsAnim.stiffness = 584
-        boundsAnim.damping = 41.5
+        boundsAnim.stiffness = MotionTokens.pillSpec.stiffness
+        boundsAnim.damping = MotionTokens.pillSpec.damping
         boundsAnim.initialVelocity = 0
         boundsAnim.fromValue = currentBounds
         boundsAnim.toValue = targetBounds
@@ -1677,8 +1677,8 @@ private final class AddTrackRowView: NSView {
                 rowLayer.removeAnimation(forKey: "rowScale")
                 let anim = CASpringAnimation(keyPath: "transform")
                 anim.mass = 1.0
-                anim.stiffness = 584
-                anim.damping = 41.5
+                anim.stiffness = MotionTokens.pillSpec.stiffness
+                anim.damping = MotionTokens.pillSpec.damping
                 anim.initialVelocity = 0
                 anim.fromValue = currentTransform
                 anim.toValue = targetTransform

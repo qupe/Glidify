@@ -74,7 +74,7 @@ struct SpeakersView: View {
             }
         }
         .formStyle(.grouped)
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: deviceAnimationKey)
+        .animation(MotionTokens.panel, value: deviceAnimationKey)
         .scrollContentBackground(.hidden)
         .glidifyScrollEdgeHardTop()
         .playerBarClearance()
@@ -140,12 +140,12 @@ struct SpeakerRow: View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 guard !device.isActive, !isTransferring else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                withAnimation(MotionTokens.pill) {
                     isTransferring = true
                 }
                 Task {
                     _ = await deviceService.transferPlayback(to: device)
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                    withAnimation(MotionTokens.panel) {
                         isTransferring = false
                     }
                 }
@@ -201,8 +201,8 @@ struct SpeakerRow: View {
             .onHover { isHovering = $0 }
             .disabled(device.isRestricted)
             .opacity(device.isRestricted ? 0.5 : 1.0)
-            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: device.isActive)
-            .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+            .animation(MotionTokens.panel, value: device.isActive)
+            .animation(MotionTokens.hover, value: isHovering)
 
             if device.isActive {
                 volume
@@ -212,7 +212,7 @@ struct SpeakerRow: View {
                     ))
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: device.isActive)
+        .animation(MotionTokens.panel, value: device.isActive)
         .onChange(of: device.isActive) { _, active in
             if active {
                 withAnimation(.easeOut(duration: 0.2)) {

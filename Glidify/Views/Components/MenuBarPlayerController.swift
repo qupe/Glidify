@@ -863,7 +863,7 @@ private struct MenuBarPopoverView: View {
         }
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
         .clipped()
-        .animation(state.isPopoverVisible ? .easeInOut(duration: 0.30) : nil, value: trackTransitionKey)
+        .animation(state.isPopoverVisible ? MotionTokens.fadeSlow : nil, value: trackTransitionKey)
     }
 
     private var headerUtilityButtons: some View {
@@ -937,7 +937,7 @@ private struct MenuBarPopoverView: View {
             }
             .shadow(color: .black.opacity(0.38), radius: shadowRadius, x: 0, y: shadowRadius * 0.45)
             .scaleEffect(playbackViewModel.isPlaying ? 1.0 : 0.96)
-            .animation(.spring(response: 0.36, dampingFraction: 0.80), value: playbackViewModel.isPlaying)
+            .animation(MotionTokens.panel, value: playbackViewModel.isPlaying)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -998,7 +998,7 @@ private struct MenuBarPopoverView: View {
                     Spacer()
                     Text(durationMs > 0 ? formatTrackTime(milliseconds: Int(durationMs)) : "0:00")
                         .contentTransition(.numericText())
-                        .animation(state.isPopoverVisible ? .easeInOut(duration: 0.25) : nil, value: Int(durationMs))
+                        .animation(state.isPopoverVisible ? MotionTokens.fade : nil, value: Int(durationMs))
                 }
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.60))
@@ -1021,7 +1021,7 @@ private struct MenuBarPopoverView: View {
                     Image(systemName: "shuffle")
                         .font(.system(size: 13.5, weight: isShuffle ? .bold : .regular))
                         .foregroundStyle(.white.opacity(isShuffle ? 1.0 : (hoveredControl == "shuffle" ? 0.90 : 0.52)))
-                        .animation(.easeInOut(duration: 0.20), value: isShuffle)
+                        .animation(MotionTokens.fade, value: isShuffle)
                         .frame(width: 30, height: 30)
                         .background(
                             Circle()
@@ -1122,7 +1122,7 @@ private struct MenuBarPopoverView: View {
                 .frame(width: isCompact ? 30 : 36, height: isCompact ? 30 : 36)
                 .background(Circle().fill(.white.opacity(hoveredControl == id && track != nil ? 0.12 : 0)))
                 .scaleEffect(hoveredControl == id && track != nil ? 1.08 : 1.0)
-                .animation(.spring(response: 0.22, dampingFraction: 0.74), value: hoveredControl == id)
+                .animation(MotionTokens.hover, value: hoveredControl == id)
         }
         .buttonStyle(.plain)
         .focusable(false)

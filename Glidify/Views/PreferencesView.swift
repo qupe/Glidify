@@ -85,7 +85,7 @@ struct PreferencesView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .top)
-                .animation(.easeOut(duration: 0.18), value: selectedTab)
+                .animation(MotionTokens.fadeFast, value: selectedTab)
             }
             .id(selectedTab)
 
@@ -150,7 +150,7 @@ private struct SettingsTabBar: View {
                 let isSelected = selectedTab == tab
                 let isHovered = hoveredTab == tab
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    withAnimation(MotionTokens.pill) {
                         selectedTab = tab
                     }
                 } label: {
@@ -198,7 +198,7 @@ private struct SettingsTabBar: View {
         }
         .padding(3.5)
         .modifier(SettingsGlassCapsuleSurface())
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
+        .animation(MotionTokens.pill, value: selectedTab)
     }
 }
 
@@ -594,7 +594,7 @@ struct SettingsCapsuleButtonStyle: ButtonStyle {
         .focusable(false)
         .focusEffectDisabled()
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
+        .animation(MotionTokens.press, value: hovering)
         .animation(.easeOut(duration: 0.10), value: pressed)
     }
 }
@@ -632,7 +632,7 @@ struct SettingsLinkCapsule: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
+        .animation(MotionTokens.press, value: isHovering)
     }
 }
 
@@ -711,7 +711,7 @@ private struct SettingsCircleButtonStyle: ButtonStyle {
             .focusable(false)
             .focusEffectDisabled()
             .onHover { isHovering = $0 }
-            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: hovering)
+            .animation(MotionTokens.press, value: hovering)
             .animation(.easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
@@ -732,7 +732,7 @@ private struct SettingsPillPicker<T: Hashable>: View {
                 let isSelected = selection == option
                 let isHovered = hovered == option && isEnabled
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    withAnimation(MotionTokens.pill) {
                         selection = option
                     }
                 } label: {
@@ -775,7 +775,7 @@ private struct SettingsPillPicker<T: Hashable>: View {
         .padding(3)
         .modifier(SettingsGlassCapsuleSurface())
         .opacity(isEnabled ? 1.0 : 0.45)
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selection)
+        .animation(MotionTokens.pill, value: selection)
     }
 }
 
@@ -809,8 +809,8 @@ struct SettingsStatusBadge: View {
             : .primary.opacity(isDark ? 0.90 : 0.85)
         let wash = (isDark ? Color.white : Color.black).opacity(isDark ? 0.07 : 0.045)
         let badgeAnim: Animation = reduceMotion
-            ? .easeOut(duration: 0.14)
-            : .spring(response: 0.28, dampingFraction: 0.86)
+            ? MotionTokens.fadeFast
+            : MotionTokens.pill
         let textID = literalTitle ?? "\(String(describing: titleKey))"
 
         HStack(spacing: 5.5) {
@@ -960,7 +960,7 @@ private struct GeneralSettingsView: View {
                                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
                             }
                         }
-                        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: languageState.needsRestart)
+                        .animation(MotionTokens.pill, value: languageState.needsRestart)
                     }
                 }
 
@@ -971,7 +971,7 @@ private struct GeneralSettingsView: View {
                         ForEach(AccentColorOption.allCases) { option in
                             let isSelected = accentState.option == option
                             Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                                withAnimation(MotionTokens.hover) {
                                     accentState.option = option
                                 }
                             } label: {
@@ -1022,7 +1022,7 @@ private struct GeneralSettingsView: View {
 
                             if abs(scaleState.scale - 1.0) > 0.01 {
                                 SettingsCapsuleButton("preferences.scale.reset", size: .compact) {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    withAnimation(MotionTokens.pill) {
                                         scaleState.scale = 1.0
                                     }
                                 }
@@ -1042,7 +1042,7 @@ private struct GeneralSettingsView: View {
                                 size: .compact,
                                 isActive: isSelected,
                             ) {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                withAnimation(MotionTokens.pill) {
                                     scaleState.scale = preset
                                 }
                             }
@@ -1995,7 +1995,7 @@ private struct LyricsTimingSection: View {
                 HStack(spacing: 8) {
                     if prefs.globalOffsetMs != 0 {
                         SettingsCapsuleButton("preferences.scale.reset", size: .compact) {
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            withAnimation(MotionTokens.pill) {
                                 prefs.globalOffsetMs = 0
                             }
                         }
@@ -2170,9 +2170,9 @@ private struct StorageSettingsView: View {
                         SettingsCapsuleButton("preferences.cache.clear", role: .destructive, size: .compact) {
                             Task {
                                 await cacheManager.clearAll()
-                                withAnimation(.easeInOut(duration: 0.2)) { didClearRecently = true }
+                                withAnimation(MotionTokens.fade) { didClearRecently = true }
                                 try? await Task.sleep(for: .seconds(2))
-                                withAnimation(.easeInOut(duration: 0.25)) { didClearRecently = false }
+                                withAnimation(MotionTokens.fade) { didClearRecently = false }
                             }
                         }
                         .disabled(cacheManager.isClearing || usage.totalBytes == 0)
@@ -2218,9 +2218,9 @@ private struct StorageSettingsView: View {
                                 await SoloistEngine.shared.clearAudioCache()
                                 await refreshSoloistCacheSize()
                                 isClearingSoloist = false
-                                withAnimation(.easeInOut(duration: 0.2)) { didClearSoloist = true }
+                                withAnimation(MotionTokens.fade) { didClearSoloist = true }
                                 try? await Task.sleep(for: .seconds(2))
-                                withAnimation(.easeInOut(duration: 0.25)) { didClearSoloist = false }
+                                withAnimation(MotionTokens.fade) { didClearSoloist = false }
                             }
                         }
                         .disabled(isClearingSoloist || soloistCacheBytes == 0)
@@ -2342,7 +2342,7 @@ private struct CacheUsageBar: View {
                         }
                     }
                 }
-                .animation(.easeInOut(duration: 0.25), value: artworkBytes + lyricsBytes + translationsBytes + geniusBytes + sessionBytes)
+                .animation(MotionTokens.fade, value: artworkBytes + lyricsBytes + translationsBytes + geniusBytes + sessionBytes)
             }
             .clipShape(Capsule())
         }
@@ -2595,8 +2595,8 @@ private struct ShortcutRecorderButton: View {
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.45 : 1.0)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
-        .animation(.easeOut(duration: 0.15), value: isRecording)
+        .animation(MotionTokens.press, value: isHovering)
+        .animation(MotionTokens.fadeFast, value: isRecording)
         .background {
             if isRecording {
                 ShortcutKeyCaptureView(

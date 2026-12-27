@@ -587,8 +587,8 @@ final class AppKitSearchResultsDocumentView: NSView {
             slide.fromValue = 10.0
             slide.toValue = 0.0
             slide.mass = 1.0
-            slide.stiffness = 304.6
-            slide.damping = 30.0
+            slide.stiffness = MotionTokens.panelSpec.stiffness
+            slide.damping = MotionTokens.panelSpec.damping
             slide.duration = slide.settlingDuration
             slide.beginTime = t
             slide.fillMode = .backwards
@@ -623,8 +623,8 @@ final class AppKitSearchResultsDocumentView: NSView {
             slide.fromValue = 8.0
             slide.toValue = 0.0
             slide.mass = 1.0
-            slide.stiffness = 304.6
-            slide.damping = 30.0
+            slide.stiffness = MotionTokens.panelSpec.stiffness
+            slide.damping = MotionTokens.panelSpec.damping
             slide.duration = slide.settlingDuration
             slide.beginTime = t
             slide.fillMode = .backwards
@@ -660,8 +660,8 @@ final class AppKitSearchResultsDocumentView: NSView {
             slide.fromValue = 12.0
             slide.toValue = 0.0
             slide.mass = 1.0
-            slide.stiffness = 304.6
-            slide.damping = 30.0
+            slide.stiffness = MotionTokens.panelSpec.stiffness
+            slide.damping = MotionTokens.panelSpec.damping
             slide.duration = slide.settlingDuration
             slide.beginTime = t
             slide.fillMode = .backwards
@@ -1295,8 +1295,8 @@ private final class AppKitSearchCardView: NSView {
         anim.fromValue = current
         anim.toValue = t
         anim.mass = 1.0
-        anim.stiffness = 685.4
-        anim.damping = 39.8
+        anim.stiffness = MotionTokens.hoverSpec.stiffness
+        anim.damping = MotionTokens.hoverSpec.damping
         anim.duration = anim.settlingDuration
         CATransaction.begin()
         CATransaction.setDisableActions(true)

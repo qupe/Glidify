@@ -35,7 +35,7 @@ struct SleepTimerFullScreenInlineView: View {
                     ))
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.82), value: sleepTimer.isActive)
+        .animation(MotionTokens.panel, value: sleepTimer.isActive)
         .padding(.horizontal, 12)
         .frame(maxWidth: 460)
         .preferredColorScheme(.dark)
@@ -53,13 +53,13 @@ struct SleepTimerFullScreenInlineView: View {
                     horizontalPadding: 18,
                     onDecrement: {
                         hoursDirection = -1
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.hover) {
                             sleepTimer.draftHours = max(0, sleepTimer.draftHours - 1)
                         }
                     },
                     onIncrement: {
                         hoursDirection = 1
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.hover) {
                             sleepTimer.draftHours = min(12, sleepTimer.draftHours + 1)
                         }
                     },
@@ -74,7 +74,7 @@ struct SleepTimerFullScreenInlineView: View {
                     horizontalPadding: 18,
                     onDecrement: {
                         minutesDirection = -1
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.hover) {
                             if sleepTimer.draftMinutes >= 5 {
                                 sleepTimer.draftMinutes -= 5
                             } else if sleepTimer.draftHours > 0 {
@@ -88,7 +88,7 @@ struct SleepTimerFullScreenInlineView: View {
                     },
                     onIncrement: {
                         minutesDirection = 1
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.hover) {
                             if sleepTimer.draftMinutes <= 50 {
                                 sleepTimer.draftMinutes += 5
                             } else if sleepTimer.draftHours < 12 {
@@ -112,7 +112,7 @@ struct SleepTimerFullScreenInlineView: View {
                     horizontalPadding: 28,
                     emphasized: true,
                 ) {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                    withAnimation(MotionTokens.panel) {
                         sleepTimer.startFromDraft()
                     }
                     onAfterStart()
@@ -130,7 +130,7 @@ struct SleepTimerFullScreenInlineView: View {
                     .foregroundStyle(.white.opacity(0.62))
                     .id(sleepTimer.fadeMode)
                     .transition(.opacity.combined(with: .offset(y: 4)))
-                    .animation(.easeInOut(duration: 0.22), value: sleepTimer.fadeMode)
+                    .animation(MotionTokens.fade, value: sleepTimer.fadeMode)
 
                 GlassActionCapsuleButton(
                     isEnabled: true,
@@ -158,7 +158,7 @@ struct SleepTimerFullScreenInlineView: View {
                     isSelected: sleepTimer.fadeMode == option,
                     namespace: fadeSegmentNS,
                 ) {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    withAnimation(MotionTokens.pill) {
                         sleepTimer.fadeMode = option
                     }
                 }
@@ -179,8 +179,8 @@ struct SleepTimerFullScreenInlineView: View {
                 .foregroundStyle(.white)
                 .contentTransition(.numericText(countsDown: true))
                 .scaleEffect(plusPulse ? 1.07 : 1.0)
-                .animation(.spring(response: 0.28, dampingFraction: 0.72), value: sleepTimer.remainingSeconds)
-                .animation(.spring(response: 0.24, dampingFraction: 0.60), value: plusPulse)
+                .animation(MotionTokens.pill, value: sleepTimer.remainingSeconds)
+                .animation(MotionTokens.hover, value: plusPulse)
 
             Text(sleepTimer.isEndOfTrack ? String(localized: "sleep_timer.status_end_of_track") : sleepTimer.activeFadeMode.caption)
                 .font(.system(size: 13, weight: .regular))
@@ -194,13 +194,13 @@ struct SleepTimerFullScreenInlineView: View {
                         horizontalPadding: 20,
                         emphasized: false,
                     ) {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.76)) {
+                        withAnimation(MotionTokens.pill) {
                             sleepTimer.addMinutes(5)
                             plusPulse = true
                         }
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(220))
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                            withAnimation(MotionTokens.pill) {
                                 plusPulse = false
                             }
                         }
@@ -216,7 +216,7 @@ struct SleepTimerFullScreenInlineView: View {
                     horizontalPadding: 24,
                     emphasized: true,
                 ) {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                    withAnimation(MotionTokens.panel) {
                         sleepTimer.cancel()
                     }
                 } label: {
@@ -261,7 +261,7 @@ private struct FadeSegmentButton: View {
         .focusable(false)
         .focusEffectDisabled()
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
 
@@ -294,7 +294,7 @@ struct SleepTimerBarPopoverView: View {
                     ))
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: sleepTimer.isActive)
+        .animation(MotionTokens.panel, value: sleepTimer.isActive)
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
         .frame(width: 268, height: 186)
@@ -311,13 +311,13 @@ struct SleepTimerBarPopoverView: View {
                 horizontalPadding: 14,
                 onDecrement: {
                     minutesDirection = -1
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                    withAnimation(MotionTokens.hover) {
                         setDraft(minutes: max(5, sleepTimer.draftTotalMinutes - 5))
                     }
                 },
                 onIncrement: {
                     minutesDirection = 1
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                    withAnimation(MotionTokens.hover) {
                         setDraft(minutes: min(180, sleepTimer.draftTotalMinutes + 5))
                     }
                 },
@@ -330,7 +330,7 @@ struct SleepTimerBarPopoverView: View {
                         isSelected: sleepTimer.draftTotalMinutes == mins,
                     ) {
                         minutesDirection = mins >= sleepTimer.draftTotalMinutes ? 1 : -1
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        withAnimation(MotionTokens.hover) {
                             setDraft(minutes: mins)
                         }
                     }
@@ -345,7 +345,7 @@ struct SleepTimerBarPopoverView: View {
                     fullWidth: true,
                     emphasized: true,
                 ) {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    withAnimation(MotionTokens.panel) {
                         sleepTimer.startFromDraft()
                     }
                     onDismiss()
@@ -390,8 +390,8 @@ struct SleepTimerBarPopoverView: View {
                     .foregroundStyle(ink)
                     .contentTransition(.numericText(countsDown: true))
                     .scaleEffect(plusPulse ? 1.08 : 1.0)
-                    .animation(.spring(response: 0.28, dampingFraction: 0.72), value: sleepTimer.remainingSeconds)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.60), value: plusPulse)
+                    .animation(MotionTokens.pill, value: sleepTimer.remainingSeconds)
+                    .animation(MotionTokens.hover, value: plusPulse)
             }
 
             Text(sleepTimer.isEndOfTrack ? String(localized: "sleep_timer.status_end_of_track") : sleepTimer.activeFadeMode.caption)
@@ -408,13 +408,13 @@ struct SleepTimerBarPopoverView: View {
                         fullWidth: true,
                         emphasized: false,
                     ) {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.76)) {
+                        withAnimation(MotionTokens.pill) {
                             sleepTimer.addMinutes(5)
                             plusPulse = true
                         }
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(220))
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                            withAnimation(MotionTokens.pill) {
                                 plusPulse = false
                             }
                         }
@@ -431,7 +431,7 @@ struct SleepTimerBarPopoverView: View {
                     fullWidth: true,
                     emphasized: true,
                 ) {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    withAnimation(MotionTokens.panel) {
                         sleepTimer.cancel()
                     }
                     onDismiss()
@@ -480,7 +480,7 @@ private struct PresetCapsuleButton: View {
         .focusable(false)
         .focusEffectDisabled()
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+        .animation(MotionTokens.hover, value: isHovering)
     }
 }
 
@@ -524,7 +524,7 @@ private struct GlassActionCapsuleButton<Label: View>: View {
         .focusEffectDisabled()
         .disabled(!isEnabled)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.74), value: isHovering)
+        .animation(MotionTokens.hover, value: isHovering)
     }
 }
 
@@ -585,7 +585,7 @@ private struct SleepTimerPillStepper: View {
         .focusEffectDisabled()
         .disabled(!enabled)
         .onHover { hoveredSide = $0 ? id : (hoveredSide == id ? nil : hoveredSide) }
-        .animation(.spring(response: 0.20, dampingFraction: 0.72), value: hovered)
+        .animation(MotionTokens.press, value: hovered)
     }
 }
 

@@ -937,8 +937,8 @@ final class AppKitNativeSegmentedControl: NSView {
         posAnim.fromValue = fromPos
         posAnim.toValue = targetPos
         posAnim.mass = 1.0
-        posAnim.stiffness = 420
-        posAnim.damping = 34
+        posAnim.stiffness = MotionTokens.pillSpec.stiffness
+        posAnim.damping = MotionTokens.pillSpec.damping
         posAnim.duration = posAnim.settlingDuration
         activePillLayer.add(posAnim, forKey: "pillPos")
 
@@ -946,8 +946,8 @@ final class AppKitNativeSegmentedControl: NSView {
         sizeAnim.fromValue = fromBounds
         sizeAnim.toValue = targetBounds
         sizeAnim.mass = 1.0
-        sizeAnim.stiffness = 420
-        sizeAnim.damping = 34
+        sizeAnim.stiffness = MotionTokens.pillSpec.stiffness
+        sizeAnim.damping = MotionTokens.pillSpec.damping
         sizeAnim.duration = sizeAnim.settlingDuration
         activePillLayer.add(sizeAnim, forKey: "pillSize")
     }
@@ -1365,13 +1365,13 @@ final class AppKitWhiteSegmentedControl: NSView {
         if animated && thumbLayer.frame.width > 1 {
             let oldFrame = thumbLayer.presentation()?.frame ?? thumbLayer.frame
             let posAnim = CASpringAnimation(keyPath: "position")
-            posAnim.mass = 1.0; posAnim.stiffness = 385.5; posAnim.damping = 34.6
+            posAnim.mass = 1.0; posAnim.stiffness = MotionTokens.pillSpec.stiffness; posAnim.damping = MotionTokens.pillSpec.damping
             posAnim.fromValue = NSValue(point: CGPoint(x: oldFrame.midX, y: oldFrame.midY))
             posAnim.toValue = NSValue(point: CGPoint(x: targetFrame.midX, y: targetFrame.midY))
             posAnim.duration = posAnim.settlingDuration
 
             let sizeAnim = CASpringAnimation(keyPath: "bounds")
-            sizeAnim.mass = 1.0; sizeAnim.stiffness = 385.5; sizeAnim.damping = 34.6
+            sizeAnim.mass = 1.0; sizeAnim.stiffness = MotionTokens.pillSpec.stiffness; sizeAnim.damping = MotionTokens.pillSpec.damping
             sizeAnim.fromValue = NSValue(rect: CGRect(origin: .zero, size: oldFrame.size))
             sizeAnim.toValue = NSValue(rect: CGRect(origin: .zero, size: targetFrame.size))
             sizeAnim.duration = sizeAnim.settlingDuration
@@ -2370,8 +2370,8 @@ final class AppKitCapsuleButton: NSButton {
         t = CATransform3DTranslate(t, -b.midX, -b.midY, 0)
         let anim = CASpringAnimation(keyPath: "transform")
         anim.mass = 1.0
-        anim.stiffness = 685.4
-        anim.damping = 37.7
+        anim.stiffness = MotionTokens.hoverSpec.stiffness
+        anim.damping = MotionTokens.hoverSpec.damping
         anim.fromValue = layer.presentation()?.transform ?? layer.transform
         anim.toValue = t
         anim.duration = anim.settlingDuration

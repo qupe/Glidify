@@ -2155,8 +2155,8 @@ final class TrackTableRowCellView: NSTableCellView {
                     to: hoverScale,
                     offsetX: hoverOffsetX,
                     spring: true,
-                    stiffness: 685.4,
-                    damping: 39.8,
+                    stiffness: MotionTokens.hoverSpec.stiffness,
+                    damping: MotionTokens.hoverSpec.damping,
                 )
             }
         } else {
@@ -2242,7 +2242,7 @@ final class TrackTableRowCellView: NSTableCellView {
 
         // Exact match to main (bc549ee) TitleCell: .scaleEffect(1.07).spring(response: 0.24, dampingFraction: 0.76).
         if hoverChanged {
-            animateCenteredScale(artView.layer, to: isHovered ? 1.07 : 1.0, spring: true, stiffness: 685.4, damping: 39.8)
+            animateCenteredScale(artView.layer, to: isHovered ? 1.07 : 1.0, spring: true, stiffness: MotionTokens.hoverSpec.stiffness, damping: MotionTokens.hoverSpec.damping)
         } else if !sameRow {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -2374,7 +2374,7 @@ final class TrackTableRowCellView: NSTableCellView {
             animateLayerOpacity(heartButton, to: targetHeartAlpha, duration: 0.14, timing: .easeOut)
             animateLayerOpacity(moreButton, to: targetMoreAlpha, duration: 0.14, timing: .easeOut)
             if heartHoverChanged {
-                animateCenteredScale(heartButton.layer, to: targetHeartScale, spring: true, stiffness: 815.6, damping: 40.0)
+                animateCenteredScale(heartButton.layer, to: targetHeartScale, spring: true, stiffness: MotionTokens.hoverSpec.stiffness, damping: MotionTokens.hoverSpec.damping)
             }
             if favoriteChanged {
                 heartButton.layer?.glidifyAddFavoriteBounce(
@@ -2842,8 +2842,8 @@ final class TrackTableRowCellView: NSTableCellView {
         to scale: CGFloat,
         offsetX: CGFloat = 0,
         spring: Bool,
-        stiffness: CGFloat = 685.4,
-        damping: CGFloat = 39.8,
+        stiffness: CGFloat = MotionTokens.hoverSpec.stiffness,
+        damping: CGFloat = MotionTokens.hoverSpec.damping,
         duration: CFTimeInterval = 0.12,
         timing: CAMediaTimingFunctionName = .easeOut,
     ) {

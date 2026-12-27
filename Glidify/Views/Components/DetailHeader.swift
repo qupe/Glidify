@@ -80,7 +80,7 @@ struct PlayAndShuffleButtons: View {
         .buttonStyle(.borderedProminent)
         .scaleEffect(isPlayHovered ? 1.04 : 1.0)
         .brightness(isPlayHovered ? 0.05 : 0)
-        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isPlayHovered)
+        .animation(MotionTokens.hover, value: isPlayHovered)
         .onHover { isPlayHovered = $0 }
 
         if let shuffle {
@@ -89,7 +89,7 @@ struct PlayAndShuffleButtons: View {
             }
             .buttonStyle(.bordered)
             .scaleEffect(isShuffleHovered ? 1.04 : 1.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isShuffleHovered)
+            .animation(MotionTokens.hover, value: isShuffleHovered)
             .onHover { isShuffleHovered = $0 }
         }
     }
@@ -113,7 +113,7 @@ struct LibraryToggleButton: View {
         }
         .buttonStyle(.bordered)
         .scaleEffect(isHovered ? 1.04 : 1.0)
-        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isHovered)
+        .animation(MotionTokens.hover, value: isHovered)
         .onHover { isHovered = $0 }
     }
 }

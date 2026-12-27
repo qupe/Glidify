@@ -818,7 +818,7 @@ private struct CircularVisualizerBody: View, Animatable {
                 }
                 .scaleEffect(coverScale)
                 .scaleEffect(isPlaying ? 1.0 : 0.95)
-                .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isPlaying)
+                .animation(MotionTokens.panel, value: isPlaying)
             }
         }
         .frame(width: liveSize, height: liveSize)
@@ -963,7 +963,7 @@ private struct CoverArtworkCrossfadeView: View {
             cleanupTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(360))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
+                withAnimation(MotionTokens.fadeSlow) {
                     previousImage = nil
                     previousEdgeBlur = nil
                 }

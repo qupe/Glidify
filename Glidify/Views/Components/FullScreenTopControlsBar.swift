@@ -528,8 +528,8 @@ final class FullScreenTopControlsNSView: NSView {
             slide.fromValue = fromTx
             slide.toValue = showTogglesCapsule ? 0.0 : 36.0
             slide.mass = 1.0
-            slide.stiffness = 380.0
-            slide.damping = 30.0
+            slide.stiffness = MotionTokens.panelSpec.stiffness
+            slide.damping = MotionTokens.panelSpec.damping
             slide.duration = slide.settlingDuration
 
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -603,8 +603,8 @@ final class FullScreenTopControlsNSView: NSView {
             slide.fromValue = fromTx
             slide.toValue = targetTx
             slide.mass = 1.0
-            slide.stiffness = 380.0
-            slide.damping = 31.0
+            slide.stiffness = MotionTokens.panelSpec.stiffness
+            slide.damping = MotionTokens.panelSpec.damping
             slide.duration = slide.settlingDuration
 
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -664,8 +664,8 @@ final class FullScreenTopControlsNSView: NSView {
                 spring.fromValue = vizPillLayer.presentation()?.position.x ?? vizPillLayer.position.x
                 spring.toValue = target.midX
                 spring.mass = 1.0
-                spring.stiffness = 440.0
-                spring.damping = 32.0
+                spring.stiffness = MotionTokens.pillSpec.stiffness
+                spring.damping = MotionTokens.pillSpec.damping
                 spring.duration = spring.settlingDuration
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -711,8 +711,8 @@ final class FullScreenTopControlsNSView: NSView {
             spring.fromValue = fromPos
             spring.toValue = target.midX
             spring.mass = 1.0
-            spring.stiffness = 440.0
-            spring.damping = 32.0
+            spring.stiffness = MotionTokens.pillSpec.stiffness
+            spring.damping = MotionTokens.pillSpec.damping
             spring.duration = spring.settlingDuration
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -995,8 +995,8 @@ private final class CapsuleSymbolButton: NSView {
         spring.fromValue = iconLayer.presentation()?.transform ?? iconLayer.transform
         spring.toValue = target
         spring.mass = 1.0
-        spring.stiffness = 560.0
-        spring.damping = 28.0
+        spring.stiffness = MotionTokens.hoverSpec.stiffness
+        spring.damping = MotionTokens.hoverSpec.damping
         spring.duration = spring.settlingDuration
         CATransaction.begin()
         CATransaction.setDisableActions(true)

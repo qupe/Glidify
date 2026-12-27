@@ -37,9 +37,9 @@ enum AppKitPanelMetrics {
         let damping: CGFloat
 
         // Exact equivalents of main (bc549ee) SwiftUI springs.
-        static let sidebar = SpringSpec(stiffness: 304.62, damping: 30.02)   // .spring(response: 0.36, dampingFraction: 0.86)
-        static let library = SpringSpec(stiffness: 385.53, damping: 34.56)   // .spring(response: 0.32, dampingFraction: 0.88)
-        static let inspector = SpringSpec(stiffness: 341.51, damping: 32.52) // .spring(response: 0.34, dampingFraction: 0.88)
+        static let sidebar = SpringSpec(stiffness: MotionTokens.panelSpec.stiffness, damping: MotionTokens.panelSpec.damping)
+        static let library = SpringSpec(stiffness: MotionTokens.panelSpec.stiffness, damping: MotionTokens.panelSpec.damping)
+        static let inspector = SpringSpec(stiffness: MotionTokens.panelSpec.stiffness, damping: MotionTokens.panelSpec.damping)
 
         /// Analytic damped harmonic oscillator matching CASpringAnimation (mass = 1).
         func sample(from start: CGFloat, to target: CGFloat, velocity v0: CGFloat, elapsed t: CFTimeInterval) -> (value: CGFloat, velocity: CGFloat, settled: Bool) {
@@ -963,13 +963,13 @@ private struct AppKitLibraryPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentMargins(.bottom, dockClearance + extraTopH)
             .offset(y: baseTopH + shiftY)
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: state.isSidebarVisible)
+            .animation(MotionTokens.panel, value: state.isSidebarVisible)
 
             WindowDragArea()
                 .frame(height: baseTopH + shiftY)
                 .background(.background)
                 .allowsHitTesting(true)
-                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: state.isSidebarVisible)
+                .animation(MotionTokens.panel, value: state.isSidebarVisible)
         }
         .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1277,7 +1277,7 @@ private struct AppKitUnifiedBackdropView: View {
         let displayedPalette = palette ?? lastVisiblePalette
         DetailHeaderBackdrop(palette: displayedPalette, animatePaletteChange: animatePaletteMorph)
             .opacity(palette == nil ? 0 : 1)
-            .animation(.easeInOut(duration: 0.30), value: palette != nil)
+            .animation(MotionTokens.fadeSlow, value: palette != nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
             .onChange(of: palette, initial: true) { oldValue, newValue in
@@ -1663,8 +1663,8 @@ final class AppKitTopBarSearchPillView: NSView, NSTextFieldDelegate {
 
             let spring = CASpringAnimation(keyPath: "transform")
             spring.mass = 1.0
-            spring.stiffness = isFocused ? 460 : 380
-            spring.damping = isFocused ? 36 : 34
+            spring.stiffness = MotionTokens.pillSpec.stiffness
+            spring.damping = MotionTokens.pillSpec.damping
             spring.fromValue = NSValue(caTransform3D: startTransform)
             spring.toValue = NSValue(caTransform3D: endTransform)
             spring.duration = spring.settlingDuration
@@ -3830,7 +3830,7 @@ private struct AppKitLibraryColumnRouterView: View {
             }
             DispatchQueue.main.async {
                 guard transitionToken == token else { return }
-                withAnimation(.easeInOut(duration: 0.26)) {
+                withAnimation(MotionTokens.fade) {
                     outgoingOpacity = 0.0
                     incomingOpacity = 1.0
                 }

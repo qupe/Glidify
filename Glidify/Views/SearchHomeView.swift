@@ -52,7 +52,7 @@ struct SearchHomeView: View {
                             Spacer(minLength: 12)
 
                             ClearHistoryGlassButton {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                withAnimation(reduceMotion ? nil : MotionTokens.panel) {
                                     searchService.clearRecentSearches()
                                 }
                             }
@@ -73,7 +73,7 @@ struct SearchHomeView: View {
                                         }
                                     },
                                     onRemove: {
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                                        withAnimation(reduceMotion ? nil : MotionTokens.pill) {
                                             searchService.removeRecentSearch(query)
                                         }
                                     },
@@ -83,7 +83,7 @@ struct SearchHomeView: View {
                                 .animation(
                                     reduceMotion
                                         ? nil
-                                        : .spring(response: 0.34, dampingFraction: 0.84).delay(Double(min(index, 8)) * 0.025),
+                                        : MotionTokens.panel.delay(Double(min(index, 8)) * 0.025),
                                     value: appeared,
                                 )
                                 .transition(
@@ -110,7 +110,7 @@ struct SearchHomeView: View {
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: searchService.recentSearches)
+        .animation(reduceMotion ? nil : MotionTokens.panel, value: searchService.recentSearches)
         .onAppear {
             appeared = true
             focusToolbarSearchField()
@@ -189,8 +189,8 @@ private struct RecentSearchRow: View {
         )
         .scaleEffect(!reduceMotion && isHovering ? 1.006 : 1.0)
         .onHover { isHovering = $0 }
-        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.80), value: isHovering)
-        .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.78), value: isHoveringRemove)
+        .animation(reduceMotion ? nil : MotionTokens.hover, value: isHovering)
+        .animation(reduceMotion ? nil : MotionTokens.press, value: isHoveringRemove)
     }
 }
 
@@ -227,7 +227,7 @@ private struct ClearHistoryPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.95 : (isHovering ? 1.035 : 1.0)))
             .brightness(isHovering && !configuration.isPressed ? 0.04 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.76), value: isHovering)
+            .animation(reduceMotion ? nil : MotionTokens.hover, value: isHovering)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }

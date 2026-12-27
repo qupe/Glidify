@@ -838,9 +838,9 @@ final class GlidifyDialogNSView: NSView, NSTextFieldDelegate {
         let scaleSpring = CASpringAnimation(keyPath: "transform")
         scaleSpring.fromValue = centeredScaleTransform(0.90)
         scaleSpring.toValue = CATransform3DIdentity
-        scaleSpring.mass = 0.9
-        scaleSpring.stiffness = 390
-        scaleSpring.damping = 28
+        scaleSpring.mass = 1.0
+        scaleSpring.stiffness = MotionTokens.panelSpec.stiffness
+        scaleSpring.damping = MotionTokens.panelSpec.damping
         scaleSpring.duration = scaleSpring.settlingDuration
         cardLayer.transform = CATransform3DIdentity
         cardLayer.add(scaleSpring, forKey: "cardScaleIn")
@@ -1349,9 +1349,9 @@ private final class GlidifyGlassDialogButton: NSView {
                 let spring = CASpringAnimation(keyPath: "transform")
                 spring.fromValue = btnLayer.presentation()?.transform ?? btnLayer.transform
                 spring.toValue = centeredTransform(targetScale)
-                spring.mass = 0.8
-                spring.stiffness = 520
-                spring.damping = 30
+                spring.mass = 1.0
+                spring.stiffness = MotionTokens.hoverSpec.stiffness
+                spring.damping = MotionTokens.hoverSpec.damping
                 spring.duration = spring.settlingDuration
                 btnLayer.transform = centeredTransform(targetScale)
                 btnLayer.add(spring, forKey: "btnScale")

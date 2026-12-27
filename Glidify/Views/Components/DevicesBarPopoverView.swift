@@ -97,7 +97,7 @@ struct DevicesBarPopoverView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: deviceIds)
+            .animation(MotionTokens.panel, value: deviceIds)
 
             if !soloistIsSetUp {
                 Button {
@@ -180,12 +180,12 @@ struct DevicesBarPopoverView: View {
             if device.isActive && !wasLocal { onDismiss() }
             return
         }
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+        withAnimation(MotionTokens.hover) {
             transferringDeviceId = device.id
         }
         Task { @MainActor in
             let ok = await deviceService.transferPlayback(to: device)
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(MotionTokens.fadeFast) {
                 if transferringDeviceId == device.id {
                     transferringDeviceId = nil
                 }
@@ -282,8 +282,8 @@ private struct DevicePopoverRow: View {
         .buttonStyle(.plain)
         .disabled(device.isRestricted)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovering)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: device.isActive)
+        .animation(MotionTokens.hover, value: isHovering)
+        .animation(MotionTokens.pill, value: device.isActive)
     }
 }
 
@@ -312,6 +312,6 @@ private struct PopoverHeaderIconButton: View {
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .onHover { isHovering = $0 }
-        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isHovering)
+        .animation(MotionTokens.press, value: isHovering)
     }
 }
