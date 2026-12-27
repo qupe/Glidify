@@ -423,7 +423,7 @@ private struct InspectorShimmerBackdrop: View {
     @State private var transitionEndTask: Task<Void, Never>?
 
     var body: some View {
-        let running = isPlaying || isTransitioning
+        let running = isPlaying || (isTransitioning && AppRenderLifecycle.shared.isWindowVisible)
         TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !running)) { context in
             let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
             let blended = transition.sample(at: context.date)

@@ -338,6 +338,9 @@ struct FullScreenPlayerView: View {
                 lastNonTimerMode = initial
                 mountedModes.insert(initial)
             }
+            if windowState.isFullScreenPlayer {
+                snapVisualStateForOpen()
+            }
             syncVisualizerDemand()
         }
         .onDisappear {
@@ -355,18 +358,6 @@ struct FullScreenPlayerView: View {
         .onChange(of: playbackViewModel.isPlayingLocal) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isWindowVisible) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isAppActive) { _, _ in syncVisualizerDemand() }
-        .task(id: windowState.isFullScreenPlayer) {
-            guard windowState.isFullScreenPlayer else { return }
-            // Pre-warm EQ and Sleep Timer well after the open fade settles so first open stays locked 60/120fps.
-            try? await Task.sleep(for: .milliseconds(1200))
-            guard !Task.isCancelled, windowState.isFullScreenPlayer else { return }
-            if !mountedModes.contains(.equalizer) {
-                mountedModes.insert(.equalizer)
-            }
-            if !mountedModes.contains(.sleepTimer) {
-                mountedModes.insert(.sleepTimer)
-            }
-        }
         .task(id: artworkTaskKey) {
             guard windowState.isFullScreenPlayer else { return }
             await loadArtworkIfNeeded()
@@ -1112,8 +1103,6 @@ private struct FullScreenBottomRow: View {
 
     @State private var isHoveringVolume = false
     @State private var isDraggingVolume = false
-    @State private var volumeEditStartedAt: CFTimeInterval = 0
-    @State private var volumeEditStartValue: Double = 0
     @State private var dragVolume: Double = 0
     @State private var lastNonZeroVolume: Double = 50
     @State private var isVolumeAnimating = false
@@ -1130,77 +1119,77 @@ private struct FullScreenBottomRow: View {
         ) { _ in
             HStack(spacing: 14) {
                 let liveVolume = playbackViewModel.sliderVolume * 100
-                let glideFrac = (isDraggingVolume || evt?.id == cancelledVolumeGlideId)
-                    ? nil
-                    : evt?.fraction(at: CACurrentMediaTime())
+                let activeGlide = (isDraggingVolume || evt?.id == cancelledVolumeGlideId) ? nil : evt
+                let glideFrac = activeGlide?.fraction(at: CACurrentMediaTime())
                 let displayedVolume = isDraggingVolume ? dragVolume : (glideFrac.map { $0 * 100 } ?? liveVolume)
                 let refused = playbackViewModel.sliderRefused
 
                 HStack(spacing: 8) {
-                    let volSymbol = displayedVolume <= 0.1 ? "speaker.fill" : (displayedVolume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
                     Button {
                         guard !refused else { return }
+                        let currentTarget = glideFrac != nil ? ((activeGlide?.toFraction ?? 0) * 100) : displayedVolume
                         let target: Double
-                        if displayedVolume > 0.1 {
-                            lastNonZeroVolume = displayedVolume
+                        if currentTarget > 0.1 {
+                            lastNonZeroVolume = currentTarget
                             target = 0
                         } else {
                             target = max(20, lastNonZeroVolume)
                         }
                         volumeGlideClearTask?.cancel()
+                        cancelledVolumeGlideId = 0
                         dragVolume = target
-                        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true)
+                        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true, glideFrom: displayedVolume / 100)
                     } label: {
-                        Image(systemName: volSymbol)
-                            .font(.caption)
+                        VolumeSpeakerGlyph(volumePercent: displayedVolume, pointSize: 11.5, weight: .regular)
                             .foregroundStyle(.white.opacity(refused ? 0.35 : (isHoveringVolume || isDraggingVolume ? 0.95 : 0.65)))
-                            .contentTransition(.symbolEffect(.replace))
-                            .animation(.easeInOut(duration: 0.22), value: volSymbol)
-                            .frame(width: 16, height: 18)
+                            .frame(width: 21, height: 18, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(refused)
 
-                    Slider(
-                        value: Binding(
-                            get: { displayedVolume },
-                            set: { newValue in
-                                volumeGlideClearTask?.cancel()
-                                cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
-                                isVolumeAnimating = false
-                                let delta = abs(newValue - dragVolume)
-                                dragVolume = newValue
-                                if newValue > 2 { lastNonZeroVolume = newValue }
-                                playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: !isDraggingVolume && delta >= 6)
-                            },
-                        ),
-                        in: 0 ... 100,
+                    SmoothVolumeSlider(
+                        value: displayedVolume,
+                        range: 0 ... 100,
+                        controlSize: .small,
+                        tint: .white.opacity(isHoveringVolume || isDraggingVolume ? 1.0 : 0.85),
+                        isEnabled: !refused,
                         onEditingChanged: { editing in
                             playbackViewModel.setVolumeDragging(editing)
                             if editing {
                                 volumeGlideClearTask?.cancel()
                                 cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
                                 isVolumeAnimating = false
-                                volumeEditStartedAt = CACurrentMediaTime()
-                                volumeEditStartValue = displayedVolume
                                 dragVolume = displayedVolume
                                 isDraggingVolume = true
                             } else {
-                                let isQuickClick = (CACurrentMediaTime() - volumeEditStartedAt) < 0.22
-                                    && abs(dragVolume - volumeEditStartValue) >= 6
                                 isDraggingVolume = false
-                                playbackViewModel.setVolumeFromSlider(
-                                    dragVolume / 100,
-                                    glideThumb: isQuickClick,
-                                    glideFrom: isQuickClick ? volumeEditStartValue / 100 : nil,
-                                )
+                                playbackViewModel.setVolumeFromSlider(dragVolume / 100, glideThumb: false)
                             }
                         },
+                        onValueChanged: { newValue in
+                            volumeGlideClearTask?.cancel()
+                            cancelledVolumeGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                            isVolumeAnimating = false
+                            dragVolume = newValue
+                            if newValue > 2 { lastNonZeroVolume = newValue }
+                            playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: false)
+                        },
+                        onTrackClick: { target in
+                            let clamped = max(0, min(100, target))
+                            guard abs(clamped - displayedVolume) > 0.2 else { return }
+                            volumeGlideClearTask?.cancel()
+                            cancelledVolumeGlideId = 0
+                            dragVolume = clamped
+                            if clamped > 2 { lastNonZeroVolume = clamped }
+                            playbackViewModel.setVolumeFromSlider(
+                                clamped / 100,
+                                glideThumb: true,
+                                glideFrom: displayedVolume / 100,
+                            )
+                        },
                     )
-                    .controlSize(.small)
-                    .tint(.white.opacity(isHoveringVolume || isDraggingVolume ? 1.0 : 0.85))
-                    .disabled(refused)
+                    .frame(height: 18)
                 }
                 .frame(maxWidth: 180)
                 .onHover { isHoveringVolume = $0 }

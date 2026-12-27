@@ -97,7 +97,7 @@ final class AppKitNowPlayingBarView: NSView {
     private let speakersBtn = DockIconButton(size: 34)
     private let sleepTimerBtn = DockIconButton(size: 34)
     private let volumeGroup = FlippedView()
-    private let volumeIcon = NSImageView()
+    private let volumeIcon = VolumeSpeakerNSView(pointSize: 13, weight: .regular)
     private let volumeSlider = NativeLiquidGlassSliderHost(controlSize: .small)
     private let fullscreenBtn = DockIconButton(size: 34)
     private let inspectorBtn = DockIconButton(size: 34)
@@ -118,9 +118,6 @@ final class AppKitNowPlayingBarView: NSView {
     private static let symLocalDrive = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: nil)
     private static let symMoon = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
     private static let symMoonFill = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
-    private static let symVolMute = NSImage(systemSymbolName: "speaker.fill", accessibilityDescription: nil)
-    private static let symVolLow = NSImage(systemSymbolName: "speaker.wave.1.fill", accessibilityDescription: nil)
-    private static let symVolHigh = NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: nil)
     private static let symExpand = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
     private static let symSidebarRight = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: nil)
 
@@ -148,11 +145,8 @@ final class AppKitNowPlayingBarView: NSView {
     private var rewindDisplayLink: CADisplayLink?
     private let rewindProxy = RewindProxy()
     private var isDraggingVolume = false
-    private var volumeEditStartedAt: CFTimeInterval = 0
-    private var volumeEditStartValue: Double = 0
     private var dragVolume: Double = 0
     private var lastNonZeroVolume: Double = 50
-    private var lastVolumeSymbolName: String?
     private var optimisticIsPlaying: Bool?
     private var optimisticGeneration: UInt64 = 0
     private var lastShuffleEnabled: Bool?
@@ -438,7 +432,6 @@ final class AppKitNowPlayingBarView: NSView {
         sleepTimerBtn.toolTip = String(localized: "sleep_timer.title")
         sleepTimerBtn.onClick = { [weak self] in self?.presentSleepTimerMenu() }
 
-        volumeIcon.imageScaling = .scaleProportionallyDown
         volumeIcon.contentTintColor = .secondaryLabelColor
         volumeIcon.toolTip = String(localized: "volume.title")
         let muteClick = NSClickGestureRecognizer(target: self, action: #selector(handleVolumeIconClick))
@@ -446,6 +439,27 @@ final class AppKitNowPlayingBarView: NSView {
         volumeGroup.addSubview(volumeIcon)
 
         volumeSlider.setAccessibilityLabel(String(localized: "volume.title"))
+        volumeSlider.glidesOnTrackClick = true
+        volumeSlider.onTrackClick = { [weak self] target in
+            guard let self, !self.playbackViewModel.sliderRefused else { return }
+            let startVol = self.activeVolumeGlideEvent?.fraction(at: CACurrentMediaTime()).map { $0 * 100 }
+                ?? (self.playbackViewModel.sliderVolume * 100)
+            let clamped = max(0, min(100, target))
+            guard abs(clamped - startVol) > 0.2 else { return }
+            if clamped > 2 { self.lastNonZeroVolume = clamped }
+            self.dragVolume = clamped
+            self.isDraggingVolume = false
+            self.playbackViewModel.setVolumeFromSlider(
+                clamped / 100,
+                glideThumb: true,
+                glideFrom: startVol / 100,
+            )
+            if let evt = self.playbackViewModel.volumeGlideEvent, evt.id != self.lastHandledVolumeGlideEventId {
+                self.lastHandledVolumeGlideEventId = evt.id
+                self.activeVolumeGlideEvent = evt
+                self.startSeekRewindIfNeeded()
+            }
+        }
         volumeSlider.onEditingChanged = { [weak self] editing in
             guard let self else { return }
             self.playbackViewModel.setVolumeDragging(editing)
@@ -455,27 +469,19 @@ final class AppKitNowPlayingBarView: NSView {
                     self.lastHandledVolumeGlideEventId = evt.id
                 }
                 let startVol = self.playbackViewModel.sliderVolume * 100
-                self.volumeEditStartedAt = CACurrentMediaTime()
-                self.volumeEditStartValue = startVol
                 self.dragVolume = startVol
                 self.isDraggingVolume = true
             } else {
-                let isQuickClick = (CACurrentMediaTime() - self.volumeEditStartedAt) < 0.22
-                    && abs(self.dragVolume - self.volumeEditStartValue) >= 6
                 self.isDraggingVolume = false
-                self.playbackViewModel.setVolumeFromSlider(
-                    self.dragVolume / 100,
-                    glideThumb: isQuickClick,
-                    glideFrom: isQuickClick ? self.volumeEditStartValue / 100 : nil,
-                )
+                self.playbackViewModel.setVolumeFromSlider(self.dragVolume / 100, glideThumb: false)
             }
         }
         volumeSlider.onValueChanged = { [weak self] newValue in
             guard let self else { return }
-            let delta = abs(newValue - self.dragVolume)
             self.dragVolume = newValue
             if newValue > 2 { self.lastNonZeroVolume = newValue }
-            self.playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: !self.isDraggingVolume && delta >= 6)
+            self.playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: false)
+            self.volumeIcon.setVolume(newValue)
         }
         volumeGroup.addSubview(volumeSlider)
 
@@ -1123,13 +1129,13 @@ final class AppKitNowPlayingBarView: NSView {
         let liveVol = vm.sliderVolume * 100
         let vol = isDraggingVolume ? dragVolume : liveVol
         let refused = vm.sliderRefused
-        updateVolumeSymbol(for: vol, animated: window != nil)
         volumeIcon.contentTintColor = refused ? .tertiaryLabelColor : .secondaryLabelColor
         if isDraggingVolume {
             stopVolumeGlide()
             if let evt = vm.volumeGlideEvent {
                 lastHandledVolumeGlideEventId = evt.id
             }
+            volumeIcon.setVolume(vol)
         } else {
             if let evt = vm.volumeGlideEvent, evt.id != lastHandledVolumeGlideEventId {
                 lastHandledVolumeGlideEventId = evt.id
@@ -1138,10 +1144,13 @@ final class AppKitNowPlayingBarView: NSView {
                     startSeekRewindIfNeeded()
                 }
             }
-            if activeVolumeGlideEvent != nil, let frac = activeVolumeGlideEvent?.fraction(at: CACurrentMediaTime()) {
-                volumeSlider.setRangeAndValue(min: 0, max: 100, value: frac * 100)
+            if let glideEvt = activeVolumeGlideEvent, let frac = glideEvt.fraction(at: CACurrentMediaTime()) {
+                let displayedVol = frac * 100
+                volumeSlider.setRangeAndValue(min: 0, max: 100, value: displayedVol)
+                volumeIcon.setVolume(displayedVol)
             } else {
                 volumeSlider.setRangeAndValue(min: 0, max: 100, value: vol)
+                volumeIcon.setVolume(vol)
             }
         }
         volumeSlider.setEnabled(!refused)
@@ -1722,13 +1731,13 @@ final class AppKitNowPlayingBarView: NSView {
             if !isDraggingVolume, let evt = activeVolumeGlideEvent, let frac = evt.fraction(at: now) {
                 let v = frac * 100
                 volumeSlider.setRangeAndValue(min: 0, max: 100, value: v)
-                updateVolumeSymbol(for: v, animated: true)
+                volumeIcon.setVolume(v)
             } else {
                 stopVolumeGlide()
                 if !isDraggingVolume {
                     let v = playbackViewModel.sliderVolume * 100
                     volumeSlider.setRangeAndValue(min: 0, max: 100, value: v)
-                    updateVolumeSymbol(for: v, animated: true)
+                    volumeIcon.setVolume(v)
                 }
             }
         }
@@ -1835,27 +1844,11 @@ final class AppKitNowPlayingBarView: NSView {
 
     // MARK: - Actions
 
-    private func updateVolumeSymbol(for vol: Double, animated: Bool) {
-        let name = vol <= 0.1 ? "speaker.fill" : (vol < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
-        guard name != lastVolumeSymbolName else { return }
-        let hadPrevious = (lastVolumeSymbolName != nil)
-        lastVolumeSymbolName = name
-        let baseImg: NSImage? = switch name {
-        case "speaker.fill": Self.symVolMute
-        case "speaker.wave.1.fill": Self.symVolLow
-        default: Self.symVolHigh
-        }
-        guard let configured = baseImg?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)) else { return }
-        if animated && hadPrevious && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            volumeIcon.setSymbolImage(configured, contentTransition: .replace)
-        } else {
-            volumeIcon.image = configured
-        }
-    }
-
     @objc private func handleVolumeIconClick() {
         guard !playbackViewModel.sliderRefused else { return }
-        let current = isDraggingVolume ? dragVolume : (playbackViewModel.sliderVolume * 100)
+        let current = isDraggingVolume
+            ? dragVolume
+            : (activeVolumeGlideEvent.map { $0.toFraction * 100 } ?? (playbackViewModel.sliderVolume * 100))
         let target: Double
         if current > 0.1 {
             lastNonZeroVolume = current
@@ -1863,9 +1856,16 @@ final class AppKitNowPlayingBarView: NSView {
         } else {
             target = max(20, lastNonZeroVolume)
         }
+        let visualStart = activeVolumeGlideEvent?.fraction(at: CACurrentMediaTime()).map { $0 * 100 }
+            ?? (isDraggingVolume ? dragVolume : playbackViewModel.sliderVolume * 100)
         stopVolumeGlide()
         dragVolume = target
-        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true)
+        playbackViewModel.setVolumeFromSlider(target / 100, glideThumb: true, glideFrom: visualStart / 100)
+        if let evt = playbackViewModel.volumeGlideEvent, evt.id != lastHandledVolumeGlideEventId {
+            lastHandledVolumeGlideEventId = evt.id
+            activeVolumeGlideEvent = evt
+            startSeekRewindIfNeeded()
+        }
     }
 
     private func togglePlayPause() {
@@ -3254,7 +3254,7 @@ private final class DockArtworkButton: NSView {
 /// Liquid Glass thumb/knob and accent-tinted (white) track without dragging any bar chrome
 /// or `TimelineView` into SwiftUI.
 @MainActor
-private final class NativeLiquidGlassSliderHost: NSView {
+final class NativeLiquidGlassSliderHost: NSView {
     @MainActor
     @Observable
     final class Model {
@@ -3266,13 +3266,18 @@ private final class NativeLiquidGlassSliderHost: NSView {
     }
 
     private let model = Model()
+    private let controlSize: ControlSize
     private let host: NSHostingView<AnyView>
+    private let trackClickOverlay = TrackClickGlideOverlay()
     private var trackingArea: NSTrackingArea?
+    var glidesOnTrackClick = false
     var onHoverChanged: ((Bool) -> Void)?
     var onEditingChanged: ((Bool) -> Void)?
     var onValueChanged: ((Double) -> Void)?
+    var onTrackClick: ((Double) -> Void)?
 
     init(controlSize: ControlSize) {
+        self.controlSize = controlSize
         host = NSHostingView(rootView: AnyView(EmptyView()))
         super.init(frame: .zero)
         wantsLayer = true
@@ -3292,6 +3297,8 @@ private final class NativeLiquidGlassSliderHost: NSView {
             ),
         )
         addSubview(host)
+        trackClickOverlay.owner = self
+        addSubview(trackClickOverlay)
     }
 
     required init?(coder _: NSCoder) {
@@ -3302,6 +3309,86 @@ private final class NativeLiquidGlassSliderHost: NSView {
         super.layout()
         if host.frame != bounds {
             host.frame = bounds
+        }
+        if trackClickOverlay.frame != bounds {
+            trackClickOverlay.frame = bounds
+        }
+    }
+
+    private var knobInset: CGFloat {
+        switch controlSize {
+        case .mini: 6
+        case .small: 8
+        default: 9
+        }
+    }
+
+    fileprivate func value(forLocalX x: CGFloat) -> Double {
+        let pad = knobInset
+        let span = max(1, bounds.width - pad * 2)
+        let frac = min(1, max(0, Double((x - pad) / span)))
+        let upper = max(model.minValue + 1, model.maxValue)
+        return model.minValue + (upper - model.minValue) * frac
+    }
+
+    fileprivate func thumbCenterX() -> CGFloat {
+        let pad = knobInset
+        let span = max(1, bounds.width - pad * 2)
+        let upper = max(model.minValue + 1, model.maxValue)
+        let frac = min(1, max(0, (model.value - model.minValue) / (upper - model.minValue)))
+        return pad + span * CGFloat(frac)
+    }
+
+    fileprivate func shouldInterceptTrackClick(localPoint: NSPoint) -> Bool {
+        guard glidesOnTrackClick, model.isEnabled, onTrackClick != nil else { return false }
+        guard bounds.contains(localPoint) else { return false }
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDown else { return false }
+        return abs(localPoint.x - thumbCenterX()) > 12
+    }
+
+    private final class TrackClickGlideOverlay: NSView {
+        weak var owner: NativeLiquidGlassSliderHost?
+        private var downX: CGFloat = 0
+        private var didStartDrag = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let owner else { return nil }
+            let local = superview.map { convert(point, from: $0) } ?? point
+            return owner.shouldInterceptTrackClick(localPoint: local) ? self : nil
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let owner, owner.model.isEnabled else { return }
+            let local = convert(event.locationInWindow, from: nil)
+            downX = local.x
+            didStartDrag = false
+            let target = owner.value(forLocalX: local.x)
+            owner.onTrackClick?(target)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let owner, owner.model.isEnabled else { return }
+            let local = convert(event.locationInWindow, from: nil)
+            if !didStartDrag {
+                guard abs(local.x - downX) >= 3 else { return }
+                didStartDrag = true
+                owner.onEditingChanged?(true)
+            }
+            let val = owner.value(forLocalX: local.x)
+            owner.model.value = val
+            owner.onValueChanged?(val)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let owner else { return }
+            if didStartDrag {
+                didStartDrag = false
+                let local = convert(event.locationInWindow, from: nil)
+                let val = owner.value(forLocalX: local.x)
+                owner.model.value = val
+                owner.onValueChanged?(val)
+                owner.onEditingChanged?(false)
+            }
         }
     }
 
@@ -3363,6 +3450,47 @@ private final class NativeLiquidGlassSliderHost: NSView {
             .tint(model.accent)
             .disabled(!model.isEnabled)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct SmoothVolumeSlider: NSViewRepresentable {
+    let value: Double
+    var range: ClosedRange<Double> = 0 ... 100
+    var controlSize: ControlSize = .small
+    var tint: Color = .white
+    var isEnabled = true
+    let onEditingChanged: (Bool) -> Void
+    let onValueChanged: (Double) -> Void
+    let onTrackClick: (Double) -> Void
+
+    func makeNSView(context: Context) -> NativeLiquidGlassSliderHost {
+        let host = NativeLiquidGlassSliderHost(controlSize: controlSize)
+        host.glidesOnTrackClick = true
+        host.onEditingChanged = { context.coordinator.parent.onEditingChanged($0) }
+        host.onValueChanged = { context.coordinator.parent.onValueChanged($0) }
+        host.onTrackClick = { context.coordinator.parent.onTrackClick($0) }
+        host.setAccent(tint)
+        host.setEnabled(isEnabled)
+        host.setRangeAndValue(min: range.lowerBound, max: range.upperBound, value: value)
+        return host
+    }
+
+    func updateNSView(_ nsView: NativeLiquidGlassSliderHost, context: Context) {
+        context.coordinator.parent = self
+        nsView.setAccent(tint)
+        nsView.setEnabled(isEnabled)
+        nsView.setRangeAndValue(min: range.lowerBound, max: range.upperBound, value: value)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    final class Coordinator {
+        var parent: SmoothVolumeSlider
+        init(parent: SmoothVolumeSlider) {
+            self.parent = parent
         }
     }
 }

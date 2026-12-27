@@ -417,7 +417,10 @@ final class LyricsStore {
         case failed(String)
     }
 
+    private static let maxCachedStates = 40
+
     private(set) var states: [String: State] = [:]
+    private var stateOrder: [String] = []
     private var inFlight: [String: Task<Void, Never>] = [:]
 
     private init() {}
@@ -427,12 +430,40 @@ final class LyricsStore {
         return states[trackId] ?? .idle
     }
 
+    private func touchOrder(for trackId: String) {
+        if let idx = stateOrder.firstIndex(of: trackId) {
+            if idx != stateOrder.count - 1 {
+                stateOrder.remove(at: idx)
+                stateOrder.append(trackId)
+            }
+        } else {
+            stateOrder.append(trackId)
+        }
+    }
+
+    private func storeState(_ state: State, for trackId: String) {
+        states[trackId] = state
+        touchOrder(for: trackId)
+        guard states.count > Self.maxCachedStates else { return }
+        var scanIndex = 0
+        while states.count > Self.maxCachedStates && scanIndex < stateOrder.count {
+            let candidate = stateOrder[scanIndex]
+            if candidate != trackId, inFlight[candidate] == nil, states[candidate] != .loading {
+                stateOrder.remove(at: scanIndex)
+                states.removeValue(forKey: candidate)
+            } else {
+                scanIndex += 1
+            }
+        }
+    }
+
     func clearCache() {
         for task in inFlight.values {
             task.cancel()
         }
         inFlight.removeAll()
         states.removeAll()
+        stateOrder.removeAll()
     }
 
     func loadIfNeeded(
@@ -446,12 +477,13 @@ final class LyricsStore {
     ) async {
         // Local offline files have no Spotify/LRCLIB lyrics: mark unavailable immediately.
         if LocalTrackURI.isLocal(trackId) || LocalLibraryStore.shared.track(forId: trackId) != nil {
-            states[trackId] = .unavailable
+            storeState(.unavailable, for: trackId)
             return
         }
         if !force {
             switch states[trackId] {
             case .loaded, .unavailable, .loading:
+                touchOrder(for: trackId)
                 if let task = inFlight[trackId] {
                     await task.value
                 }
@@ -466,16 +498,16 @@ final class LyricsStore {
             return
         }
 
-        states[trackId] = .loading
+        storeState(.loading, for: trackId)
         let task = Task {
             if !force {
                 switch await SmartLyricsDiskCache.shared.load(trackId: trackId) {
                 case let .loaded(cached):
-                    states[trackId] = .loaded(cached)
+                    storeState(.loaded(cached), for: trackId)
                     inFlight[trackId] = nil
                     return
                 case .unavailable:
-                    states[trackId] = .unavailable
+                    storeState(.unavailable, for: trackId)
                     inFlight[trackId] = nil
                     return
                 case .miss:
@@ -502,7 +534,7 @@ final class LyricsStore {
                             isRtlLanguage: lyrics.isRtlLanguage ?? false,
                             providerName: lyrics.providerDisplayName,
                         )
-                        states[trackId] = .loaded(resolved)
+                        storeState(.loaded(resolved), for: trackId)
                         Task.detached(priority: .utility) {
                             await SmartLyricsDiskCache.shared.save(lyrics: resolved, for: trackId)
                         }
@@ -525,7 +557,7 @@ final class LyricsStore {
                         albumName: albumName,
                         durationMs: durationMs,
                     ) {
-                        states[trackId] = .loaded(fallback)
+                        storeState(.loaded(fallback), for: trackId)
                         Task.detached(priority: .utility) {
                             await SmartLyricsDiskCache.shared.save(lyrics: fallback, for: trackId)
                         }
@@ -535,7 +567,7 @@ final class LyricsStore {
                 } catch {
                     debugLog("LyricsStore", "LRCLIB fallback failed for \(trackId): \(error)")
                     if spotifyFailed {
-                        states[trackId] = .failed(error.localizedDescription)
+                        storeState(.failed(error.localizedDescription), for: trackId)
                         inFlight[trackId] = nil
                         return
                     }
@@ -543,9 +575,9 @@ final class LyricsStore {
             }
 
             if spotifyFailed {
-                states[trackId] = .failed(String(localized: "lyrics.load_failed"))
+                storeState(.failed(String(localized: "lyrics.load_failed")), for: trackId)
             } else {
-                states[trackId] = .unavailable
+                storeState(.unavailable, for: trackId)
                 Task.detached(priority: .utility) {
                     await SmartLyricsDiskCache.shared.saveUnavailable(trackId: trackId)
                 }

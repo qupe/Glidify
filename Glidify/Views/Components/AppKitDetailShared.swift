@@ -36,6 +36,371 @@ struct SeekRewindEvent: Equatable {
     }
 }
 
+enum VolumeSpeakerLayers {
+    struct LayerSet {
+        let size: CGSize
+        let scale: CGFloat
+        let cone: CGImage
+        let wave1: CGImage
+        let wave2: CGImage
+        let wave3: CGImage
+    }
+
+    struct WaveState {
+        let w1: Double
+        let w2: Double
+        let w3: Double
+    }
+
+    private struct CacheKey: Hashable {
+        let pointSizeTenths: Int
+        let weightRaw: Int
+        let scaleInt: Int
+    }
+
+    nonisolated(unsafe) private static var cache: [CacheKey: LayerSet] = [:]
+
+    static func waveState(for volumePercent: Double) -> WaveState {
+        func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+            let t = min(1.0, max(0.0, (x - edge0) / max(0.001, edge1 - edge0)))
+            return t * t * (3.0 - 2.0 * t)
+        }
+        return WaveState(
+            w1: smoothstep(0.1, 15.0, volumePercent),
+            w2: smoothstep(28.0, 50.0, volumePercent),
+            w3: smoothstep(60.0, 85.0, volumePercent),
+        )
+    }
+
+    @MainActor
+    static func layers(pointSize: CGFloat = 13, weight: NSFont.Weight = .regular, scale: CGFloat = 2) -> LayerSet? {
+        let scaleInt = max(1, min(3, Int(scale.rounded())))
+        let key = CacheKey(
+            pointSizeTenths: Int((pointSize * 10).rounded()),
+            weightRaw: Int((weight.rawValue * 1000).rounded()),
+            scaleInt: scaleInt,
+        )
+        if let cached = cache[key] {
+            return cached
+        }
+        guard let built = buildLayers(pointSize: pointSize, weight: weight, scale: scaleInt) else {
+            return nil
+        }
+        cache[key] = built
+        return built
+    }
+
+    /// Splits a single `speaker.wave.3.fill` render into 4 non-overlapping connected components
+    /// (cone + 3 wave arcs) so the speaker cone stays pixel-locked while each wave fades smoothly.
+    private static func buildLayers(pointSize: CGFloat, weight: NSFont.Weight, scale: Int) -> LayerSet? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let img = NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        else { return nil }
+
+        let logicalW = max(18, Int(ceil(img.size.width)) + 2)
+        let logicalH = max(14, Int(ceil(img.size.height)) + 2)
+        let w = logicalW * scale
+        let h = logicalH * scale
+        let bpr = w * 4
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: bpr,
+            bitsPerPixel: 32,
+        ), let baseData = rep.bitmapData else { return nil }
+
+        memset(baseData, 0, bpr * h)
+        rep.size = NSSize(width: logicalW, height: logicalH)
+        NSGraphicsContext.saveGraphicsState()
+        guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return nil
+        }
+        NSGraphicsContext.current = nsCtx
+        img.draw(
+            at: NSPoint(x: 1, y: (CGFloat(logicalH) - img.size.height) * 0.5),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1,
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        var labels = [Int](repeating: -1, count: w * h)
+        var components: [(id: Int, minX: Int, pixels: [Int])] = []
+        var stack: [Int] = []
+        stack.reserveCapacity(512)
+
+        for y in 0 ..< h {
+            let rowOffset = y * bpr
+            for x in 0 ..< w {
+                let idx = y * w + x
+                if labels[idx] >= 0 || baseData[rowOffset + x * 4 + 3] < 5 { continue }
+                let compId = components.count
+                var pixels: [Int] = []
+                var minX = x
+                stack.append(idx)
+                labels[idx] = compId
+                while let cur = stack.popLast() {
+                    let cx = cur % w
+                    let cy = cur / w
+                    pixels.append(cur)
+                    if cx < minX { minX = cx }
+                    for dy in -1 ... 1 {
+                        let ny = cy + dy
+                        if ny < 0 || ny >= h { continue }
+                        for dx in -1 ... 1 where dx != 0 || dy != 0 {
+                            let nx = cx + dx
+                            if nx < 0 || nx >= w { continue }
+                            let nIdx = ny * w + nx
+                            if labels[nIdx] < 0 && baseData[ny * bpr + nx * 4 + 3] >= 5 {
+                                labels[nIdx] = compId
+                                stack.append(nIdx)
+                            }
+                        }
+                    }
+                }
+                components.append((compId, minX, pixels))
+            }
+        }
+
+        guard components.count == 4 else { return nil }
+        components.sort { $0.minX < $1.minX }
+
+        func makeImage(for pixels: [Int]) -> CGImage? {
+            var buffer = [UInt8](repeating: 0, count: bpr * h)
+            for idx in pixels {
+                let off = idx * 4
+                let a = baseData[off + 3]
+                // Store white premultiplied pixels so template/mask tinting stays sharp at any color.
+                buffer[off] = a
+                buffer[off + 1] = a
+                buffer[off + 2] = a
+                buffer[off + 3] = a
+            }
+            let data = Data(buffer)
+            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+            return CGImage(
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bpr,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent,
+            )
+        }
+
+        guard let cone = makeImage(for: components[0].pixels),
+              let w1 = makeImage(for: components[1].pixels),
+              let w2 = makeImage(for: components[2].pixels),
+              let w3 = makeImage(for: components[3].pixels)
+        else { return nil }
+
+        return LayerSet(
+            size: CGSize(width: logicalW, height: logicalH),
+            scale: CGFloat(scale),
+            cone: cone,
+            wave1: w1,
+            wave2: w2,
+            wave3: w3,
+        )
+    }
+}
+
+@MainActor
+final class VolumeSpeakerNSView: NSView {
+    var contentTintColor: NSColor = .secondaryLabelColor {
+        didSet { updateTintColor() }
+    }
+
+    private let pointSize: CGFloat
+    private let weight: NSFont.Weight
+    private let coneLayer = CALayer()
+    private let coneMask = CALayer()
+    private let waveLayers: [CALayer] = [CALayer(), CALayer(), CALayer()]
+    private let waveMasks: [CALayer] = [CALayer(), CALayer(), CALayer()]
+    private var loadedScale: CGFloat = 0
+    private var layerSet: VolumeSpeakerLayers.LayerSet?
+    private var currentVolumePercent: Double = 50
+    private var didConfigureFallback = false
+    private let fallbackImageView = NSImageView()
+
+    init(pointSize: CGFloat = 13, weight: NSFont.Weight = .regular) {
+        self.pointSize = pointSize
+        self.weight = weight
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        coneLayer.mask = coneMask
+        layer?.addSublayer(coneLayer)
+        for i in 0 ..< 3 {
+            waveLayers[i].mask = waveMasks[i]
+            layer?.addSublayer(waveLayers[i])
+        }
+        fallbackImageView.imageScaling = .scaleProportionallyDown
+        fallbackImageView.isHidden = true
+        addSubview(fallbackImageView)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        ensureLayersLoaded()
+        updateTintColor()
+        applyVolume(currentVolumePercent)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTintColor()
+    }
+
+    override func layout() {
+        super.layout()
+        ensureLayersLoaded()
+        layoutSublayers()
+    }
+
+    func setVolume(_ volumePercent: Double) {
+        let clamped = max(0, min(100, volumePercent))
+        guard abs(clamped - currentVolumePercent) > 0.05 || layerSet == nil else { return }
+        currentVolumePercent = clamped
+        ensureLayersLoaded()
+        applyVolume(clamped)
+    }
+
+    private func ensureLayersLoaded() {
+        let scale = max(1, min(3, (window?.backingScaleFactor ?? 2.0).rounded()))
+        guard abs(scale - loadedScale) > 0.1 || (layerSet == nil && !didConfigureFallback) else { return }
+        loadedScale = scale
+        if let set = VolumeSpeakerLayers.layers(pointSize: pointSize, weight: weight, scale: scale) {
+            layerSet = set
+            fallbackImageView.isHidden = true
+            coneLayer.isHidden = false
+            waveLayers.forEach { $0.isHidden = false }
+            let images = [set.wave1, set.wave2, set.wave3]
+            coneMask.contents = set.cone
+            coneMask.contentsScale = set.scale
+            for i in 0 ..< 3 {
+                waveMasks[i].contents = images[i]
+                waveMasks[i].contentsScale = set.scale
+            }
+            layoutSublayers()
+            updateTintColor()
+            applyVolume(currentVolumePercent)
+        } else {
+            didConfigureFallback = true
+            coneLayer.isHidden = true
+            waveLayers.forEach { $0.isHidden = true }
+            fallbackImageView.isHidden = false
+            fallbackImageView.image = NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
+            fallbackImageView.frame = bounds
+        }
+    }
+
+    private func layoutSublayers() {
+        guard let set = layerSet else {
+            fallbackImageView.frame = bounds
+            return
+        }
+        let targetFrame = CGRect(
+            x: 0,
+            y: ((bounds.height - set.size.height) * 0.5).rounded(),
+            width: set.size.width,
+            height: set.size.height,
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        coneLayer.frame = targetFrame
+        coneMask.frame = CGRect(origin: .zero, size: targetFrame.size)
+        for i in 0 ..< 3 {
+            waveLayers[i].frame = targetFrame
+            waveMasks[i].frame = CGRect(origin: .zero, size: targetFrame.size)
+        }
+        CATransaction.commit()
+    }
+
+    private func updateTintColor() {
+        var resolvedCG: CGColor = NSColor.secondaryLabelColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedCG = contentTintColor.cgColor
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        coneLayer.backgroundColor = resolvedCG
+        for wave in waveLayers {
+            wave.backgroundColor = resolvedCG
+        }
+        CATransaction.commit()
+        fallbackImageView.contentTintColor = contentTintColor
+    }
+
+    private func applyVolume(_ volumePercent: Double) {
+        guard layerSet != nil else { return }
+        let ws = VolumeSpeakerLayers.waveState(for: volumePercent)
+        let values = [ws.w1, ws.w2, ws.w3]
+        let drifts: [CGFloat] = [-0.8, -1.0, -1.2]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for i in 0 ..< 3 {
+            let p = values[i]
+            waveLayers[i].opacity = Float(p)
+            waveLayers[i].setAffineTransform(CGAffineTransform(translationX: CGFloat(1.0 - p) * drifts[i], y: 0))
+        }
+        CATransaction.commit()
+    }
+}
+
+struct VolumeSpeakerGlyph: View {
+    let volumePercent: Double
+    var pointSize: CGFloat = 12
+    var weight: NSFont.Weight = .semibold
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        if let set = VolumeSpeakerLayers.layers(pointSize: pointSize, weight: weight, scale: displayScale) {
+            let ws = VolumeSpeakerLayers.waveState(for: volumePercent)
+            ZStack(alignment: .leading) {
+                Image(decorative: set.cone, scale: set.scale)
+                    .renderingMode(.template)
+                Image(decorative: set.wave1, scale: set.scale)
+                    .renderingMode(.template)
+                    .opacity(ws.w1)
+                    .offset(x: CGFloat(1.0 - ws.w1) * -0.8)
+                Image(decorative: set.wave2, scale: set.scale)
+                    .renderingMode(.template)
+                    .opacity(ws.w2)
+                    .offset(x: CGFloat(1.0 - ws.w2) * -1.0)
+                Image(decorative: set.wave3, scale: set.scale)
+                    .renderingMode(.template)
+                    .opacity(ws.w3)
+                    .offset(x: CGFloat(1.0 - ws.w3) * -1.2)
+            }
+            .frame(width: set.size.width, height: set.size.height, alignment: .leading)
+        } else {
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: pointSize, weight: weight == .semibold ? .semibold : .regular))
+        }
+    }
+}
+
 extension NSView {
     /// True if this view or any ancestor in the view hierarchy is hidden or parked offscreen/transparent.
     var isEffectivelyHidden: Bool {

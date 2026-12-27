@@ -606,7 +606,9 @@ private extension View {
     @ViewBuilder
     func liquidGlassInteractiveOverlay(enabled: Bool) -> some View {
         if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, enabled {
-            glassEffect(.regular.interactive(), in: .capsule)
+            // Avoid `.interactive()` here: its FlexCore spring modifier spins AttributeGraph
+            // continuously on macOS 27 even when the overlay is hidden.
+            glassEffect(.regular, in: .capsule)
         } else {
             self
         }

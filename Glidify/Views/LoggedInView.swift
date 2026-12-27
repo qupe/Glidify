@@ -331,6 +331,9 @@ struct LoggedInView: View {
             } completion: {
                 guard fullScreenAnimToken == token, !windowState.isFullScreenPlayer else { return }
                 isFullScreenLayerHidden = true
+                // Unmount FullScreen after fade-out so hidden lyrics, EQ, and Sleep Timer
+                // glass containers stop consuming AttributeGraph memory and CPU.
+                hasMountedFullScreen = false
             }
         } else {
             fullScreenOpacity = 0

@@ -338,7 +338,10 @@ final class LyricsTranslationStore {
     private(set) var textTranslations: [String: String] = [:]
     /// Secondary in-memory index keyed by `"\(target)|\(trimmed)"` for O(1) row lookups without per-row NLP.
     private var lineByTargetAndText: [String: String] = [:]
+    private static let maxDetectedSourceEntries = 200
+
     private(set) var detectedSourceByTrackId: [String: String] = [:]
+    private var detectedSourceOrder: [String] = []
     private(set) var failedLines: Set<String> = []
     private(set) var activeSongTrackIds: Set<String> = []
     private(set) var applePackNeedsDownloadPair: TranslationLanguagePair?
@@ -406,6 +409,8 @@ final class LyricsTranslationStore {
         lineByTargetAndText.removeAll()
         lineOrder.removeAll()
         textOrder.removeAll()
+        detectedSourceByTrackId.removeAll()
+        detectedSourceOrder.removeAll()
         failedLines.removeAll()
     }
 
@@ -725,6 +730,20 @@ final class LyricsTranslationStore {
 
         let trackSource = Self.detectTrackLanguage(from: nonInstrumentalTexts)
         detectedSourceByTrackId[trackId] = trackSource
+        if let idx = detectedSourceOrder.firstIndex(of: trackId) {
+            if idx != detectedSourceOrder.count - 1 {
+                detectedSourceOrder.remove(at: idx)
+                detectedSourceOrder.append(trackId)
+            }
+        } else {
+            detectedSourceOrder.append(trackId)
+        }
+        while detectedSourceByTrackId.count > Self.maxDetectedSourceEntries, !detectedSourceOrder.isEmpty {
+            let evicted = detectedSourceOrder.removeFirst()
+            if evicted != trackId {
+                detectedSourceByTrackId.removeValue(forKey: evicted)
+            }
+        }
 
         let indexedTranslatable = lines.enumerated().compactMap { index, line -> (index: Int, text: String)? in
             guard !line.isInstrumental else { return nil }
@@ -1441,7 +1460,11 @@ nonisolated struct WordInsightResult: Sendable, Equatable {
 final class WordInsightStore {
     static let shared = WordInsightStore()
 
+    private static let maxCacheEntries = 200
+    private static let maxFailedEntries = 400
+
     private(set) var cache: [String: WordInsightResult] = [:]
+    private var cacheOrder: [String] = []
     private(set) var loadingKeys: Set<String> = []
     private(set) var failedKeys: Set<String> = []
 
@@ -1449,7 +1472,26 @@ final class WordInsightStore {
 
     func invalidateAll() {
         cache.removeAll()
+        cacheOrder.removeAll()
         failedKeys.removeAll()
+    }
+
+    private func storeCached(_ result: WordInsightResult, for key: String) {
+        cache[key] = result
+        if let idx = cacheOrder.firstIndex(of: key) {
+            if idx != cacheOrder.count - 1 {
+                cacheOrder.remove(at: idx)
+                cacheOrder.append(key)
+            }
+        } else {
+            cacheOrder.append(key)
+        }
+        while cache.count > Self.maxCacheEntries, !cacheOrder.isEmpty {
+            let evicted = cacheOrder.removeFirst()
+            if evicted != key {
+                cache.removeValue(forKey: evicted)
+            }
+        }
     }
 
     static func cacheKey(word: String, line: String, sourceCode: String, targetCode: String) -> String {
@@ -1500,8 +1542,11 @@ final class WordInsightStore {
             targetCode: target,
         )
         if !built.translations.isEmpty || !built.senses.isEmpty {
-            cache[key] = built
+            storeCached(built, for: key)
         } else {
+            if failedKeys.count >= Self.maxFailedEntries {
+                failedKeys.removeAll()
+            }
             failedKeys.insert(key)
         }
     }
