@@ -49,7 +49,6 @@ struct SyncedLyricsView: View {
     @State private var lastDualScrollHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
     @State private var deferredTranslateTask: Task<Void, Never>?
     @State private var scrollActivity = LyricsScrollActivity()
-    @State private var boundaryScheduler = LyricsBoundaryScheduler()
 
     private var trackId: String? {
         track?.id
@@ -255,6 +254,8 @@ struct SyncedLyricsView: View {
     }
 
     private func syncActiveIndex(for lyrics: TrackLyrics) {
+        // Ignore stale callbacks from an outgoing lyrics view while it crossfades out.
+        guard lyrics.trackId == trackId else { return }
         guard lyrics.isSynced else {
             if activeIndex != nil { activeIndex = nil }
             return
@@ -581,35 +582,15 @@ struct SyncedLyricsView: View {
             }
         }
         .background {
-            // Isolate `positionRevision` observation to a zero-cost leaf so pause echoes and
-            // remote seeks never re-evaluate all lyric rows in `SyncedLyricsView.body`.
-            LyricsPositionObserver {
-                syncActiveIndex(for: lyrics)
-                boundaryScheduler.schedule(
-                    lyrics: lyrics,
-                    isActive: isRenderActive,
-                    isPlaying: playbackViewModel.isPlaying,
-                    offsetMs: currentOffsetMs,
-                    playbackViewModel: playbackViewModel,
-                ) {
-                    syncActiveIndex(for: lyrics)
-                }
-            }
-        }
-        .task(id: "\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isRenderActive)-\(currentOffsetMs)") {
-            syncActiveIndex(for: lyrics)
-            boundaryScheduler.schedule(
+            // Isolate both `positionRevision` observation and boundary scheduling per `.id(transitionKey)`
+            // instance so an outgoing crossfading track can never cancel the incoming track's scheduler.
+            LyricsPositionObserver(
                 lyrics: lyrics,
                 isActive: isRenderActive,
-                isPlaying: playbackViewModel.isPlaying,
                 offsetMs: currentOffsetMs,
-                playbackViewModel: playbackViewModel,
             ) {
                 syncActiveIndex(for: lyrics)
             }
-        }
-        .onDisappear {
-            boundaryScheduler.cancel()
         }
     }
 
@@ -740,7 +721,16 @@ private final class LyricsBoundaryScheduler {
 
 private struct LyricsPositionObserver: View {
     @Environment(PlaybackViewModel.self) private var playbackViewModel
-    let onPositionChanged: () -> Void
+    let lyrics: TrackLyrics
+    let isActive: Bool
+    let offsetMs: Int
+    let onSync: () -> Void
+
+    @State private var boundaryScheduler = LyricsBoundaryScheduler()
+
+    private var scheduleKey: String {
+        "\(lyrics.trackId)-\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isActive)-\(offsetMs)"
+    }
 
     var body: some View {
         Color.clear
@@ -748,8 +738,26 @@ private struct LyricsPositionObserver: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: playbackViewModel.positionRevision) { _, _ in
-                onPositionChanged()
+                reschedule()
             }
+            .task(id: scheduleKey) {
+                reschedule()
+            }
+            .onDisappear {
+                boundaryScheduler.cancel()
+            }
+    }
+
+    private func reschedule() {
+        onSync()
+        boundaryScheduler.schedule(
+            lyrics: lyrics,
+            isActive: isActive,
+            isPlaying: playbackViewModel.isPlaying,
+            offsetMs: offsetMs,
+            playbackViewModel: playbackViewModel,
+            syncNow: onSync,
+        )
     }
 }
 

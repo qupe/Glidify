@@ -358,6 +358,18 @@ struct FullScreenPlayerView: View {
         .onChange(of: playbackViewModel.isPlayingLocal) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isWindowVisible) { _, _ in syncVisualizerDemand() }
         .onChange(of: renderLifecycle.isAppActive) { _, _ in syncVisualizerDemand() }
+        .task(id: windowState.isFullScreenPlayer) {
+            guard windowState.isFullScreenPlayer else { return }
+            // Pre-warm EQ and Sleep Timer well after the open fade settles so first open stays locked 60/120fps.
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, windowState.isFullScreenPlayer else { return }
+            if !mountedModes.contains(.equalizer) {
+                mountedModes.insert(.equalizer)
+            }
+            if !mountedModes.contains(.sleepTimer) {
+                mountedModes.insert(.sleepTimer)
+            }
+        }
         .task(id: artworkTaskKey) {
             guard windowState.isFullScreenPlayer else { return }
             await loadArtworkIfNeeded()
