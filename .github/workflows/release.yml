@@ -14,6 +14,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Determine release channel
         id: meta
@@ -43,6 +45,13 @@ jobs:
           else
             ./scripts/package-release.sh --build --tag "${{ steps.meta.outputs.tag }}"
           fi
+
+      - name: Verify two-way update compatibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GLIDIFY_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GLIDIFY_RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          ./scripts/verify-update-compat.sh --tag "${{ steps.meta.outputs.tag }}" --channel "${{ steps.meta.outputs.channel }}"
 
       - name: Publish GitHub Release
         env:
