@@ -31,6 +31,8 @@ final class JamService {
     private(set) var isMutating = false
     private(set) var lastError: String?
     private(set) var noticeMessage: String?
+    private(set) var activeShortShareURL: String?
+    private(set) var activeShortQRURL: String?
     var pendingInvite: PendingJamInvite?
     var isJoinSheetPresented = false
     var isQRSheetPresented = false
@@ -43,6 +45,9 @@ final class JamService {
     private var queueModeTask: Task<Void, Never>?
     private var noticeGeneration: UInt64 = 0
     private var noticeDismissTask: Task<Void, Never>?
+    private var shortLinkCache: [String: String] = [:]
+    private var shortQRLinkCache: [String: String] = [:]
+    private var shortLinkTask: Task<Void, Never>?
     private var active = false
 
     static let noticeAutoDismissDuration: Duration = .seconds(4)
@@ -91,6 +96,12 @@ final class JamService {
         noticeDismissTask?.cancel()
         noticeDismissTask = nil
         noticeGeneration &+= 1
+        shortLinkTask?.cancel()
+        shortLinkTask = nil
+        shortLinkCache.removeAll()
+        shortQRLinkCache.removeAll()
+        activeShortShareURL = nil
+        activeShortQRURL = nil
         actionGeneration &+= 1
         currentSession = nil
         pendingInvite = nil
@@ -151,7 +162,7 @@ final class JamService {
         jamServiceLog.info("Dealer session_update reason=\(String(describing: update.reason), privacy: .public) hasSession=\(update.session != nil, privacy: .public)")
 
         if update.reason.endsLocalMembership {
-            currentSession = nil
+            setCurrentSession(nil)
             switch update.reason {
             case .youWereKicked:
                 showNotice(String(localized: "jam.notice.kicked"))
@@ -176,7 +187,7 @@ final class JamService {
 
     private func adopt(_ incoming: JamSession) {
         guard incoming.active, !incoming.sessionId.isEmpty else {
-            currentSession = nil
+            setCurrentSession(nil)
             return
         }
         // Ignore stale updates for the same session so the member list never jumps backwards.
@@ -189,8 +200,24 @@ final class JamService {
             jamServiceLog.debug("Ignored stale Jam update (ts \(incoming.timestamp, privacy: .public) < \(cur.timestamp, privacy: .public))")
             return
         }
-        currentSession = incoming
+        setCurrentSession(incoming)
         lastError = nil
+    }
+
+    private func setCurrentSession(_ next: JamSession?) {
+        let oldToken = currentSession?.joinSessionToken ?? ""
+        currentSession = next
+        let newToken = next?.joinSessionToken ?? ""
+        if newToken.isEmpty {
+            shortLinkTask?.cancel()
+            shortLinkTask = nil
+            activeShortShareURL = nil
+            activeShortQRURL = nil
+        } else if newToken != oldToken {
+            activeShortShareURL = shortLinkCache[newToken]
+            activeShortQRURL = shortQRLinkCache[newToken]
+            prefetchShortInviteLinks(for: newToken)
+        }
     }
 
     // MARK: - Session Queries
@@ -208,7 +235,7 @@ final class JamService {
             let localId = SoloistEngine.shared.readyDeviceId
             let fetched = try await api.currentSession(localDeviceId: localId)
             guard actionGeneration == gen else { return }
-            currentSession = fetched
+            setCurrentSession(fetched)
             jamServiceLog.info("Refreshed current Jam: active=\(fetched != nil, privacy: .public) members=\(fetched?.members.count ?? 0, privacy: .public)")
         } catch {
             guard actionGeneration == gen else { return }
@@ -292,7 +319,7 @@ final class JamService {
             // (for example, if the caller already owns that session or the link rotated).
             let localId = SoloistEngine.shared.readyDeviceId
             if let existing = try? await api.currentSession(localDeviceId: localId) {
-                currentSession = existing
+                setCurrentSession(existing)
             }
             guard actionGeneration == gen else { return }
             pendingInvite = PendingJamInvite(
@@ -393,7 +420,7 @@ final class JamService {
         do {
             try await api.leaveSession(sessionId: session.sessionId)
             guard actionGeneration == gen else { return }
-            currentSession = nil
+            setCurrentSession(nil)
             showNotice(String(localized: "jam.notice.left"))
         } catch {
             guard actionGeneration == gen else { return }
@@ -415,7 +442,7 @@ final class JamService {
         do {
             try await api.deleteSession(sessionId: session.sessionId)
             guard actionGeneration == gen else { return }
-            currentSession = nil
+            setCurrentSession(nil)
             isQRSheetPresented = false
             showNotice(String(localized: "jam.notice.ended"))
         } catch {
@@ -466,7 +493,59 @@ final class JamService {
     }
 
     func copyInviteLink() {
-        guard let urlString = currentSession?.shareURLString else { return }
+        guard let session = currentSession, let fallback = session.shareURLString else { return }
+        let token = session.joinSessionToken
+        if let cached = shortLinkCache[token] {
+            writePasteboardAndNotify(cached)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let url = await self.resolveShortShareURL(forToken: token, forQR: false) ?? fallback
+            self.writePasteboardAndNotify(url)
+        }
+    }
+
+    func resolveShortShareURL(forQR: Bool) async -> String? {
+        guard let session = currentSession, !session.joinSessionToken.isEmpty else { return nil }
+        return await resolveShortShareURL(forToken: session.joinSessionToken, forQR: forQR) ?? session.shareURLString
+    }
+
+    private func prefetchShortInviteLinks(for token: String) {
+        guard shortLinkCache[token] == nil || shortQRLinkCache[token] == nil else { return }
+        shortLinkTask?.cancel()
+        shortLinkTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            async let shareURL = self.resolveShortShareURL(forToken: token, forQR: false)
+            async let qrURL = self.resolveShortShareURL(forToken: token, forQR: true)
+            _ = await (shareURL, qrURL)
+        }
+    }
+
+    private func resolveShortShareURL(forToken token: String, forQR: Bool) async -> String? {
+        if forQR, let hit = shortQRLinkCache[token] { return hit }
+        if !forQR, let hit = shortLinkCache[token] { return hit }
+        do {
+            let short = try await api.generateShortInviteURL(joinToken: token, forQR: forQR)
+            if forQR {
+                shortQRLinkCache[token] = short
+                if currentSession?.joinSessionToken == token {
+                    activeShortQRURL = short
+                }
+            } else {
+                shortLinkCache[token] = short
+                if currentSession?.joinSessionToken == token {
+                    activeShortShareURL = short
+                }
+            }
+            return short
+        } catch {
+            jamServiceLog.warning("Short Jam link generation failed (qr=\(forQR, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func writePasteboardAndNotify(_ urlString: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(urlString, forType: .string)

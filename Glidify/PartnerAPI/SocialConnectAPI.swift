@@ -302,6 +302,51 @@ nonisolated struct SocialConnectAPI: Sendable {
         }
     }
 
+    /// Generates an official `https://spotify.link/...` short invite URL via
+    /// `POST /url-dispenser/v1/generate-url` (verified from Spotify Web Player bundle; returns HTTP 201).
+    func generateShortInviteURL(joinToken: String, forQR: Bool = false) async throws -> String {
+        guard !joinToken.isEmpty else { throw SocialConnectError.malformedResponse }
+        let url = Self.baseURL.appendingPathComponent("url-dispenser/v1/generate-url")
+        let payload: [String: Any] = [
+            "spotify_uri": "spotify:socialsession:\(joinToken)",
+            "utm_parameters": [
+                "utm_campaign": NSNull(),
+                "utm_term": NSNull(),
+                "utm_medium": forQR ? "qr" : "share-link",
+                "utm_content": NSNull(),
+                "utm_source": "share-options-sheet",
+            ],
+            "custom_data": [
+                ["key": "ssp", "value": "1"],
+                ["key": "app_destination", "value": "socialsession"],
+            ],
+            "link_preview": [
+                "title": "Join my Jam on Spotify",
+                "image_url": "https://shareables.scdn.co/publish/socialsession/\(joinToken)",
+            ],
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.timeoutInterval = 10
+
+        let sent = try await credentials.send(request)
+        jamLog.info("POST url-dispenser/v1/generate-url (qr=\(forQR, privacy: .public)) -> HTTP \(sent.status, privacy: .public)")
+        guard (200 ..< 300).contains(sent.status) else {
+            throw Self.mapError(status: sent.status, body: sent.body, pathLabel: "url-dispenser/v1/generate-url", isSessionLookup: false)
+        }
+        guard let dict = try? JSONSerialization.jsonObject(with: sent.body) as? [String: Any],
+              let shareable = dict["shareable_url"] as? String,
+              let parsed = URL(string: shareable),
+              parsed.scheme?.lowercased() == "https"
+        else {
+            throw SocialConnectError.malformedResponse
+        }
+        return shareable
+    }
+
     // MARK: - Helpers
 
     private static func pathEscape(_ value: String) -> String {

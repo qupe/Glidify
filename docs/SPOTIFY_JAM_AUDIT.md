@@ -308,4 +308,4 @@ JamService сохраняет currentSession → дальнейшие обнов
 - [x] **Dealer-пуши `social-connect/v2/session_update`**: подтверждено живьём — приходят **без дополнительной подписки** (`reason=sessionDeleted` прилетел через 0.3 мс после `DELETE`).
 - [x] **Endpoint кика участника**: подтверждён по бинарнику `Spotify.app` — `POST /social-connect/v3/sessions/<id>/member/<memberId>/kick` (ранее ошибочно вызывался `DELETE v2/.../members/<member>`, отдававший `HTTP 404`).
 - [ ] **Какие именно поля приходят в `ProvidedTrack.metadata` для отображения «кто добавил трек»**: проверить при добавлении трека гостем в Jam-очередь.
-- [ ] **Как ведёт себя `spotify.link` при запросе без браузерного User-Agent (302 или HTML с meta/OG)**: проверить при вставке живой короткой ссылки.
+- [x] **Как ведёт себя `spotify.link` при запросе без браузерного User-Agent**: без браузерного `User-Agent` отдаёт `HTTP 200` (страница-заглушка без ссылки), а с браузерным `User-Agent` — `HTTP 307` → `spotify.app.link` → `HTTP 200` (`~8 КБ` HTML с `open.spotify.com/socialsession/<token>`). Короткие ссылки генерируются через `POST /url-dispenser/v1/generate-url` (`HTTP 201`, поле `shareable_url`).

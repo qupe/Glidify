@@ -186,14 +186,15 @@ private struct OutputSection: View {
             SettingsRow(title: "speakers.output") {
                 Button {
                     guard let anchor = menuAnchorBox.view else { return }
-                    if isMenuOpen {
+                    if isMenuOpen && LiquidGlassMenu.isPresented {
                         LiquidGlassMenu.dismiss(animated: true)
                         return
                     }
-                    isMenuOpen = true
+                    isMenuOpen = false
                     LiquidGlassMenu.present(items: buildMenuItems(), relativeTo: anchor, edge: .bottom, alignTrailing: true) {
                         isMenuOpen = false
                     }
+                    isMenuOpen = LiquidGlassMenu.isPresented
                 } label: {
                     HStack(spacing: 7) {
                         Text(verbatim: selectedLabel)

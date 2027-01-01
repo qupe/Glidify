@@ -41,6 +41,9 @@ nonisolated enum JamLinkParser {
     ]
     private static let maxRedirects = 5
     private static let maxHTMLBytes = 64 * 1024
+    // Spotify's short-link edge serves an HTTP 307 -> spotify.app.link redirect to browser UAs
+    // while bare HTTP clients get an interstitial HTML page without the resolved target URL.
+    private static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     /// Parses only explicit Jam URLs / URIs (never bare tokens) — safe for the global search bar.
     static func parseLinkOnly(_ raw: String) -> JamLinkInput? {
@@ -83,8 +86,15 @@ nonisolated enum JamLinkParser {
             return .token(token)
         }
 
-        // Handle `https://open.spotify.com/socialsession/<token>` or short links.
-        if let url = URL(string: trimmed),
+        // Handle `https://open.spotify.com/socialsession/<token>` or short links (with or without scheme).
+        let normalizedURLString: String = {
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("spotify.link/") || lower.hasPrefix("spotify.app.link/") || lower.hasPrefix("open.spotify.com/") {
+                return "https://\(trimmed)"
+            }
+            return trimmed
+        }()
+        if let url = URL(string: normalizedURLString),
            let scheme = url.scheme?.lowercased(),
            scheme == "https" || scheme == "http",
            let host = url.host?.lowercased()
@@ -152,6 +162,7 @@ nonisolated enum JamLinkParser {
                 var req = URLRequest(url: currentURL)
                 req.httpMethod = "GET"
                 req.timeoutInterval = 5
+                req.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
                 req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
                 let data: Data
                 let response: URLResponse
@@ -194,13 +205,13 @@ nonisolated enum JamLinkParser {
     }
 
     static func extractTokenFromHTML(_ html: String) -> String? {
-        // Check `spotify:socialsession:<token>`, `open.spotify.com/socialsession/<token>`.
+        // Match plain, JSON-escaped (`\/`, `\u002f`), and percent-encoded (`%2F`, `%3A`) invite URLs.
         let patterns = [
-            #"spotify:socialsession:([A-Za-z0-9_-]{8,128})"#,
-            #"https?://open\.spotify\.com/socialsession/([A-Za-z0-9_-]{8,128})"#,
+            #"spotify(?:%3A|\\u003a|:)socialsession(?:%3A|\\u003a|:)([A-Za-z0-9_-]{8,128})"#,
+            #"open\.spotify\.com(?:\\/|\\u002f|%2F|/)socialsession(?:\\/|\\u002f|%2F|/)([A-Za-z0-9_-]{8,128})"#,
         ]
         for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
                let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
                match.numberOfRanges >= 2,
                let range = Range(match.range(at: 1), in: html)

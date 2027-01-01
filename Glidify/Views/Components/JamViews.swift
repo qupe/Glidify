@@ -615,7 +615,7 @@ struct JamQROverlayView: View {
                     JamOverlayCloseButton(forceLightInk: true) { dismiss() }
                 }
 
-                if let shareURL = jamService.currentSession?.shareURLString {
+                if let shareURL = jamService.activeShortQRURL ?? jamService.currentSession?.shareURLString {
                     JamQRCodeView(text: shareURL)
                         .frame(width: 224, height: 224)
                         .padding(8)
@@ -687,6 +687,9 @@ struct JamQROverlayView: View {
         }
         .task(id: trackArtworkURL) {
             await loadTrackPalette()
+        }
+        .task(id: jamService.currentSession?.joinSessionToken) {
+            _ = await jamService.resolveShortShareURL(forQR: true)
         }
         .onAppear {
             if reduceMotion {

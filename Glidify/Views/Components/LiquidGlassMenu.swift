@@ -83,6 +83,7 @@ final class LiquidGlassMenu {
         }
         if let prev = lastDismissedAnchor, prev === anchorView, CACurrentMediaTime() - lastDismissedAt < 0.35 {
             lastDismissedAnchor = nil
+            onDismiss?()
             return
         }
         dismiss(animated: false)
@@ -144,6 +145,7 @@ final class LiquidGlassMenu {
         }
         if let prev = lastDismissedAnchor, prev === anchorView, CACurrentMediaTime() - lastDismissedAt < 0.35 {
             lastDismissedAnchor = nil
+            onDismiss?()
             return
         }
         dismiss(animated: false)
