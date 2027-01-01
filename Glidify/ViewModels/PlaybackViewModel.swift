@@ -593,6 +593,22 @@ final class PlaybackViewModel {
     private var pendingOptimisticTrackUri: String?
     private var pendingOptimisticSetAt: Double = 0
     private var pendingOptimisticGeneration: UInt64 = 0
+    private var optimisticWatchdogTask: Task<Void, Never>?
+
+    private func scheduleOptimisticWatchdog(generation: UInt64, delaySeconds: Double = 3.0) {
+        optimisticWatchdogTask?.cancel()
+        optimisticWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(150, Int((delaySeconds * 1000).rounded()))))
+            guard let self, !Task.isCancelled else { return }
+            self.withdrawOptimisticTrackSwitch(generation: generation)
+        }
+    }
+
+    private func clearPendingOptimisticTrack() {
+        optimisticWatchdogTask?.cancel()
+        optimisticWatchdogTask = nil
+        pendingOptimisticTrackUri = nil
+    }
 
     /// Reflects a user-initiated track switch immediately across the dock bar, FullScreen gradient,
     /// active row, and menu bar while the Connect command is still in flight.
@@ -605,6 +621,7 @@ final class PlaybackViewModel {
         pendingOptimisticTrackUri = trackUri
         pendingOptimisticSetAt = Self.positionClockNow()
         pendingOptimisticGeneration = generation
+        scheduleOptimisticWatchdog(generation: generation, delaySeconds: 3.0)
         clearPendingSeek()
         shown = ShownPlayback(
             trackUri: trackUri,
@@ -625,7 +642,7 @@ final class PlaybackViewModel {
     private func withdrawOptimisticTrackSwitch(generation: UInt64? = nil) {
         guard pendingOptimisticTrackUri != nil else { return }
         if let generation, pendingOptimisticGeneration != generation { return }
-        pendingOptimisticTrackUri = nil
+        clearPendingOptimisticTrack()
         handlePlaybackStateUpdate(player.playback)
     }
 
@@ -1323,7 +1340,7 @@ final class PlaybackViewModel {
         guard let promise, optimisticAnchorTime == promise else { return }
         debugLog("PlaybackViewModel", "Withdrawing the position a failed command promised")
         clearPendingSeek()
-        pendingOptimisticTrackUri = nil
+        clearPendingOptimisticTrack()
         handlePlaybackStateUpdate(player.playback)
     }
 
@@ -1334,7 +1351,7 @@ final class PlaybackViewModel {
         AudioSettingsController.shared.restoreVolumeBeforePlaybackIfNeeded()
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
-        pendingOptimisticTrackUri = nil
+        clearPendingOptimisticTrack()
         playRequestGeneration &+= 1
         isLoading = false
         errorMessage = nil
@@ -1583,7 +1600,7 @@ final class PlaybackViewModel {
 
         let prevDur = Double(displayedDurationMs ?? trackDurationMs)
         let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
-        pendingOptimisticTrackUri = nil
+        clearPendingOptimisticTrack()
         clearPendingSeek()
         emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
         anchorPosition(0, optimistic: true)
@@ -1660,7 +1677,7 @@ final class PlaybackViewModel {
     func pause() {
         pendingStartupPlaybackTask?.cancel()
         pendingStartupPlaybackTask = nil
-        pendingOptimisticTrackUri = nil
+        clearPendingOptimisticTrack()
         if activeSource == .local {
             LocalAudioEngine.shared.pause()
             updateNowPlayingPosition()
@@ -2418,16 +2435,18 @@ final class PlaybackViewModel {
             let age = max(0, Self.positionClockNow() - pendingOptimisticSetAt)
             if state.trackUri == pendingUri {
                 if state.isPlaying || state.positionMs > 0 || age >= 2.0 {
-                    pendingOptimisticTrackUri = nil
+                    clearPendingOptimisticTrack()
                 } else {
-                    // Hold the optimistic "starting" state while the remote device is still buffering at 0:00.
+                    // Hold the optimistic "starting" state briefly while the remote device buffers
+                    // at 0:00, and ensure a watchdog re-checks in case no second push arrives.
+                    scheduleOptimisticWatchdog(generation: pendingOptimisticGeneration, delaySeconds: max(0.2, 2.0 - age))
                     return
                 }
             } else if age < 5.0 {
                 debugLog("PlaybackViewModel", "Ignoring stale track echo \(state.trackUri) while starting \(pendingUri) (age=\(String(format: "%.2f", age))s)")
                 return
             } else {
-                pendingOptimisticTrackUri = nil
+                clearPendingOptimisticTrack()
             }
         }
         let trackChanged = state.trackUri != prevTrackUri
