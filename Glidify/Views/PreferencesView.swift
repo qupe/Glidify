@@ -902,6 +902,7 @@ private struct GeneralSettingsView: View {
     @State private var barAppearanceState = NowPlayingBarAppearanceState.shared
     @State private var scaleState = UIScaleState.shared
     @State private var languageState = AppLanguageState.shared
+    @State private var lowercaseState = LowercaseUIState.shared
     @AppStorage(SidebarHoverStyle.storageKey) private var sidebarHoverStyle: SidebarHoverStyle = .list
     private let startpagePrefs = StartpagePreferences.shared
     private let debugPrefs = DebugHUDPreferences.shared
@@ -963,6 +964,14 @@ private struct GeneralSettingsView: View {
                         .animation(MotionTokens.pill, value: languageState.needsRestart)
                     }
                 }
+
+                SettingsRowDivider()
+
+                SettingsToggleRow(
+                    title: "preferences.lowercase_ui.enabled",
+                    subtitle: "preferences.lowercase_ui.hint",
+                    isOn: Bindable(lowercaseState).isEnabled,
+                )
 
                 SettingsRowDivider()
 

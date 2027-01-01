@@ -550,8 +550,8 @@ struct AppKitTrackTableRepresentable: NSViewRepresentable {
                     .foregroundColor: (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.62),
                     .paragraphStyle: para,
                 ]
-                (title as NSString).draw(in: NSRect(x: textX, y: 24, width: textW, height: 17), withAttributes: titleAttrs)
-                (subtitle as NSString).draw(in: NSRect(x: textX, y: 8, width: textW, height: 15), withAttributes: subAttrs)
+                (LowercaseUI.text(title) as NSString).draw(in: NSRect(x: textX, y: 24, width: textW, height: 17), withAttributes: titleAttrs)
+                (LowercaseUI.text(subtitle) as NSString).draw(in: NSRect(x: textX, y: 8, width: textW, height: 15), withAttributes: subAttrs)
 
                 if count > 1 {
                     let label = "\(count)" as NSString
@@ -2277,12 +2277,12 @@ final class TrackTableRowCellView: NSTableCellView {
 
         titleLabel.font = NSFont.systemFont(ofSize: 13 * s, weight: isPlaying ? .medium : .regular)
         titleLabel.textColor = isPlaying ? accentColor : .labelColor
-        titleLabel.stringValue = row.track.name
+        LowercaseUI.setText(titleLabel, row.track.name)
 
         if let tag = row.tag, !tag.isEmpty {
             hasTag = true
             tagLabel.isHidden = false
-            tagLabel.stringValue = tag
+            LowercaseUI.setText(tagLabel, tag)
             tagLabel.font = NSFont.systemFont(ofSize: 9 * s, weight: .medium)
             tagLabel.textColor = tertiaryColor
             tagLabel.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
@@ -2621,7 +2621,7 @@ final class TrackTableRowCellView: NSTableCellView {
         let targetColor = underlined ? hoverColor : baseColor
 
         label.font = font
-        label.stringValue = text
+        LowercaseUI.setText(label, text)
         if changed && animated, let layer = label.layer {
             let fade = CATransition()
             fade.type = .fade

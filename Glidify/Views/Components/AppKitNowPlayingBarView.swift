@@ -1091,7 +1091,7 @@ final class AppKitNowPlayingBarView: NSView {
         let wasTitleHidden = titleLabel.isHidden
         if let message = vm.errorMessage, !message.isEmpty {
             currentErrorText = message
-            errorLabel.stringValue = message
+            LowercaseUI.setText(errorLabel, message)
             errorLabel.isHidden = false
             titleLabel.isHidden = true
             artistLabel.isHidden = true
@@ -1118,7 +1118,7 @@ final class AppKitNowPlayingBarView: NSView {
                     Self.animateTrackTextSwap(on: titleLabel)
                     Self.animateTrackTextSwap(on: artistLabel)
                 }
-                titleLabel.stringValue = track.name
+                LowercaseUI.setText(titleLabel, track.name)
                 artistLabel.configure(text: track.artistName, isClickable: track.artistId != nil)
             } else {
                 lastDisplayedTrackKey = nil
@@ -2755,7 +2755,7 @@ private final class JamCountBadgeView: NSView {
 
         layer?.backgroundColor = background.cgColor
         label.textColor = foreground
-        label.stringValue = text
+        LowercaseUI.setText(label, text)
 
         guard let layer else {
             isHidden = !visible
@@ -3856,7 +3856,7 @@ private final class HoverLinkLabel: NSTextField {
         }
         font = .systemFont(ofSize: 11.5)
         textColor = targetColor
-        stringValue = rawText
+        LowercaseUI.setText(self, rawText)
 
         let rect = textHitRect()
         underlineLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(0.90).cgColor

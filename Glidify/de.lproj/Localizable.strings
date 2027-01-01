@@ -873,5 +873,7 @@
 "private_session.status.active" = "Aktiv";
 "private_session.status.remote" = "Aktiv";
 "private_session.footer" = "Synchronisiert über alle Spotify-Geräte und pausiert Discord Rich Presence.";
+"preferences.lowercase_ui.enabled" = "Oberfläche in Kleinbuchstaben";
+"preferences.lowercase_ui.hint" = "Zeigt Beschriftungen, Überschriften und Tasten kleingeschrieben an.";
 "discord.status.paused_private" = "Pausiert (Private Session)";
 "speakers.private_session_badge" = "Private Session aktiv";

@@ -383,8 +383,8 @@ private final class MenuBarPopoverHostViewController: NSViewController {
     private weak var popover: NSPopover?
     private let containerView = MenuBarPopoverContainerView()
     private var backdropHost: NSHostingController<MenuBarBackdropView>?
-    private var compactHost: NSHostingController<MenuBarPopoverView>?
-    private var expandedHost: NSHostingController<MenuBarPopoverView>?
+    private var compactHost: NSHostingController<AnyView>?
+    private var expandedHost: NSHostingController<AnyView>?
 
     init(
         state: MenuBarPopoverState,
@@ -446,13 +446,16 @@ private final class MenuBarPopoverHostViewController: NSViewController {
         applyBackdropStyle(state.backdropStyle)
     }
 
-    private func makeContentHost(for mode: MenuBarPlayerLayoutMode) -> NSHostingController<MenuBarPopoverView> {
+    private func makeContentHost(for mode: MenuBarPlayerLayoutMode) -> NSHostingController<AnyView> {
         let host = NSHostingController(
-            rootView: MenuBarPopoverView(
-                mode: mode,
-                state: state,
-                playbackViewModel: playbackViewModel,
-                onOpenMainWindow: onOpenMainWindow,
+            rootView: AnyView(
+                MenuBarPopoverView(
+                    mode: mode,
+                    state: state,
+                    playbackViewModel: playbackViewModel,
+                    onOpenMainWindow: onOpenMainWindow,
+                )
+                .textCase(LowercaseUIState.shared.isEnabled ? .lowercase : nil),
             ),
         )
         host.sizingOptions = []

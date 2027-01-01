@@ -760,14 +760,14 @@ final class LibraryListRowCellView: NSTableCellView {
         if !isCompact {
             titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .medium)
             titleLabel.textColor = .labelColor
-            titleLabel.stringValue = item.name
+            LowercaseUI.setText(titleLabel, item.name)
 
             if let sub = item.subtitle, !sub.isEmpty {
                 hasSubtitle = true
                 subtitleLabel.isHidden = false
                 subtitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
                 subtitleLabel.textColor = .secondaryLabelColor
-                subtitleLabel.stringValue = sub
+                LowercaseUI.setText(subtitleLabel, sub)
             } else {
                 hasSubtitle = false
                 subtitleLabel.isHidden = true

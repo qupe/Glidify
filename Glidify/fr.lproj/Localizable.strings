@@ -873,5 +873,7 @@
 "private_session.status.active" = "Active";
 "private_session.status.remote" = "Active";
 "private_session.footer" = "Synchronisée avec tous vos appareils Spotify, met Discord en pause.";
+"preferences.lowercase_ui.enabled" = "Interface en minuscules";
+"preferences.lowercase_ui.hint" = "Affiche les libellés, titres et boutons en minuscules.";
 "discord.status.paused_private" = "En pause (session privée)";
 "speakers.private_session_badge" = "Session privée active";

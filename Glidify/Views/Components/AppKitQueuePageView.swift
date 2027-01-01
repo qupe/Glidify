@@ -600,18 +600,18 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
         if queue.length > 0 {
             hasMeta = true
             metaLabel.font = metaFont
-            metaLabel.stringValue = metadataLine(
+            LowercaseUI.setText(metaLabel, metadataLine(
                 localizedNumberString("metadata.tracks", queue.length),
                 String(localized: "queue.upcoming \(queue.nextTracks.count)"),
-            )
+            ))
         } else if let preview, !preview.isEmpty {
             let total = preview.previousTrackIds.count + (preview.currentTrackId != nil ? 1 : 0) + preview.nextTrackIds.count
             hasMeta = true
             metaLabel.font = metaFont
-            metaLabel.stringValue = metadataLine(
+            LowercaseUI.setText(metaLabel, metadataLine(
                 localizedNumberString("metadata.tracks", total),
                 String(localized: "queue.last_session_preview"),
-            )
+            ))
         } else {
             hasMeta = false
         }
@@ -622,7 +622,7 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             contextLabel.font = metaFont
             contextSuffixLabel.font = metaFont
             deviceLabel.font = metaFont
-            deviceLabel.stringValue = device.name
+            LowercaseUI.setText(deviceLabel, device.name)
             let symCfg = NSImage.SymbolConfiguration(pointSize: 12 * scale, weight: .regular)
             deviceIcon.image = NSImage(systemSymbolName: session.deviceService.deviceIcon(for: device.type), accessibilityDescription: nil)?
                 .withSymbolConfiguration(symCfg)
@@ -644,20 +644,23 @@ final class AppKitQueuePageView: NSView, AppKitScrollHostedPage {
             contextRoute = resolvedRoute
             if let name = resolvedName {
                 hasContext = true
-                contextPrefixLabel.stringValue = String(localized: "queue.playing_from")
+                LowercaseUI.setText(contextPrefixLabel, String(localized: "queue.playing_from"))
                 let formatted = String(localized: "queue.context_name \(name)")
                 if resolvedRoute != nil {
-                    contextButton.attributedTitle = NSAttributedString(
-                        string: formatted,
-                        attributes: [.font: metaFont, .foregroundColor: accentNS],
+                    LowercaseUI.setAttributedTitle(
+                        contextButton,
+                        NSAttributedString(
+                            string: formatted,
+                            attributes: [.font: metaFont, .foregroundColor: accentNS],
+                        ),
                     )
                 } else {
-                    contextLabel.stringValue = formatted
+                    LowercaseUI.setText(contextLabel, formatted)
                 }
-                contextSuffixLabel.stringValue = String(localized: "queue.on_device")
+                LowercaseUI.setText(contextSuffixLabel, String(localized: "queue.on_device"))
             } else {
                 hasContext = false
-                contextPrefixLabel.stringValue = String(localized: "queue.playing_on")
+                LowercaseUI.setText(contextPrefixLabel, String(localized: "queue.playing_on"))
             }
         } else {
             hasDevice = false

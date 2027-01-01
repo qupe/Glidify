@@ -332,7 +332,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             statusLabel.isHidden = !showError
             retryButton.isHidden = !showError
             if showError, let failureMessage {
-                statusLabel.stringValue = failureMessage
+                LowercaseUI.setText(statusLabel, failureMessage)
                 let sz = statusLabel.fittingSize
                 let lw = min(W - 56, sz.width)
                 statusLabel.frame = NSRect(x: (W - lw) * 0.5, y: y + 28, width: lw, height: sz.height)

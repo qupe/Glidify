@@ -449,7 +449,7 @@ final class AppKitArtistPageView: NSView, AppKitScrollHostedPage {
             emptyDiscographyLabel.isHidden = true
             statusLabel.isHidden = false
             retryButton.isHidden = false
-            statusLabel.stringValue = failureMessage ?? ""
+            LowercaseUI.setText(statusLabel, failureMessage ?? "")
             let sz = statusLabel.fittingSize
             let lw = min(W - 56, sz.width)
             statusLabel.frame = NSRect(x: (W - lw) * 0.5, y: y + 24, width: lw, height: sz.height)
@@ -1187,10 +1187,10 @@ private final class AppKitAlbumCardView: NSView {
         uiScale = s
         albumId = album.id
         titleLabel.font = .systemFont(ofSize: 13 * s, weight: .semibold)
-        titleLabel.stringValue = album.name
+        LowercaseUI.setText(titleLabel, album.name)
         subtitleLabel.font = .systemFont(ofSize: 11 * s, weight: .regular)
         subtitleLabel.textColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.58 : 0.54)
-        subtitleLabel.stringValue = album.releaseYear ?? ""
+        LowercaseUI.setText(subtitleLabel, album.releaseYear ?? "")
 
         let artSide = max(150, (156 * s).rounded())
         let url = album.images.url(for: artSide, scale: 2.0)

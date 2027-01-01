@@ -323,6 +323,7 @@ struct GlidifyApp: App {
             PreferencesView()
                 .preferredColorScheme(appearanceMode.colorScheme)
                 .tint(accentColorOption.resolvedColor(for: appearanceMode.colorScheme ?? .dark))
+                .textCase(LowercaseUIState.shared.isEnabled ? .lowercase : nil)
         }
     }
 
@@ -346,6 +347,7 @@ struct GlidifyApp: App {
             .preferredColorScheme(appearanceMode.colorScheme)
             .tint(accentColorOption.resolvedColor(for: appearanceMode.colorScheme ?? .dark))
             .environment(\.dynamicTypeSize, UIScaleState.shared.dynamicTypeSize)
+            .textCase(LowercaseUIState.shared.isEnabled ? .lowercase : nil)
             .onChange(of: appearanceMode, initial: true) { _, mode in
                 mode.apply()
             }

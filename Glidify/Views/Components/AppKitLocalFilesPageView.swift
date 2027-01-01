@@ -166,11 +166,11 @@ final class AppKitLocalFilesPageView: NSView, AppKitScrollHostedPage {
         emptyIconView.image = NSImage(systemSymbolName: "music.note.house", accessibilityDescription: nil)
         emptyIconView.symbolConfiguration = .init(pointSize: 34, weight: .light)
         emptyIconView.contentTintColor = .secondaryLabelColor.withAlphaComponent(0.62)
-        emptyTitleLabel.stringValue = String(localized: "local.empty_title")
+        LowercaseUI.setText(emptyTitleLabel, String(localized: "local.empty_title"))
         emptyTitleLabel.font = .systemFont(ofSize: 18, weight: .semibold)
         emptyTitleLabel.alignment = .center
         emptyTitleLabel.textColor = .labelColor.withAlphaComponent(0.92)
-        emptySubtitleLabel.stringValue = String(localized: "local.empty_subtitle")
+        LowercaseUI.setText(emptySubtitleLabel, String(localized: "local.empty_subtitle"))
         emptySubtitleLabel.font = .systemFont(ofSize: 12.5)
         emptySubtitleLabel.alignment = .center
         emptySubtitleLabel.textColor = .secondaryLabelColor.withAlphaComponent(0.85)
@@ -197,7 +197,7 @@ final class AppKitLocalFilesPageView: NSView, AppKitScrollHostedPage {
         dropOverlayBorder.lineWidth = 2.0
         dropOverlayBorder.lineDashPattern = [8, 6]
         dropOverlay.layer?.addSublayer(dropOverlayBorder)
-        dropLabel.stringValue = String(localized: "local.drop_hint")
+        LowercaseUI.setText(dropLabel, String(localized: "local.drop_hint"))
         dropLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         dropLabel.alignment = .center
         dropLabel.isEditable = false

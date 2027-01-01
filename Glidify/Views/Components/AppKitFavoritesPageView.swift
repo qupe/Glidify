@@ -503,22 +503,22 @@ final class AppKitFavoritesPageView: NSView, AppKitScrollHostedPage {
             statusIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
             statusTitle.font = .systemFont(ofSize: 17, weight: .semibold)
             statusTitle.textColor = .labelColor
-            statusTitle.stringValue = String(localized: "error.load_favorites")
-            statusDetail.stringValue = failure.message
+            LowercaseUI.setText(statusTitle, String(localized: "error.load_favorites"))
+            LowercaseUI.setText(statusDetail, failure.message)
         } else if tracks.isEmpty {
             statusMode = .empty
             statusIcon.image = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)
             statusTitle.font = .systemFont(ofSize: 17, weight: .semibold)
             statusTitle.textColor = .labelColor
-            statusTitle.stringValue = String(localized: "empty.no_favorites")
-            statusDetail.stringValue = String(localized: "empty.no_favorites.description")
+            LowercaseUI.setText(statusTitle, String(localized: "empty.no_favorites"))
+            LowercaseUI.setText(statusDetail, String(localized: "empty.no_favorites.description"))
         } else {
             statusMode = .none
         }
 
         if statusMode == .none, let failure = pagination.failure {
             showingInlineError = true
-            inlineErrorLabel.stringValue = failure.message
+            LowercaseUI.setText(inlineErrorLabel, failure.message)
         } else {
             showingInlineError = false
         }

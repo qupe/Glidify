@@ -1043,7 +1043,7 @@ private final class MenuRowView: NSView {
         let checkedChanged = (self.isChecked != isChecked)
         self.isChecked = isChecked
 
-        if let title, title != label.stringValue {
+        if let title, LowercaseUI.text(title) != label.stringValue {
             if animated {
                 let fade = CATransition()
                 fade.type = .fade
@@ -1051,7 +1051,7 @@ private final class MenuRowView: NSView {
                 fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 label.layer?.add(fade, forKey: "titleFade")
             }
-            label.stringValue = title
+            LowercaseUI.setText(label, title)
         }
 
         if let iconView, hasLeadingColumn {

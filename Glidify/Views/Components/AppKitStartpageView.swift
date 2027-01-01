@@ -1048,16 +1048,16 @@ final class AppKitStartpageView: NSView, AppKitScrollHostedPage {
         if !hasAnyContent {
             showStatus = true
             if store.homeIsLoading {
-                statusLabel.stringValue = String(localized: "loading.home")
+                LowercaseUI.setText(statusLabel, String(localized: "loading.home"))
                 canRetryStatus = false
             } else if let err = store.homeErrorMessage {
-                statusLabel.stringValue = err
+                LowercaseUI.setText(statusLabel, err)
                 canRetryStatus = true
             } else if effectiveTab == .discover && store.hasLoadedHome {
-                statusLabel.stringValue = String(localized: "home.discover.empty")
+                LowercaseUI.setText(statusLabel, String(localized: "home.discover.empty"))
                 canRetryStatus = false
             } else {
-                statusLabel.stringValue = String(localized: "startpage.empty")
+                LowercaseUI.setText(statusLabel, String(localized: "startpage.empty"))
                 canRetryStatus = false
             }
         } else {
@@ -1964,10 +1964,10 @@ private final class AppKitQuickPickTileView: NSView {
         artView.cornerRadius = artRadius
 
         titleLabel.font = .systemFont(ofSize: 13 * s, weight: .semibold)
-        titleLabel.stringValue = item.title
+        LowercaseUI.setText(titleLabel, item.title)
         subtitleLabel.font = .systemFont(ofSize: 11.5 * s, weight: .regular)
         subtitleLabel.textColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.58 : 0.54)
-        subtitleLabel.stringValue = item.subtitle
+        LowercaseUI.setText(subtitleLabel, item.subtitle)
         subtitleLabel.isHidden = item.subtitle.isEmpty
 
         let url = item.images.url(for: artSize, scale: 2.0)
@@ -2571,16 +2571,16 @@ private final class AppKitStartpageTrackRow: NSView {
         let tFont = NSFont.systemFont(ofSize: 13 * s, weight: .regular)
         titleLabel.font = tFont
         titleLabel.textColor = .labelColor
-        titleLabel.stringValue = track.name
+        LowercaseUI.setText(titleLabel, track.name)
         cachedTitleH = ceil(tFont.boundingRectForFont.height)
 
         let aFont = NSFont.systemFont(ofSize: 11 * s, weight: .regular)
         artistLabel.font = aFont
         artistLabel.textColor = secColor
-        artistLabel.stringValue = track.artistName
+        LowercaseUI.setText(artistLabel, track.artistName)
         cachedArtistH = ceil(aFont.boundingRectForFont.height)
         let hoverColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.92)
-        cachedArtistGlyphW = ceil((track.artistName as NSString).size(withAttributes: [.font: aFont]).width)
+        cachedArtistGlyphW = ceil((LowercaseUI.text(track.artistName) as NSString).size(withAttributes: [.font: aFont]).width)
         artistUnderlineLayer.backgroundColor = hoverColor.cgColor
 
         let artSide = (36 * s).rounded()
@@ -2905,11 +2905,11 @@ private final class AppKitShelfCardView: NSView {
         let tFont = NSFont.systemFont(ofSize: 13 * s, weight: .semibold)
         let sFont = NSFont.systemFont(ofSize: 11 * s, weight: .regular)
         titleLabel.font = tFont
-        titleLabel.stringValue = item.title
+        LowercaseUI.setText(titleLabel, item.title)
         titleLabel.alignment = item.circular ? .center : .left
         subtitleLabel.font = sFont
         subtitleLabel.textColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.58 : 0.54)
-        subtitleLabel.stringValue = item.subtitle
+        LowercaseUI.setText(subtitleLabel, item.subtitle)
         subtitleLabel.alignment = item.circular ? .center : .left
         subtitleLabel.isHidden = item.subtitle.isEmpty || item.circular
         cachedTitleH = ceil(tFont.boundingRectForFont.height)

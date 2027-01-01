@@ -880,5 +880,7 @@
 "private_session.status.active" = "Включена";
 "private_session.status.remote" = "Включена";
 "private_session.footer" = "Синхронизируется со Spotify на всех устройствах и ставит Discord на паузу.";
+"preferences.lowercase_ui.enabled" = "Интерфейс строчными буквами";
+"preferences.lowercase_ui.hint" = "Показывает подписи, заголовки и кнопки в нижнем регистре.";
 "discord.status.paused_private" = "Пауза (приватная сессия)";
 "speakers.private_session_badge" = "Приватная сессия";

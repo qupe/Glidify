@@ -1739,10 +1739,10 @@ final class AppKitDetailHeaderView: NSView {
         let secondary = (config.isDark ? NSColor.white : NSColor.black).withAlphaComponent(config.isDark ? 0.62 : 0.58)
         kindLabel.font = .systemFont(ofSize: 11 * s, weight: .semibold)
         kindLabel.textColor = secondary
-        kindLabel.stringValue = config.kind
+        LowercaseUI.setText(kindLabel, config.kind)
 
         titleLabel.font = .systemFont(ofSize: (30 * s).rounded(), weight: .bold)
-        titleLabel.stringValue = config.title
+        LowercaseUI.setText(titleLabel, config.title)
 
         let desc = config.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         hasDescription = !desc.isEmpty
@@ -1750,7 +1750,7 @@ final class AppKitDetailHeaderView: NSView {
         if hasDescription {
             descriptionLabel.font = .systemFont(ofSize: 13 * s, weight: .regular)
             descriptionLabel.textColor = secondary
-            descriptionLabel.stringValue = desc
+            LowercaseUI.setText(descriptionLabel, desc)
         }
 
         if let linkTitle = config.leadingLinkTitle, !linkTitle.isEmpty {
@@ -1758,12 +1758,15 @@ final class AppKitDetailHeaderView: NSView {
             artistButton.isHidden = false
             let font = NSFont.systemFont(ofSize: 13 * s, weight: .semibold)
             let artistColor = NSColor.labelColor.withAlphaComponent(0.88)
-            artistButton.attributedTitle = NSAttributedString(
-                string: linkTitle,
-                attributes: [.font: font, .foregroundColor: artistColor],
+            LowercaseUI.setAttributedTitle(
+                artistButton,
+                NSAttributedString(
+                    string: linkTitle,
+                    attributes: [.font: font, .foregroundColor: artistColor],
+                ),
             )
             artistButton.isEnabled = config.leadingLinkId != nil
-            cachedArtistTextWidth = ceil((linkTitle as NSString).size(withAttributes: [.font: font]).width) + 2
+            cachedArtistTextWidth = ceil((LowercaseUI.text(linkTitle) as NSString).size(withAttributes: [.font: font]).width) + 2
         } else {
             hasLeadingLink = false
             artistButton.isHidden = true
@@ -1793,7 +1796,7 @@ final class AppKitDetailHeaderView: NSView {
             if hasMetadata {
                 metadataLabel.font = .systemFont(ofSize: 13 * s, weight: .regular)
                 metadataLabel.textColor = secondary
-                metadataLabel.stringValue = meta
+                LowercaseUI.setText(metadataLabel, meta)
             }
             if wasMetaLoading && hasMetadata && window != nil && !isEffectivelyHidden {
                 metadataFadeGen &+= 1
@@ -2282,8 +2285,8 @@ final class AppKitCapsuleButton: NSButton {
         let font = NSFont.systemFont(ofSize: 13 * s, weight: .medium)
         labelView.font = font
         labelView.textColor = foreground
-        labelView.stringValue = title
-        let textFit = (title as NSString).size(withAttributes: [.font: font])
+        LowercaseUI.setText(labelView, title)
+        let textFit = (LowercaseUI.text(title) as NSString).size(withAttributes: [.font: font])
         cachedTextSize = NSSize(width: ceil(textFit.width), height: ceil(textFit.height))
 
         let padX = (14 * s).rounded()
@@ -2512,7 +2515,7 @@ private final class ColumnHeaderItem: NSView {
         self.column = column
         self.alignment = alignment
         super.init(frame: .zero)
-        label.stringValue = title
+        LowercaseUI.setText(label, title)
         label.isEditable = false
         label.isSelectable = false
         label.isBezeled = false
@@ -2588,7 +2591,7 @@ final class AppKitSectionHeaderView: NSView {
     init(title: String, trailing: NSView? = nil) {
         self.trailingView = trailing
         super.init(frame: .zero)
-        titleLabel.stringValue = title
+        LowercaseUI.setText(titleLabel, title)
         titleLabel.isEditable = false
         titleLabel.isSelectable = false
         titleLabel.isBezeled = false
@@ -2611,7 +2614,7 @@ final class AppKitSectionHeaderView: NSView {
     }
 
     func setTitle(_ title: String) {
-        titleLabel.stringValue = title
+        LowercaseUI.setText(titleLabel, title)
         needsLayout = true
     }
 

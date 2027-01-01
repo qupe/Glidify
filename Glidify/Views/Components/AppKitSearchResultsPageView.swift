@@ -1151,10 +1151,10 @@ private final class AppKitSearchCardView: NSView {
         let tFont = NSFont.systemFont(ofSize: 13 * s, weight: .semibold)
         let sFont = NSFont.systemFont(ofSize: 11.5 * s, weight: .regular)
         titleLabel.font = tFont
-        titleLabel.stringValue = item.title
+        LowercaseUI.setText(titleLabel, item.title)
         titleLabel.alignment = circular ? .center : .left
         subtitleLabel.font = sFont
-        subtitleLabel.stringValue = item.subtitle
+        LowercaseUI.setText(subtitleLabel, item.subtitle)
         subtitleLabel.alignment = circular ? .center : .left
         subtitleLabel.isHidden = circular || item.subtitle.isEmpty
         cachedTitleH = ceil(tFont.boundingRectForFont.height)
