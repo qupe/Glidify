@@ -30,7 +30,7 @@ struct DevicesBarPopoverView: View {
     private static let headerHeight: CGFloat = 48
     private static let emptyBodyHeight: CGFloat = 104
     private static let soloistRowHeight: CGFloat = 44
-    private static let jamRowHeight: CGFloat = 48
+    private static let jamRowHeight: CGFloat = 52
     private static let bottomPadding: CGFloat = 14
 
     static func preferredHeight(deviceCount: Int, soloistIsSetUp: Bool, hasJamStrip: Bool = true) -> CGFloat {
@@ -209,8 +209,8 @@ struct DevicesBarPopoverView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 38)
+                .padding(.horizontal, 12)
+                .frame(height: 40)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -225,12 +225,12 @@ struct DevicesBarPopoverView: View {
                 .animation(reduceMotion ? nil : MotionTokens.hover, value: isHoveringJamRow)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else {
-                HStack(spacing: 6) {
-                    SettingsCapsuleButton(
-                        "jam.action.start",
+                HStack(spacing: 8) {
+                    DevicePopoverJamButton(
+                        title: String(localized: "jam.action.start"),
                         systemImage: "person.2.fill",
-                        role: .primary,
-                        size: .regular,
+                        emphasized: true,
+                        isEnabled: !jamService.isMutating,
                     ) {
                         onDismiss()
                         Task { @MainActor in
@@ -238,18 +238,16 @@ struct DevicesBarPopoverView: View {
                             onOpenFullPage()
                         }
                     }
-                    .disabled(jamService.isMutating)
 
-                    SettingsCapsuleButton(
-                        "jam.action.join_short",
+                    DevicePopoverJamButton(
+                        title: String(localized: "jam.action.join_short"),
                         systemImage: "link",
-                        role: .secondary,
-                        size: .regular,
+                        emphasized: false,
+                        isEnabled: !jamService.isMutating,
                     ) {
                         onDismiss()
                         jamService.presentJoinSheet()
                     }
-                    .disabled(jamService.isMutating)
                 }
                 .frame(maxWidth: .infinity)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -402,6 +400,58 @@ private struct DevicePopoverRow: View {
         .onHover { isHovering = $0 }
         .animation(MotionTokens.hover, value: isHovering)
         .animation(MotionTokens.pill, value: device.isActive)
+    }
+}
+
+private struct DevicePopoverJamButton: View {
+    let title: String
+    let systemImage: String
+    let emphasized: Bool
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let ink: Color = isDark ? .white : .black
+        let fillOpacity: Double = emphasized
+            ? (!isEnabled ? 0.05 : (isHovering ? (isDark ? 0.26 : 0.16) : (isDark ? 0.19 : 0.11)))
+            : (isHovering ? (isDark ? 0.16 : 0.09) : (isDark ? 0.09 : 0.05))
+        let strokeOpacity: Double = emphasized
+            ? (!isEnabled ? 0.08 : (isHovering ? (isDark ? 0.34 : 0.20) : (isDark ? 0.24 : 0.14)))
+            : (isHovering ? (isDark ? 0.22 : 0.14) : (isDark ? 0.12 : 0.08))
+        let fgOpacity: Double = !isEnabled ? 0.34 : (isHovering ? 1.0 : (emphasized ? 0.96 : 0.84))
+
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(ink.opacity(fgOpacity))
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .background {
+                Capsule()
+                    .fill(ink.opacity(fillOpacity))
+                    .overlay(Capsule().strokeBorder(ink.opacity(strokeOpacity), lineWidth: 0.75))
+            }
+            .liquidGlassInteractiveOverlay(enabled: emphasized && isEnabled)
+            .contentShape(.capsule)
+            .scaleEffect(!reduceMotion && isHovering && isEnabled ? 1.025 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .focusEffectDisabled()
+        .disabled(!isEnabled)
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : MotionTokens.hover, value: isHovering)
     }
 }
 

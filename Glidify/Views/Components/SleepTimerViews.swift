@@ -602,7 +602,9 @@ private extension View {
             )
         }
     }
+}
 
+extension View {
     @ViewBuilder
     func liquidGlassInteractiveOverlay(enabled: Bool) -> some View {
         if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI, enabled {
