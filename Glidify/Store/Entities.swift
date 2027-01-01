@@ -279,6 +279,8 @@ struct PlaylistItem: Identifiable, Hashable, Encodable {
     /// Stable per occurrence, assigned by Spotify.
     let uid: String
     let trackId: String
+    /// When this occurrence was added to the playlist, if reported by Spotify.
+    var addedAt: Date? = nil
 
     /// `Identifiable` on the uid rather than the track: two rows for the same song are two
     /// rows, and a `ForEach` keyed by track id would treat them as one.

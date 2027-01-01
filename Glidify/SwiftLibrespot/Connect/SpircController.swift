@@ -7,6 +7,9 @@
 
 import Combine
 import Foundation
+import OSLog
+
+nonisolated private let spircLogger = Logger(subsystem: "com.qupe.Glidify", category: "Spirc")
 
 /// SPIRC controller for Spotify Connect protocol.
 ///
@@ -85,6 +88,7 @@ public actor SpircController {
             try await registerDevice()
         } catch {
             debugLog("SpircController", "Registration failed (continuing): \(error)")
+            spircLogger.error("SPIRC registration failed: \(String(describing: error), privacy: .public)")
         }
 
         startHeartbeat()
@@ -146,6 +150,7 @@ public actor SpircController {
             }
         } catch {
             debugLog("SpircController", "PutState failed: \(error)")
+            spircLogger.error("PutState failed: \(String(describing: error), privacy: .public)")
         }
     }
 

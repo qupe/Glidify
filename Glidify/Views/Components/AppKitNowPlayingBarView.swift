@@ -381,6 +381,32 @@ final class AppKitNowPlayingBarView: NSView {
         centerGroup.addSubview(timeLabel)
 
         seekSlider.setAccessibilityLabel(String(localized: "now_playing.position"))
+        seekSlider.glidesOnTrackClick = true
+        seekSlider.onTrackClick = { [weak self] target in
+            guard let self else { return }
+            let durationMs = Double(self.playbackViewModel.displayedDurationMs ?? 0)
+            guard durationMs > 0 else { return }
+            let liveMs = Double(self.playbackViewModel.interpolatedPositionMs)
+            let liveFrac = min(1, max(0, liveMs / durationMs))
+            let startMs = self.activeRewindEvent?.fraction(at: CACurrentMediaTime(), liveFraction: liveFrac)
+                .map { $0 * durationMs } ?? liveMs
+            let clamped = max(0, min(durationMs, target))
+            guard abs(clamped - startMs) > 80 else { return }
+            self.dragPositionMs = clamped
+            self.isSeeking = false
+            self.playbackViewModel.seek(
+                to: UInt32(clamped),
+                animate: true,
+                animateFromMs: startMs,
+                immediate: true,
+            )
+            if let evt = self.playbackViewModel.seekRewindEvent, evt.id != self.lastHandledRewindEventId {
+                self.lastHandledRewindEventId = evt.id
+                self.activeRewindEvent = evt
+                self.startSeekRewindIfNeeded()
+            }
+            self.updateTimeLabelIfNeeded(shownMs: clamped, durationMs: durationMs)
+        }
         seekSlider.onHoverChanged = { [weak self] hovering in
             guard let self else { return }
             self.isHoveringSeek = hovering
@@ -390,6 +416,9 @@ final class AppKitNowPlayingBarView: NSView {
             guard let self else { return }
             if editing {
                 self.stopSeekRewind()
+                if let evt = self.playbackViewModel.seekRewindEvent {
+                    self.lastHandledRewindEventId = evt.id
+                }
                 let startMs = Double(self.playbackViewModel.interpolatedPositionMs)
                 self.seekEditStartedAt = CACurrentMediaTime()
                 self.seekEditStartMs = startMs
@@ -397,11 +426,8 @@ final class AppKitNowPlayingBarView: NSView {
                 self.isSeeking = true
             } else {
                 let target = UInt32(max(0, self.dragPositionMs))
-                let dur = max(1, Double(self.playbackViewModel.displayedDurationMs ?? 0))
-                let isQuickClick = (CACurrentMediaTime() - self.seekEditStartedAt) < 0.22
-                    && abs(self.dragPositionMs - self.seekEditStartMs) / dur > 0.015
                 self.isSeeking = false
-                self.playbackViewModel.seek(to: target, animate: isQuickClick)
+                self.playbackViewModel.seek(to: target, animate: false, immediate: true)
             }
             self.restartProgressTimerIfNeeded()
             self.updateProgressUI()
@@ -410,7 +436,7 @@ final class AppKitNowPlayingBarView: NSView {
             guard let self else { return }
             self.dragPositionMs = newValue
             if !self.isSeeking {
-                self.playbackViewModel.seek(to: UInt32(max(0, newValue)), animate: true)
+                self.playbackViewModel.seek(to: UInt32(max(0, newValue)), animate: true, immediate: true)
             }
             self.updateProgressUI()
         }
@@ -1030,6 +1056,8 @@ final class AppKitNowPlayingBarView: NSView {
             }
         }
 
+        let wasErrorHidden = errorLabel.isHidden
+        let wasTitleHidden = titleLabel.isHidden
         if let message = vm.errorMessage, !message.isEmpty {
             currentErrorText = message
             errorLabel.stringValue = message
@@ -1037,6 +1065,9 @@ final class AppKitNowPlayingBarView: NSView {
             titleLabel.isHidden = true
             artistLabel.isHidden = true
             timeLabel.isHidden = true
+            if wasErrorHidden {
+                needsLayout = true
+            }
         } else {
             currentErrorText = nil
             dismissErrorPopover()
@@ -1044,6 +1075,10 @@ final class AppKitNowPlayingBarView: NSView {
             titleLabel.isHidden = (track == nil)
             artistLabel.isHidden = (track == nil)
             timeLabel.isHidden = (track == nil || (fit != .everything && fit != .noVolume))
+            if !wasErrorHidden || titleLabel.isHidden != wasTitleHidden {
+                needsLayout = true
+                updateProgressUI()
+            }
             if let track {
                 let nextTrackKey = "\(track.name)|\(track.artistName)"
                 let shouldAnimateText = (lastDisplayedTrackKey != nil && lastDisplayedTrackKey != nextTrackKey)
@@ -1149,6 +1184,7 @@ final class AppKitNowPlayingBarView: NSView {
                 volumeSlider.setRangeAndValue(min: 0, max: 100, value: displayedVol)
                 volumeIcon.setVolume(displayedVol)
             } else {
+                activeVolumeGlideEvent = nil
                 volumeSlider.setRangeAndValue(min: 0, max: 100, value: vol)
                 volumeIcon.setVolume(vol)
             }

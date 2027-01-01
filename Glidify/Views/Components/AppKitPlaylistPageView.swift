@@ -117,10 +117,16 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         columnHeaderView.onSortClick = { [weak self] col in
             guard let self else { return }
             if self.sortColumn == col {
-                self.sortAscending.toggle()
+                if col == .added && self.sortAscending {
+                    // Cycle: newest first -> oldest first -> default playlist order
+                    self.sortColumn = .number
+                    self.sortAscending = true
+                } else {
+                    self.sortAscending.toggle()
+                }
             } else {
                 self.sortColumn = col
-                self.sortAscending = true
+                self.sortAscending = (col != .added && col != .plays)
             }
             self.recomputeSortedRows()
             self.refresh(forceReload: true)
@@ -567,7 +573,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
             isDark: isDark,
         ))
         columnHeaderView.configure(
-            columns: [.number, .album],
+            columns: [.number, .album, .added],
             sortable: true,
             sortColumn: sortColumn,
             sortAscending: sortAscending,
@@ -588,7 +594,13 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         }
 
         let newRawRows = paired.enumerated().map { idx, pair in
-            TrackTableRow(id: pair.0.uid, number: idx + 1, track: pair.1, itemUid: pair.0.uid)
+            TrackTableRow(
+                id: pair.0.uid,
+                number: idx + 1,
+                track: pair.1,
+                addedAt: pair.0.addedAt,
+                itemUid: pair.0.uid,
+            )
         }
         let nextRev = computeRowsRevision(playlistId: id, rows: newRawRows)
         let rowsChanged = forceReload || nextRev != rowsRevision || lastLoadedPlaylistId != id
@@ -664,7 +676,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
         AppKitTrackTableRepresentable(
             rows: rows,
             rowsRevision: rowsRevision,
-            columns: [.number, .album],
+            columns: [.number, .album, .added],
             currentSection: .playlists,
             selectionId: playlistId,
             sortable: true,
@@ -765,6 +777,7 @@ final class AppKitPlaylistPageView: NSView, AppKitScrollHostedPage {
                 let r = list[i]
                 hasher.combine(r.id)
                 hasher.combine(r.number)
+                hasher.combine(r.addedAt)
                 hasher.combine(r.track.playCount)
                 hasher.combine(r.track.isPlayable)
                 i += step

@@ -1269,7 +1269,7 @@ private struct MenuBarPopoverView: View {
                 state.palette = resolvedPalette
                 state.loadedKey = key
             }
-            CurrentTrackVisualCache.store(image: swiftImg, palette: resolvedPalette, key: key)
+            CurrentTrackVisualCache.store(image: swiftImg, palette: resolvedPalette, key: url.absoluteString)
         } else if let cached = CurrentTrackVisualCache.cachedVisual(for: images, scale: displayScale) {
             withAnimation(state.isPopoverVisible ? .easeInOut(duration: 0.42) : nil) {
                 state.artworkImage = cached.image

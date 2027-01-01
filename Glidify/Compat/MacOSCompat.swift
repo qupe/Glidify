@@ -210,24 +210,41 @@ func glidifyObserve<T: Sendable>(
             cancelled.set(true)
         }
 
-        @MainActor
-        func trackNext() {
-            guard !cancelled.get() else {
-                continuation.finish()
-                return
-            }
-            let value = withObservationTracking {
-                getter()
-            } onChange: {
-                Task { @MainActor in
-                    guard !cancelled.get() else { return }
-                    trackNext()
-                }
-            }
-            continuation.yield(value)
-        }
+        let tracker = GlidifyObservationTracker(getter: getter, continuation: continuation, cancelled: cancelled)
+        tracker.trackNext()
+    }
+}
 
-        trackNext()
+@MainActor
+private final class GlidifyObservationTracker<T: Sendable> {
+    let getter: @MainActor () -> T
+    let continuation: AsyncStream<T>.Continuation
+    let cancelled: OSAllocatedLockBox
+
+    init(
+        getter: @escaping @MainActor () -> T,
+        continuation: AsyncStream<T>.Continuation,
+        cancelled: OSAllocatedLockBox,
+    ) {
+        self.getter = getter
+        self.continuation = continuation
+        self.cancelled = cancelled
+    }
+
+    func trackNext() {
+        guard !cancelled.get() else {
+            continuation.finish()
+            return
+        }
+        let value = withObservationTracking {
+            getter()
+        } onChange: {
+            Task { @MainActor in
+                guard !self.cancelled.get() else { return }
+                self.trackNext()
+            }
+        }
+        continuation.yield(value)
     }
 }
 

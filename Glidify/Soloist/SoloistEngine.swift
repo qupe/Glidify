@@ -7,6 +7,9 @@
 
 import Darwin
 import Foundation
+import OSLog
+
+private let soloistLogger = Logger(subsystem: "com.qupe.Glidify", category: "Soloist")
 
 /// Spotify's Soloist, run as a child process, is this Mac's player, once the user has set it up
 /// with a key. There is no other: nothing plays on this Mac without it.
@@ -85,6 +88,8 @@ final class SoloistEngine {
 
     /// Whether Soloist itself currently reports being the active Spotify Connect device.
     private(set) var isActiveDevice = false
+    private(set) var reportedPlaybackStatus: String?
+    private(set) var reportedTrackUri: String?
 
     private static let lastVolumeKey = "soloistLastVolumePercent"
 
@@ -341,6 +346,7 @@ final class SoloistEngine {
         try process.run()
         self.process = process
         debugLog("Soloist", "Started pid \(process.processIdentifier)")
+        soloistLogger.info("Started Soloist pid=\(process.processIdentifier, privacy: .public) initialVolume=\(initialVolume, privacy: .public)")
     }
 
     /// Restarts a child that ended on its own; one `stop()` ended is no longer `process`. Exit
@@ -352,6 +358,9 @@ final class SoloistEngine {
         socket?.cancel()
         socket = nil
         wsPort = nil
+        isActiveDevice = false
+        reportedPlaybackStatus = nil
+        reportedTrackUri = nil
         stopZeroconf()
         AudioSettingsController.shared.pushToEngine()
 
@@ -379,6 +388,9 @@ final class SoloistEngine {
         socket?.cancel()
         socket = nil
         wsPort = nil
+        isActiveDevice = false
+        reportedPlaybackStatus = nil
+        reportedTrackUri = nil
         stopZeroconf()
         playsOnWhenReady = false
         AudioFXEngine.shared.shutdown()
@@ -543,18 +555,41 @@ final class SoloistEngine {
 
     private func listen(to socket: URLSessionWebSocketTask) async {
         while let message = try? await socket.receive() {
-            guard case let .string(text) = message,
-                  let event = try? JSONDecoder().decode(SoloistEvent.self, from: Data(text.utf8))
-            else { continue }
-            apply(event)
+            guard case let .string(text) = message else { continue }
+            let data = Data(text.utf8)
+            if let diag = try? JSONDecoder().decode(SoloistDiagnosticEvent.self, from: data) {
+                logDiagnostic(diag)
+            }
+            if let event = try? JSONDecoder().decode(SoloistEvent.self, from: data) {
+                apply(event)
+            }
         }
         debugLog("Soloist", "Socket closed")
+        soloistLogger.warning("Soloist WebSocket closed while process running=\(self.process?.isRunning == true, privacy: .public)")
+    }
+
+    private func logDiagnostic(_ diag: SoloistDiagnosticEvent) {
+        if let err = diag.error, !err.isEmpty {
+            soloistLogger.error("Soloist WS error: \(err, privacy: .public)")
+        }
+        if diag.type == "playback_state" {
+            let nextStatus = diag.status
+            let nextUri = diag.item?.uri
+            if nextStatus != reportedPlaybackStatus || (nextStatus == "idle" && nextUri != reportedTrackUri) {
+                reportedPlaybackStatus = nextStatus
+                reportedTrackUri = nextUri
+                soloistLogger.info(
+                    "Soloist playback_state status=\(nextStatus ?? "nil", privacy: .public) hasItem=\(!(nextUri ?? "").isEmpty, privacy: .public) posMs=\(diag.position?.positionMs ?? -1, privacy: .public) speed=\(diag.position?.speed ?? -1, privacy: .public) active=\(diag.isActive ?? false, privacy: .public) vol=\(diag.volume ?? -1, privacy: .public)",
+                )
+            }
+        }
     }
 
     func apply(_ event: SoloistEvent) {
         if let volume = event.volume {
             let clamped = min(max(volume, 0), 100)
             currentVolumePercent = clamped
+            lastSentVolumePercent = clamped
             UserDefaults.standard.set(clamped, forKey: Self.lastVolumeKey)
         }
         if let isActive = event.isActive {
@@ -570,6 +605,7 @@ final class SoloistEngine {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         status = loggedIn ? .ready : .waitingForPairing
+        soloistLogger.info("Soloist auth_state logged_in=\(loggedIn, privacy: .public) active=\(self.isActiveDevice, privacy: .public)")
         if loggedIn {
             restartsInARow = 0
             stopZeroconf()
@@ -699,8 +735,13 @@ final class SoloistEngine {
         UserDefaults.standard.set(clamped, forKey: Self.lastVolumeKey)
         guard (force || clamped != lastSentVolumePercent), let socket, status == .ready else { return }
         lastSentVolumePercent = clamped
-        Task {
-            try? await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))
+        Task { [weak self] in
+            do {
+                try await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))
+            } catch {
+                self?.lastSentVolumePercent = nil
+                soloistLogger.error("Soloist set_volume(\(clamped, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -709,8 +750,13 @@ final class SoloistEngine {
         let clamped = min(max(percent, 0), 100)
         guard clamped != lastSentVolumePercent, let socket, status == .ready else { return }
         lastSentVolumePercent = clamped
-        Task {
-            try? await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))
+        Task { [weak self] in
+            do {
+                try await socket.send(.string("{\"type\":\"command\",\"command\":\"set_volume\",\"volume\":\(clamped)}"))
+            } catch {
+                self?.lastSentVolumePercent = nil
+                soloistLogger.error("Soloist sendVolumeStep(\(clamped, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -787,5 +833,39 @@ nonisolated struct SoloistEvent: Decodable, Equatable {
         case loggedIn = "logged_in"
         case volume
         case isActive = "is_active"
+    }
+}
+
+private nonisolated struct SoloistDiagnosticEvent: Decodable {
+    struct Item: Decodable {
+        let uri: String?
+    }
+
+    struct Position: Decodable {
+        let positionMs: Int?
+        let speed: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case positionMs = "position_ms"
+            case speed
+        }
+    }
+
+    let type: String?
+    let status: String?
+    let item: Item?
+    let position: Position?
+    let volume: Int?
+    let isActive: Bool?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case status
+        case item
+        case position
+        case volume
+        case isActive = "is_active"
+        case error
     }
 }

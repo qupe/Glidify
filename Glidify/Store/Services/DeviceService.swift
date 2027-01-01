@@ -6,6 +6,9 @@
 //
 
 import Foundation
+import OSLog
+
+private let connectLogger = Logger(subsystem: "com.qupe.Glidify", category: "Connect")
 
 /// Transfers playback between Connect devices.
 ///
@@ -64,9 +67,10 @@ final class DeviceService {
     }
 
     private func performTransfer(to device: Device, generation myGen: UInt64) async -> Bool {
-        let previousActiveDeviceId = player.activeDeviceId
+        let previousActiveDeviceId = player.lastReportedActiveDeviceId ?? player.activeDeviceId
         let revisionBeforeTransfer = player.clusterRevision
-        player.setActiveDevice(device.id)
+        player.setActiveDevice(device.id, holdSeconds: 3.2)
+        connectLogger.info("Transfer start type=\(device.type, privacy: .public) name=\(device.name, privacy: .private) rev=\(revisionBeforeTransfer, privacy: .public)")
 
         let accepted = await transfer(to: device.id)
         guard transferGeneration == myGen else { return accepted }
@@ -83,12 +87,19 @@ final class DeviceService {
 
         // HTTP rejected outright — retry once right away before rolling back.
         debugLog("DeviceService", "Transfer to \(device.name) rejected by HTTP, retrying once")
+        connectLogger.warning("Transfer HTTP rejected type=\(device.type, privacy: .public) name=\(device.name, privacy: .private); retrying once")
         try? await Task.sleep(for: .milliseconds(250))
         guard transferGeneration == myGen,
               player.devices.contains(where: { $0.id == device.id })
         else { return false }
 
-        player.setActiveDevice(device.id)
+        if player.clusterRevision > revisionBeforeTransfer && player.lastReportedActiveDeviceId == device.id {
+            player.setActiveDevice(device.id)
+            connectLogger.info("Transfer confirmed during retry wait type=\(device.type, privacy: .public)")
+            return true
+        }
+
+        player.setActiveDevice(device.id, holdSeconds: 3.2)
         let retryAccepted = await transfer(to: device.id)
         guard transferGeneration == myGen else { return retryAccepted }
 
@@ -96,14 +107,17 @@ final class DeviceService {
             startBackgroundConfirmation(
                 device: device,
                 previousActiveDeviceId: previousActiveDeviceId,
-                revisionBeforeTransfer: player.clusterRevision,
+                revisionBeforeTransfer: revisionBeforeTransfer,
                 generation: myGen,
             )
             return true
         }
 
+        connectLogger.error("Transfer retry rejected type=\(device.type, privacy: .public) name=\(device.name, privacy: .private); restoring previous device")
         if player.clusterRevision == revisionBeforeTransfer, player.activeDeviceId == device.id {
             player.setActiveDevice(previousActiveDeviceId)
+        } else if player.activeDeviceId == device.id {
+            player.setActiveDevice(player.lastReportedActiveDeviceId ?? previousActiveDeviceId)
         }
         return false
     }
@@ -118,18 +132,20 @@ final class DeviceService {
         confirmTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var lastKnownRealActiveId = previousActiveDeviceId
-            // Normal Connect handoffs push a cluster update in ~250-400 ms after POST1;
-            // retrying at 0.55 s catches dropped first wake-ups without stalling healthy transfers.
+            let isSoloistTarget = (device.id == SoloistEngine.shared.readyDeviceId)
+            // Allow enough time (~2.5s) for waking remote PCs/devices (incl. over VPN) and for
+            // Soloist AUHAL initialization (~1.1-1.5s) before issuing a second wake-up POST.
             let outcome = await self.waitForClusterConfirmation(
                 deviceId: device.id,
                 afterRevision: revisionBeforeTransfer,
-                timeoutSeconds: 0.55,
+                timeoutSeconds: 2.5,
                 generation: myGen,
                 onClusterActiveId: { lastKnownRealActiveId = $0 },
             )
             switch outcome {
             case .confirmed:
                 debugLog("DeviceService", "Transfer to \(device.name) confirmed by cluster")
+                connectLogger.info("Transfer confirmed type=\(device.type, privacy: .public)")
                 return
             case .superseded:
                 return
@@ -137,9 +153,32 @@ final class DeviceService {
                 guard self.transferGeneration == myGen,
                       self.player.devices.contains(where: { $0.id == device.id })
                 else { return }
-                debugLog("DeviceService", "Transfer to \(device.name) unconfirmed after 0.55s, retrying silently")
+                // Avoid firing a duplicate transfer POST at Soloist while it already reports
+                // active locally — Spotify rejects redundant transfers with 403 playback_error.
+                if outcome == .unconfirmed, isSoloistTarget, SoloistEngine.shared.isActiveDevice {
+                    connectLogger.info("Transfer awaiting cluster while Soloist is already active locally; skipping duplicate retry")
+                    let graceOutcome = await self.waitForClusterConfirmation(
+                        deviceId: device.id,
+                        afterRevision: revisionBeforeTransfer,
+                        timeoutSeconds: 2.5,
+                        generation: myGen,
+                        onClusterActiveId: { lastKnownRealActiveId = $0 },
+                    )
+                    if graceOutcome == .confirmed || graceOutcome == .superseded {
+                        if graceOutcome == .confirmed {
+                            connectLogger.info("Transfer confirmed during Soloist grace wait")
+                        }
+                        return
+                    }
+                    if graceOutcome == .unconfirmed, SoloistEngine.shared.isActiveDevice {
+                        connectLogger.info("Keeping Soloist active locally despite silent cluster")
+                        return
+                    }
+                }
+                debugLog("DeviceService", "Transfer to \(device.name) unconfirmed after 2.5s, retrying silently")
+                connectLogger.warning("Transfer unconfirmed after 2.5s type=\(device.type, privacy: .public) outcome=\(String(describing: outcome), privacy: .public); retrying silently")
                 let revBeforeRetry = self.player.clusterRevision
-                self.player.setActiveDevice(device.id)
+                self.player.setActiveDevice(device.id, holdSeconds: 4.0)
                 let retryOK = await self.transfer(to: device.id)
                 guard self.transferGeneration == myGen else { return }
                 if retryOK {
@@ -151,11 +190,19 @@ final class DeviceService {
                         onClusterActiveId: { lastKnownRealActiveId = $0 },
                     )
                     if retryOutcome == .confirmed || retryOutcome == .superseded {
+                        if retryOutcome == .confirmed {
+                            connectLogger.info("Transfer confirmed on retry type=\(device.type, privacy: .public)")
+                        }
                         return
                     }
                 }
                 guard self.transferGeneration == myGen else { return }
+                if isSoloistTarget, SoloistEngine.shared.isActiveDevice, self.player.clusterRevision == revisionBeforeTransfer {
+                    connectLogger.warning("Keeping Soloist active after failed retry because Soloist reports is_active=true")
+                    return
+                }
                 let restoreId = self.player.clusterRevision > revisionBeforeTransfer ? lastKnownRealActiveId : previousActiveDeviceId
+                connectLogger.error("Transfer failed after retry type=\(device.type, privacy: .public); reverting active device")
                 if self.player.activeDeviceId == device.id {
                     self.player.setActiveDevice(restoreId)
                 }
@@ -180,15 +227,14 @@ final class DeviceService {
             let curRev = player.clusterRevision
             if curRev > lastSeenRev {
                 lastSeenRev = curRev
-                let active = player.activeDeviceId
+                let active = player.lastReportedActiveDeviceId ?? player.activeDeviceId
                 if active == deviceId {
                     return .confirmed
                 }
-                // Keep waiting until deadline rather than aborting and restarting the handshake
-                // on a stale heartbeat that was already in flight before the remote device took over.
+                // Keep holding the optimistic selection in PlayerModel until deadline rather than
+                // bouncing back to the stale heartbeat device and forcing another write.
                 sawDifferentClusterActive = true
                 onClusterActiveId(active)
-                player.setActiveDevice(deviceId)
             }
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0 { break }
@@ -198,7 +244,9 @@ final class DeviceService {
         if transferGeneration != myGen {
             return .superseded
         }
-        if player.activeDeviceId == deviceId && player.clusterRevision > afterRevision && !sawDifferentClusterActive {
+        if player.clusterRevision > afterRevision,
+           (player.lastReportedActiveDeviceId ?? player.activeDeviceId) == deviceId
+        {
             return .confirmed
         }
         return sawDifferentClusterActive ? .rejectedByCluster : .unconfirmed
@@ -224,6 +272,7 @@ final class DeviceService {
             return true
         } catch {
             debugLog("DeviceService", "Transfer to \(deviceId) failed: \(error.localizedDescription)")
+            connectLogger.error("Transfer POST failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }

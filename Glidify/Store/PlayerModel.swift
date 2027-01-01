@@ -39,12 +39,24 @@ final class PlayerModel {
     private(set) var queueEntries = Queue(nil)
 
     /// The active Connect device, or nil while none is. A transfer sets it ahead
-    /// of the cluster; see `setActiveDevice(_:)`.
+    /// of the cluster; see `setActiveDevice(_:holdSeconds:)`.
     private(set) var activeDeviceId: String?
+
+    /// The last active device reported verbatim by the cluster, even while an
+    /// optimistic transfer hold keeps `activeDeviceId` pinned in the UI.
+    private(set) var lastReportedActiveDeviceId: String?
 
     /// The cluster report last applied. A transfer compares it before and after,
     /// to tell whether one landed while it waited.
     private(set) var clusterRevision = 0
+
+    /// Holds an optimistic Connect device transfer briefly so stale heartbeats
+    /// never bounce the UI back to the old device for a few milliseconds.
+    private var pendingActiveDevice: (id: String?, expiresAt: Double)?
+
+    /// Fired synchronously whenever `activeDeviceId` or its reported volume changes,
+    /// so `PlaybackViewModel` can emit a volume glide *before* UI observers snap the slider.
+    var onActiveDeviceTransition: ((_ previousDeviceId: String?, _ previousVolume: Double?, _ nextDeviceId: String?, _ nextVolume: Double?) -> Void)?
 
     /// Guards an optimistic queue reorder against stale pre-reorder cluster echoes
     /// so rows never bounce back and forth during the Spotify Connect round-trip.
@@ -125,27 +137,50 @@ final class PlayerModel {
                 commitQueueWithPartialGuard(snapshot.queue)
             }
         }
+        let prevActiveId = activeDeviceId
+        let prevActiveVol = activeDevice?.volumePercent.map { Double($0) / 100 }
         if snapshot.devices != reportedDevices {
             reportedDevices = snapshot.devices
         }
-        // Every cluster report overrules a transfer's guess, including one that
-        // names the device it named before: a transfer the target never took up
-        // leaves the cluster where it was, and snapshots that arrive while the
-        // main actor is busy are coalesced, so a report and its reversal can
-        // come as one. A snapshot about something else leaves the guess alone.
         if snapshot.clusterRevision != clusterRevision {
             clusterRevision = snapshot.clusterRevision
             let reported = snapshot.activeDeviceId.isEmpty ? nil : snapshot.activeDeviceId
-            if reported != activeDeviceId {
+            lastReportedActiveDeviceId = reported
+            if let pending = pendingActiveDevice {
+                let now = ProcessInfo.processInfo.systemUptime
+                if reported == pending.id || now >= pending.expiresAt {
+                    pendingActiveDevice = nil
+                    if reported != activeDeviceId {
+                        activeDeviceId = reported
+                    }
+                }
+            } else if reported != activeDeviceId {
                 activeDeviceId = reported
             }
+        }
+        let nextActiveId = activeDeviceId
+        let nextActiveVol = activeDevice?.volumePercent.map { Double($0) / 100 }
+        if nextActiveId != prevActiveId || nextActiveVol != prevActiveVol {
+            onActiveDeviceTransition?(prevActiveId, prevActiveVol, nextActiveId, nextActiveVol)
         }
     }
 
     /// Marks a device active ahead of the cluster, so a transfer shows at once.
-    /// The next cluster report replaces it.
-    func setActiveDevice(_ deviceId: String?) {
+    /// When `holdSeconds > 0`, stale cluster reports naming a different device
+    /// are ignored for UI display until the target confirms or the hold expires.
+    func setActiveDevice(_ deviceId: String?, holdSeconds: Double = 0) {
+        let prevActiveId = activeDeviceId
+        let prevActiveVol = activeDevice?.volumePercent.map { Double($0) / 100 }
+        if holdSeconds > 0 {
+            pendingActiveDevice = (id: deviceId, expiresAt: ProcessInfo.processInfo.systemUptime + holdSeconds)
+        } else {
+            pendingActiveDevice = nil
+        }
         activeDeviceId = deviceId
+        let nextActiveVol = activeDevice?.volumePercent.map { Double($0) / 100 }
+        if deviceId != prevActiveId || nextActiveVol != prevActiveVol {
+            onActiveDeviceTransition?(prevActiveId, prevActiveVol, deviceId, nextActiveVol)
+        }
     }
 
     /// Optimistically replaces the displayed queue during drag-and-drop reorder;

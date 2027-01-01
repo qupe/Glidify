@@ -281,17 +281,34 @@ final class AppUpdater {
                 !release.draft && (includeExp || !release.prerelease)
             }
 
+            let hinted = eligible
+                .filter { gh in
+                    Self.shouldFetchManifest(
+                        tag: gh.tagName,
+                        assetNames: gh.assets.map(\.name),
+                        currentVersion: Self.currentVersion,
+                        currentBuild: Self.currentBuild,
+                    )
+                }
+                .sorted { lhs, rhs in
+                    let lh = Self.parseReleaseHint(tag: lhs.tagName, assetNames: lhs.assets.map(\.name))
+                    let rh = Self.parseReleaseHint(tag: rhs.tagName, assetNames: rhs.assets.map(\.name))
+                    if lh.build > 0 && rh.build > 0 && lh.build != rh.build {
+                        return lh.build > rh.build
+                    }
+                    let cmp = Self.compareVersions(lh.version, rh.version)
+                    if cmp != 0 { return cmp > 0 }
+                    return lh.build > rh.build
+                }
+
             var candidate: UpdateRelease?
-            for ghRelease in eligible {
+            for ghRelease in hinted {
                 let resolved = await resolveRelease(ghRelease)
                 if Self.isNewer(resolved, thanVersion: Self.currentVersion, build: Self.currentBuild) {
-                    if let existing = candidate {
-                        if Self.isNewer(resolved, thanVersion: existing.version, build: existing.build) {
-                            candidate = resolved
-                        }
-                    } else {
-                        candidate = resolved
-                    }
+                    candidate = resolved
+                    // Sorted newest-first by tag/asset build hint, so stop at the first verified hit
+                    // instead of downloading manifests for older releases.
+                    break
                 }
             }
 
@@ -660,6 +677,46 @@ final class AppUpdater {
             return false
         }
         return allowedDownloadHostSuffixes.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    nonisolated static func parseReleaseHint(tag: String, assetNames: [String]) -> (version: String, build: Int) {
+        let version = normalizedVersion(fromTag: tag)
+        if let build = extractBuildNumber(from: tag) {
+            return (version, build)
+        }
+        for name in assetNames {
+            if let build = extractBuildNumber(from: name) {
+                return (version, build)
+            }
+        }
+        return (version, 0)
+    }
+
+    nonisolated static func shouldFetchManifest(
+        tag: String,
+        assetNames: [String],
+        currentVersion: String,
+        currentBuild: Int,
+    ) -> Bool {
+        let hint = parseReleaseHint(tag: tag, assetNames: assetNames)
+        if hint.build > 0 && currentBuild > 0 && hint.build != currentBuild {
+            return hint.build > currentBuild
+        }
+        let cmp = compareVersions(hint.version, currentVersion)
+        if cmp != 0 {
+            return cmp > 0
+        }
+        // Same version: skip if build also matches; fall back to fetching only when build is absent.
+        return hint.build == 0
+    }
+
+    nonisolated private static func extractBuildNumber(from text: String) -> Int? {
+        guard let range = text.range(of: #"-b(\d+)(?:[^0-9]|$)"#, options: .regularExpression) else {
+            return nil
+        }
+        let match = String(text[range])
+        let digits = match.dropFirst(2).prefix { $0.isNumber }
+        return Int(digits)
     }
 
     nonisolated static func isNewer(_ release: UpdateRelease, thanVersion currentVersion: String, build currentBuild: Int) -> Bool {

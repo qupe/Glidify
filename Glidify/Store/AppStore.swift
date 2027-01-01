@@ -591,7 +591,7 @@ final class AppStore {
     /// `PlaylistService` refreshes after an add.
     func addTrackToPlaylist(_ trackId: String, playlistId: String) {
         playlists[playlistId]?.items.append(
-            PlaylistItem(uid: "local:\(UUID().uuidString)", trackId: trackId),
+            PlaylistItem(uid: "local:\(UUID().uuidString)", trackId: trackId, addedAt: Date()),
         )
         // Recalculate duration if we have the track
         if let track = tracks[trackId] {

@@ -532,8 +532,11 @@ final class PlaybackViewModel {
     }
 
     private var volumeGlideSeq: UInt64 = 0
-    /// Emitted when volume is stepped via keyboard shortcuts so sliders animate smoothly.
+    /// Emitted when volume is stepped via keyboard shortcuts or changes across Connect devices so sliders animate smoothly.
     private(set) var volumeGlideEvent: SeekRewindEvent?
+    private var lastDeviceSwitchAt: CFTimeInterval = 0
+    private var lastObservedDeviceId: String?
+    private var lastObservedVolume: Double?
 
     private func emitVolumeGlide(from: Double, to: Double, duration: CFTimeInterval = 0.30) {
         let clampedFrom = max(0, min(1, from))
@@ -630,7 +633,8 @@ final class PlaybackViewModel {
     private var volumeSubscription: AnyCancellable?
     private var volumeSyncTask: Task<Void, Never>?
     /// Subject for debouncing seek requests
-    private let seekSubject = PassthroughSubject<UInt32, Never>()
+    private let seekSubject = PassthroughSubject<(positionMs: UInt32, seq: UInt64), Never>()
+    private var latestSeekSeq: UInt64 = 0
     /// Subscription for debounced seek operations
     private var seekSubscription: AnyCancellable?
     /// The in-flight initialization or restart, so concurrent callers coalesce onto one
@@ -1555,6 +1559,7 @@ final class PlaybackViewModel {
 
     private func clearPendingSeek() {
         pendingSeekTargetMs = nil
+        pendingSeekFromMs = nil
         pendingSeekTrackUri = nil
     }
 
@@ -1582,13 +1587,27 @@ final class PlaybackViewModel {
         updateNowPlayingInfo()
     }
 
-    func seek(to positionMs: UInt32, animate: Bool = false) {
+    func seek(
+        to positionMs: UInt32,
+        animate: Bool = false,
+        animateFromMs: Double? = nil,
+        immediate: Bool = false,
+    ) {
         let prevDur = Double(displayedDurationMs ?? trackDurationMs)
-        let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
+        let currentLiveMs = Double(interpolatedPositionMs)
+        let visualFromMs = animateFromMs ?? currentLiveMs
+        let prevFrac = prevDur > 0 ? visualFromMs / prevDur : 0
         let targetFrac = prevDur > 0 ? Double(positionMs) / prevDur : 0
-        if animate, prevDur > 0, abs(targetFrac - prevFrac) > 0.015 {
-            emitSeekTransition(fromFraction: prevFrac, toFraction: targetFrac, duration: 0.30)
+        if animate, prevDur > 0, abs(targetFrac - prevFrac) > 0.004 {
+            emitSeekTransition(
+                fromFraction: prevFrac,
+                toFraction: targetFrac,
+                duration: 0.28,
+                tracksLiveFraction: true,
+            )
         }
+        latestSeekSeq &+= 1
+        let mySeekSeq = latestSeekSeq
         if activeSource == .local {
             clearPendingSeek()
             LocalAudioEngine.shared.seek(toMs: positionMs)
@@ -1596,17 +1615,22 @@ final class PlaybackViewModel {
             updateNowPlayingPosition()
             return
         }
-        // Record pending target so stale cluster echoes from before this seek (or from an earlier
-        // rapid click) never snap sliders backward before the latest seek lands.
+        // Record pending target and origin so stale cluster echoes from before this seek
+        // (even for short lyric taps within 1-2s) never snap sliders or lyrics backward.
+        pendingSeekFromMs = UInt32(max(0, min(Double(UInt32.max), currentLiveMs.rounded())))
         pendingSeekTargetMs = positionMs
         pendingSeekSetAt = Self.positionClockNow()
         pendingSeekTrackUri = currentTrackUri
-        // Update anchor immediately for smooth UI feedback during scrubbing
+        // Update anchor immediately for smooth UI feedback during scrubbing and lyric taps
         anchorPosition(positionMs, optimistic: true)
         updateNowPlayingPosition()
 
-        // Debounce the actual seek operation to avoid flooding the API with requests
-        seekSubject.send(positionMs)
+        if immediate {
+            performSeek(to: positionMs, seq: mySeekSeq)
+        } else {
+            // Debounce continuous scrubbing to avoid flooding the API with requests
+            seekSubject.send((positionMs: positionMs, seq: mySeekSeq))
+        }
     }
 
     /// Shifts playback position by `deltaSeconds` (clamped cleanly to `[0, duration]`).
@@ -2214,6 +2238,16 @@ final class PlaybackViewModel {
     /// The playback state is the cluster's, mirrored from whichever device plays, Soloist
     /// included: a pause from a phone arrives here exactly as one sent from this Mac.
     private func observePlayer() {
+        lastObservedDeviceId = player.activeDeviceId
+        lastObservedVolume = sliderVolume
+        player.onActiveDeviceTransition = { [weak self] prevId, prevVol, nextId, nextVol in
+            self?.handleDeviceVolumeTransition(
+                prevDeviceId: prevId,
+                prevReportedVol: prevVol,
+                nextDeviceId: nextId,
+                nextReportedVol: nextVol,
+            )
+        }
         Task { [weak self, player] in
             for await _ in glidifyObserve({ player.connection }) {
                 self?.adoptConnectedSession()
@@ -2224,30 +2258,34 @@ final class PlaybackViewModel {
                 self?.handlePlaybackStateUpdate(state)
             }
         }
-        Task { [weak self, player] in
-            var lastDeviceId: String?
-            var lastVolume: Double?
-            var hasInitial = false
-            for await (deviceId, _) in glidifyObserve({ (player.activeDeviceId, player.activeDevice?.volumePercent) }) {
-                guard let self else { break }
-                let nextVol = self.sliderVolume
-                if hasInitial, deviceId != lastDeviceId {
-                    self.cancelVolumeRamp()
-                }
-                if hasInitial,
-                   deviceId != lastDeviceId,
-                   !self.isUserDraggingVolume,
-                   let prevVol = lastVolume,
-                   abs(nextVol - prevVol) > 0.005
-                {
-                    let visualStart = self.volumeGlideEvent?.fraction(at: CACurrentMediaTime()) ?? prevVol
-                    self.emitVolumeGlide(from: visualStart, to: nextVol, duration: 0.28)
-                }
-                hasInitial = true
-                lastDeviceId = deviceId
-                lastVolume = nextVol
-            }
+    }
+
+    private func handleDeviceVolumeTransition(
+        prevDeviceId: String?,
+        prevReportedVol: Double?,
+        nextDeviceId: String?,
+        nextReportedVol: Double?,
+    ) {
+        let now = CACurrentMediaTime()
+        let nextVol = nextReportedVol ?? sliderVolume
+        let deviceChanged = (nextDeviceId != (lastObservedDeviceId ?? prevDeviceId))
+        if deviceChanged {
+            cancelVolumeRamp()
+            lastDeviceSwitchAt = now
         }
+        let withinSwitchWindow = (now - lastDeviceSwitchAt) < 2.0
+        let baselineVol = volumeGlideEvent?.fraction(at: now) ?? lastObservedVolume ?? prevReportedVol
+        let canGlideSameDevice = Date() >= draggedVolumeLockUntil
+        if !isUserDraggingVolume,
+           let fromVol = baselineVol,
+           (deviceChanged && abs(nextVol - fromVol) > 0.005)
+               || (canGlideSameDevice && withinSwitchWindow && abs(nextVol - fromVol) > 0.01)
+               || (canGlideSameDevice && abs(nextVol - fromVol) >= 0.08)
+        {
+            emitVolumeGlide(from: fromVol, to: nextVol, duration: 0.28)
+        }
+        lastObservedDeviceId = nextDeviceId
+        lastObservedVolume = nextVol
     }
 
     /// Takes a session the client brought up on its own as this model's, rather than
@@ -2293,14 +2331,14 @@ final class PlaybackViewModel {
     private func setupSeekSubscription() {
         seekSubscription = seekSubject
             .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
-            .sink { [weak self] positionMs in
-                self?.performSeek(to: positionMs)
+            .sink { [weak self] request in
+                self?.performSeek(to: request.positionMs, seq: request.seq)
             }
     }
 
-    /// Perform the actual seek operation (called after debouncing)
-    private func performSeek(to positionMs: UInt32) {
-        guard activeSource != .local else { return }
+    /// Perform the actual seek operation (immediately on discrete clicks/lyric taps, or debounced for scrubbing).
+    private func performSeek(to positionMs: UInt32, seq: UInt64) {
+        guard activeSource != .local, seq == latestSeekSeq else { return }
         let issued = sendTransportCommand(.seek(toMs: Int(positionMs)), promisesPosition: true)
 
         // seek(to:) already moved the anchor so scrubbing feels immediate. If the command
@@ -2392,6 +2430,7 @@ final class PlaybackViewModel {
             let anchor = positionAnchor(forPosition: state.positionMs, takenAt: state.timestampMs)
             let now = Self.positionClockNow()
             var shouldApplyAnchor = true
+            var wasConfirmingSeek = false
             if !trackChanged, let target = pendingSeekTargetMs, pendingSeekTrackUri == state.trackUri {
                 let age = max(0, now - pendingSeekSetAt)
                 let reportedNowMs = state.isPlaying
@@ -2400,8 +2439,19 @@ final class PlaybackViewModel {
                 let expectedMs = positionRuns
                     ? Double(target) + age * 1000.0
                     : Double(target)
-                if abs(reportedNowMs - expectedMs) <= 2500 || age >= 2.0 {
+                let distToExpected = abs(reportedNowMs - expectedMs)
+                let distToFrom = pendingSeekFromMs.map { from -> Double in
+                    let expectedFrom = positionRuns ? Double(from) + age * 1000.0 : Double(from)
+                    return abs(reportedNowMs - expectedFrom)
+                }
+                let isCloserToOldPosition = age < 1.8 && distToFrom != nil && (distToFrom! + 80.0 < distToExpected)
+                let isSmallBackwardSeekLag = age < 1.2
+                    && state.isPlaying
+                    && reportedNowMs < expectedMs - 120.0
+                    && (expectedMs - reportedNowMs) <= 900.0
+                if age >= 2.0 || (distToExpected <= 1500.0 && !isCloserToOldPosition && !isSmallBackwardSeekLag) {
                     clearPendingSeek()
+                    wasConfirmingSeek = true
                 } else {
                     shouldApplyAnchor = false
                     debugLog("PlaybackViewModel", "Ignoring stale position echo \(posMs)ms while seeking to \(target)ms (age=\(String(format: "%.2f", age))s)")
@@ -2419,13 +2469,14 @@ final class PlaybackViewModel {
                 if isPauseLatencyJitter {
                     anchorPosition(UInt32(max(0, prevPositionMs.rounded())))
                 } else {
-                    if !trackChanged, prevTrackUri != nil, prevDurationMs > 0 {
-                        let newLiveMs = state.isPlaying
-                            ? Double(posMs) + max(0, now - anchor.time) * 1000.0
-                            : Double(posMs)
-                        let deltaMs = newLiveMs - prevPositionMs
-                        let activeDurMs = Double(displayedDurationMs ?? trackDurationMs)
-                        if abs(deltaMs) >= 250, activeDurMs > 0 {
+                    let newLiveMs = state.isPlaying
+                        ? Double(posMs) + max(0, now - anchor.time) * 1000.0
+                        : Double(posMs)
+                    let deltaMs = newLiveMs - prevPositionMs
+                    let activeDurMs = Double(displayedDurationMs ?? trackDurationMs)
+                    if !trackChanged, prevTrackUri != nil, prevDurationMs > 0, activeDurMs > 0 {
+                        let minDeltaForGlide = wasConfirmingSeek ? 500.0 : 250.0
+                        if abs(deltaMs) >= minDeltaForGlide {
                             let prevFrac = prevPositionMs / prevDurationMs
                             let currentDisplayFrac = seekRewindEvent?.fraction(
                                 at: CACurrentMediaTime(),
@@ -2477,6 +2528,7 @@ final class PlaybackViewModel {
     /// Bumped whenever the playback anchor or seek position changes so popovers (e.g. menu bar)
     /// update live even while paused.
     private(set) var positionRevision: UInt64 = 0
+    private var pendingSeekFromMs: UInt32?
     private var pendingSeekTargetMs: UInt32?
     private var pendingSeekSetAt: Double = 0
     private var pendingSeekTrackUri: String?

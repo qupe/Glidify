@@ -47,6 +47,12 @@ struct SyncedLyricsView: View {
     @State private var viewportHeight: CGFloat = 1
     @State private var dualLockedAnchorY: CGFloat = 0.36
     @State private var lastDualScrollHeight: CGFloat = LyricsPreferences.shared.dualSubtitlesEnabled ? 1.0 : 0.0
+    @State private var lastDualScrollAnchorY: CGFloat = 0.36
+    @State private var lineSlideStart: Date?
+    @State private var lineSlideFromAnchorY: CGFloat = 0.36
+    @State private var lastLineSlideDelta: CGFloat = 0
+    @State private var lastLineSlideStartedAt: Date = .distantPast
+    @State private var deferredDualReanchorTask: Task<Void, Never>?
     @State private var deferredTranslateTask: Task<Void, Never>?
     @State private var scrollActivity = LyricsScrollActivity()
 
@@ -75,9 +81,9 @@ struct SyncedLyricsView: View {
                     loadingState
                 case let .loaded(lyrics):
                     let dualRows = buildDualRows(for: lyrics)
-                    TimelineView(.animation(minimumInterval: nil, paused: !isRenderActive || dualAnimStart == nil)) { context in
+                    TimelineView(.animation(minimumInterval: nil, paused: !isRenderActive || (dualAnimStart == nil && lineSlideStart == nil))) { context in
                         let revealState = currentDualRevealState(at: context.date)
-                        lyricsScrollView(lyrics, dualRows: dualRows, revealState: revealState)
+                        lyricsScrollView(lyrics, dualRows: dualRows, revealState: revealState, frameDate: context.date)
                             .onChange(of: context.date) { _, newDate in
                                 finalizeDualAnimIfCompleted(at: newDate)
                             }
@@ -85,6 +91,9 @@ struct SyncedLyricsView: View {
                         .onAppear {
                             let enabled = lyricsPrefs.dualSubtitlesEnabled
                             dualAnimStart = nil
+                            lineSlideStart = nil
+                            lineSlideFromAnchorY = dualLockedAnchorY
+                            lastDualScrollAnchorY = dualLockedAnchorY
                             dualAnimOpening = enabled
                             dualAnimStartHeight = enabled ? 1.0 : 0.0
                             dualAnimStartOpacity = enabled ? 1.0 : 0.0
@@ -97,7 +106,7 @@ struct SyncedLyricsView: View {
                             if enabled {
                                 triggerDualSubtitlesIfNeeded(lyrics)
                             }
-                            animateDualReveal(enabled: enabled)
+                            animateDualReveal(enabled: enabled, lyrics: lyrics)
                         }
                         .onChange(of: trackId) { _, _ in
                             triggerDualSubtitlesIfNeeded(lyrics)
@@ -155,9 +164,14 @@ struct SyncedLyricsView: View {
             activeInsightLine = nil
             scrollActivity.isManualScrolling = false
             resumeTask?.cancel()
+            deferredDualReanchorTask?.cancel()
             deferredTranslateTask?.cancel()
             let enabled = lyricsPrefs.dualSubtitlesEnabled
             dualAnimStart = nil
+            lineSlideStart = nil
+            lineSlideFromAnchorY = dualLockedAnchorY
+            lastDualScrollAnchorY = dualLockedAnchorY
+            lastLineSlideDelta = 0
             dualAnimOpening = enabled
             dualAnimStartHeight = enabled ? 1.0 : 0.0
             dualAnimStartOpacity = enabled ? 1.0 : 0.0
@@ -186,28 +200,29 @@ struct SyncedLyricsView: View {
         let t = min(1.0, elapsed / max(dualAnimDuration, 0.01))
 
         if dualAnimOpening {
-            // Stage 1: row space smoothly expands first (0 -> 70%); Stage 2: text fades & glides in (24% -> 100%).
-            let ht = min(1.0, t / 0.70)
-            let spaceEase = 1.0 - pow(1.0 - ht, 3.0)
+            // Stage 1: row space smoothly glides open with quintic smootherstep (0 -> 78%);
+            // Stage 2: text gently fades & settles in (18% -> 100%) without pushing lines abruptly.
+            let ht = min(1.0, t / 0.78)
+            let spaceEase = ht * ht * ht * (ht * (ht * 6.0 - 15.0) + 10.0)
             let heightFraction = dualAnimStartHeight + (1.0 - dualAnimStartHeight) * CGFloat(spaceEase)
 
-            let tt = min(1.0, max(0.0, (t - 0.24) / 0.76))
-            let textEase = 1.0 - pow(1.0 - tt, 2.6)
+            let tt = min(1.0, max(0.0, (t - 0.18) / 0.82))
+            let textEase = tt * tt * (3.0 - 2.0 * tt)
             let opacity = dualAnimStartOpacity + (1.0 - dualAnimStartOpacity) * textEase
 
             return DualRevealState(
                 heightFraction: heightFraction,
                 textOpacity: opacity,
-                offsetY: CGFloat(1.0 - textEase) * -7.0,
+                offsetY: CGFloat(1.0 - textEase) * -6.0,
                 isAnimating: t < 1.0,
             )
         } else {
-            // Stage 1: text gently nudges back and dissolves (0 -> 50%); Stage 2: space glides shut (16% -> 100%).
-            let tt = min(1.0, t / 0.50)
+            // Stage 1: text gently nudges back and dissolves (0 -> 45%); Stage 2: space glides shut (14% -> 100%).
+            let tt = min(1.0, t / 0.45)
             let fadeEase = tt * tt * (3.0 - 2.0 * tt)
             let opacity = dualAnimStartOpacity * (1.0 - fadeEase)
 
-            let ht = min(1.0, max(0.0, (t - 0.16) / 0.84))
+            let ht = min(1.0, max(0.0, (t - 0.14) / 0.86))
             // Quintic smootherstep for zero-velocity start & velvet settle when collapsing.
             let smoother = ht * ht * ht * (ht * (ht * 6.0 - 15.0) + 10.0)
             let heightFraction = dualAnimStartHeight * CGFloat(1.0 - smoother)
@@ -221,29 +236,111 @@ struct SyncedLyricsView: View {
         }
     }
 
-    private func animateDualReveal(enabled: Bool) {
+    private static func easeInOutCubic(_ t: Double) -> Double {
+        if t < 0.5 {
+            return 4.0 * t * t * t
+        }
+        return 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0
+    }
+
+    private func currentLineSlideAnchorY(at date: Date) -> CGFloat {
+        guard let start = lineSlideStart else { return dualLockedAnchorY }
+        let elapsed = max(0, date.timeIntervalSince(start))
+        let t = min(1.0, elapsed / max(MotionTokens.lyricsSlideDuration, 0.01))
+        let eased = Self.easeInOutCubic(t)
+        return lineSlideFromAnchorY + (dualLockedAnchorY - lineSlideFromAnchorY) * CGFloat(eased)
+    }
+
+    private func estimatedAnchorDelta(
+        from oldIndex: Int,
+        to newIndex: Int,
+        lyrics: TrackLyrics,
+        dualRows: [DualRowSnapshot],
+        heightFraction: CGFloat,
+        subtitleLineHeight: CGFloat,
+    ) -> CGFloat {
+        guard oldIndex != newIndex,
+              oldIndex >= 0, oldIndex < lyrics.lines.count,
+              newIndex >= 0, newIndex < lyrics.lines.count
+        else { return 0 }
+        let fontSize: CGFloat = compact ? 19 : (30 * fontScale).rounded()
+        let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
+        let rowSpacing: CGFloat = compact ? 13 : 22
+        let rowPaddingV: CGFloat = compact ? 8 : 12
+        let width = max(120, maxSubtitleWidth)
+        let topGap: CGFloat = compact ? 4 : 6
+
+        func estRowHeight(_ idx: Int) -> CGFloat {
+            let line = lyrics.lines[idx]
+            if line.isInstrumental {
+                return compact ? 26 : 36
+            }
+            let mainChars = CGFloat(max(line.rawText.count, 1))
+            let mainLines = max(1, Int((mainChars * fontSize * 0.56 / width).rounded(.up)))
+            var h = CGFloat(mainLines) * (fontSize * 1.22) + rowPaddingV
+            if heightFraction > 0.001, idx < dualRows.count {
+                let row = dualRows[idx]
+                if (row.subtitle?.isEmpty == false) || row.showSkeleton {
+                    let subChars = CGFloat(max((row.subtitle ?? "sample line").count, 1))
+                    let subLines = max(1, Int((subChars * subtitleFontSize * 0.54 / width).rounded(.up)))
+                    h += (CGFloat(subLines) * subtitleLineHeight + topGap) * heightFraction
+                }
+            }
+            return h
+        }
+
+        let lo = min(oldIndex, newIndex)
+        let hi = max(oldIndex, newIndex)
+        var px = 0.5 * estRowHeight(lo) + 0.5 * estRowHeight(hi) + rowSpacing * CGFloat(hi - lo)
+        if hi - lo > 1 {
+            for mid in (lo + 1) ..< hi {
+                px += estRowHeight(mid)
+            }
+        }
+        let rawDelta = px / max(viewportHeight, 1)
+        let clamped = min(rawDelta, 0.35)
+        return newIndex > oldIndex ? clamped : -clamped
+    }
+
+    private func animateDualReveal(enabled: Bool, lyrics _: TrackLyrics) {
         let now = Date()
         let current = currentDualRevealState(at: now)
         if dualAnimStart == nil {
             dualLockedAnchorY = 0.36
         }
+        // If a native lyricsSlide was already mid-flight when dual subtitles toggled,
+        // hand its remaining offset smoothly to the frame-driven anchor so there is zero snap.
+        if lineSlideStart == nil {
+            let elapsed = now.timeIntervalSince(lastLineSlideStartedAt)
+            if elapsed >= 0, elapsed < MotionTokens.lyricsSlideDuration, abs(lastLineSlideDelta) > 0.002 {
+                let startY = min(0.88, max(0.06, dualLockedAnchorY + lastLineSlideDelta))
+                lineSlideFromAnchorY = startY
+                lastDualScrollAnchorY = currentLineSlideAnchorY(at: now)
+                lineSlideStart = now.addingTimeInterval(-elapsed)
+            }
+        }
         dualAnimOpening = enabled
         dualAnimStartHeight = current.heightFraction
         dualAnimStartOpacity = current.textOpacity
         lastDualScrollHeight = current.heightFraction
-        dualAnimDuration = enabled ? 0.44 : 0.42
+        dualAnimDuration = enabled ? 0.48 : 0.42
         dualAnimStart = now
     }
 
     private func finalizeDualAnimIfCompleted(at date: Date) {
-        guard let start = dualAnimStart else { return }
-        if date.timeIntervalSince(start) >= dualAnimDuration {
-            let finalEnabled = dualAnimOpening
-            DispatchQueue.main.async {
-                if let currentStart = dualAnimStart, date >= currentStart {
-                    dualSettledEnabled = finalEnabled
-                    dualAnimStart = nil
-                }
+        let dualDone = dualAnimStart.map { date.timeIntervalSince($0) >= dualAnimDuration } ?? false
+        let slideDone = lineSlideStart.map { date.timeIntervalSince($0) >= MotionTokens.lyricsSlideDuration } ?? false
+        guard dualDone || slideDone else { return }
+        let finalEnabled = dualAnimOpening
+        DispatchQueue.main.async {
+            if dualDone, let currentStart = dualAnimStart, date.timeIntervalSince(currentStart) >= dualAnimDuration {
+                dualSettledEnabled = finalEnabled
+                dualAnimStart = nil
+            }
+            if slideDone, let currentSlideStart = lineSlideStart, date.timeIntervalSince(currentSlideStart) >= MotionTokens.lyricsSlideDuration {
+                lineSlideStart = nil
+                lineSlideFromAnchorY = dualLockedAnchorY
+                lastDualScrollAnchorY = dualLockedAnchorY
             }
         }
     }
@@ -314,11 +411,14 @@ struct SyncedLyricsView: View {
     // MARK: - Synced Scroll View
 
     @ViewBuilder
-    private func lyricsScrollView(_ lyrics: TrackLyrics, dualRows: [DualRowSnapshot], revealState: DualRevealState) -> some View {
+    private func lyricsScrollView(_ lyrics: TrackLyrics, dualRows: [DualRowSnapshot], revealState: DualRevealState, frameDate: Date) -> some View {
         let dualEnabled = lyricsPrefs.dualSubtitlesEnabled
         let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
         let subtitleLineHeight = Self.cachedSubtitleLineHeight(fontSize: subtitleFontSize)
         let isPlaybackAnimating = isRenderActive && playbackViewModel.isPlaying
+        let resolvedAboveActiveCount = dualRows.prefix(max(0, (activeIndex ?? 0) + 1)).reduce(0) { count, row in
+            count + ((row.subtitle?.isEmpty == false) ? 1 : 0)
+        }
 
         ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -357,7 +457,11 @@ struct SyncedLyricsView: View {
                                             scrollActivity.isManualScrolling = false
                                             resumeTask?.cancel()
                                             activeIndex = index
-                                            playbackViewModel.seek(to: UInt32(max(0, line.startTimeMs - currentOffsetMs)))
+                                            playbackViewModel.seek(
+                                                to: UInt32(max(0, line.startTimeMs - currentOffsetMs)),
+                                                animate: true,
+                                                immediate: true,
+                                            )
                                         }
                                     } else if !line.isInstrumental {
                                         toggleInsight(for: line.rawText)
@@ -393,6 +497,11 @@ struct SyncedLyricsView: View {
                             rowStack
                         }
                         .padding(.horizontal, compact ? 8 : 16)
+                        .transaction { tx in
+                            if dualAnimStart != nil || lineSlideStart != nil {
+                                tx.animation = nil
+                            }
+                        }
                         .background {
                             if activeInsightLine != nil {
                                 Color.clear
@@ -408,6 +517,11 @@ struct SyncedLyricsView: View {
                             rowStack
                         }
                         .padding(.horizontal, compact ? 8 : 16)
+                        .transaction { tx in
+                            if dualAnimStart != nil || lineSlideStart != nil {
+                                tx.animation = nil
+                            }
+                        }
                         .background {
                             if activeInsightLine != nil {
                                 Color.clear
@@ -466,11 +580,43 @@ struct SyncedLyricsView: View {
                     guard lineId != lastScrolledLineId else { return }
                     let isInitialJump = (oldIndex == nil || lastScrolledLineId == nil)
                     lastScrolledLineId = lineId
+                    let delta = if let oldIndex {
+                        estimatedAnchorDelta(
+                            from: oldIndex,
+                            to: newIndex,
+                            lyrics: lyrics,
+                            dualRows: dualRows,
+                            heightFraction: revealState.heightFraction,
+                            subtitleLineHeight: subtitleLineHeight,
+                        )
+                    } else {
+                        CGFloat(0)
+                    }
+                    lastLineSlideDelta = delta
+                    lastLineSlideStartedAt = Date()
                     if isInitialJump {
+                        lineSlideStart = nil
+                        lineSlideFromAnchorY = 0.36
+                        lastDualScrollAnchorY = 0.36
                         var tx = Transaction()
                         tx.disablesAnimations = true
                         withTransaction(tx) {
                             proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        }
+                    } else if dualAnimStart != nil || lineSlideStart != nil {
+                        // Drive the line slide smoothly via the active frame loop so it never
+                        // fights the dual height expansion (zero ghosts/overlaps) and never snaps.
+                        let now = Date()
+                        let baseAnchor = currentLineSlideAnchorY(at: now)
+                        let startY = min(0.88, max(0.06, baseAnchor + delta))
+                        lineSlideFromAnchorY = startY
+                        lineSlideStart = now
+                        lastDualScrollAnchorY = startY
+                        lastDualScrollHeight = revealState.heightFraction
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: startY))
                         }
                     } else {
                         withAnimation(MotionTokens.lyricsSlide) {
@@ -479,7 +625,11 @@ struct SyncedLyricsView: View {
                     }
                 }
                 .onChange(of: scrollActivity.isManualScrolling) { wasManual, isManual in
-                    guard wasManual, !isManual, lyrics.isSynced else { return }
+                    if isManual {
+                        lineSlideStart = nil
+                        return
+                    }
+                    guard wasManual, lyrics.isSynced else { return }
                     let targetLineId: String? = if let activeIndex, activeIndex < lyrics.lines.count {
                         lyrics.lines[activeIndex].id
                     } else {
@@ -487,8 +637,14 @@ struct SyncedLyricsView: View {
                     }
                     if let targetLineId {
                         lastScrolledLineId = targetLineId
-                        withAnimation(MotionTokens.lyricsSlide) {
-                            proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        if dualAnimStart != nil {
+                            let now = Date()
+                            lineSlideFromAnchorY = lastDualScrollAnchorY
+                            lineSlideStart = now
+                        } else {
+                            withAnimation(MotionTokens.lyricsSlide) {
+                                proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                            }
                         }
                     }
                 }
@@ -499,26 +655,63 @@ struct SyncedLyricsView: View {
                     let lineId = lyrics.lines[liveIndex].id
                     activeIndex = liveIndex
                     lastScrolledLineId = lineId
+                    lineSlideStart = nil
+                    lineSlideFromAnchorY = 0.36
+                    lastDualScrollAnchorY = 0.36
                     var tx = Transaction()
                     tx.disablesAnimations = true
                     withTransaction(tx) {
                         proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: 0.36))
                     }
                 }
-                .onChange(of: revealState.heightFraction) { _, newValue in
-                    guard lyrics.isSynced, !scrollActivity.isManualScrolling, dualAnimStart != nil,
+                .onChange(of: frameDate) { _, newDate in
+                    guard lyrics.isSynced, !scrollActivity.isManualScrolling,
+                          (dualAnimStart != nil || lineSlideStart != nil),
                           let activeIndex, activeIndex < lyrics.lines.count
                     else { return }
-                    if abs(newValue - lastDualScrollHeight) < 0.0005, newValue > 0.001, newValue < 0.999 {
-                        return
-                    }
-                    lastDualScrollHeight = newValue
+                    let anchorY = currentLineSlideAnchorY(at: newDate)
+                    let heightChanged = abs(revealState.heightFraction - lastDualScrollHeight) >= 0.0005
+                        || revealState.heightFraction <= 0.001
+                        || revealState.heightFraction >= 0.999
+                    let anchorChanged = abs(anchorY - lastDualScrollAnchorY) >= 0.0005
+                    guard heightChanged || anchorChanged else { return }
+                    lastDualScrollHeight = revealState.heightFraction
+                    lastDualScrollAnchorY = anchorY
                     let lineId = lyrics.lines[activeIndex].id
                     lastScrolledLineId = lineId
                     var tx = Transaction()
                     tx.disablesAnimations = true
                     withTransaction(tx) {
-                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: dualLockedAnchorY))
+                        proxy.scrollTo(lineId, anchor: UnitPoint(x: 0.5, y: anchorY))
+                    }
+                }
+                .onChange(of: resolvedAboveActiveCount) { oldCount, newCount in
+                    // When async translations arrive above/at the active line after dual subtitles
+                    // have settled, gently re-anchor so row growth never pushes the active line down.
+                    guard newCount != oldCount,
+                          dualSettledEnabled,
+                          dualAnimStart == nil,
+                          lineSlideStart == nil,
+                          lyrics.isSynced,
+                          !scrollActivity.isManualScrolling,
+                          let idx = activeIndex,
+                          idx < lyrics.lines.count
+                    else { return }
+                    deferredDualReanchorTask?.cancel()
+                    let targetLineId = lyrics.lines[idx].id
+                    deferredDualReanchorTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        guard !Task.isCancelled,
+                              !scrollActivity.isManualScrolling,
+                              dualAnimStart == nil,
+                              lineSlideStart == nil,
+                              let currentIdx = activeIndex,
+                              currentIdx < lyrics.lines.count,
+                              lyrics.lines[currentIdx].id == targetLineId
+                        else { return }
+                        withAnimation(MotionTokens.lyricsSlide) {
+                            proxy.scrollTo(targetLineId, anchor: UnitPoint(x: 0.5, y: 0.36))
+                        }
                     }
                 }
 
@@ -999,7 +1192,6 @@ private struct VitrineLyricLineRow: View, Equatable {
                 if isHovering { isHovering = false }
             }
         }
-        .animation(.easeOut(duration: 0.24), value: isActive)
         .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
@@ -1984,10 +2176,12 @@ struct VitrineBreakDots: View {
 private struct DualHeightScaleLayout: Layout {
     struct Cache {
         var width: CGFloat = -1
+        var contentKey: String = ""
         var natural: CGSize = .zero
     }
 
     let fraction: CGFloat
+    let contentKey: String
 
     func makeCache(subviews _: Subviews) -> Cache { Cache() }
 
@@ -1997,8 +2191,9 @@ private struct DualHeightScaleLayout: Layout {
             return CGSize(width: proposal.width ?? 0, height: 0)
         }
         let propWidth = proposal.width ?? -1
-        if cache.width < 0 || abs(cache.width - propWidth) > 0.5 {
+        if cache.width < 0 || abs(cache.width - propWidth) > 0.5 || cache.contentKey != contentKey {
             cache.width = propWidth
+            cache.contentKey = contentKey
             cache.natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         }
         let natural = cache.natural
@@ -2006,13 +2201,15 @@ private struct DualHeightScaleLayout: Layout {
         if fraction >= 0.999 {
             return CGSize(width: clampedWidth, height: natural.height)
         }
-        return CGSize(width: clampedWidth, height: (natural.height * fraction * 2.0).rounded() * 0.5)
+        // Keep exact continuous height so 30+ rows above the active line never step together.
+        return CGSize(width: clampedWidth, height: natural.height * fraction)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let subview = subviews.first, fraction > 0.001 else { return }
-        if cache.width < 0 || abs(cache.width - bounds.width) > 0.5 {
+        if cache.width < 0 || abs(cache.width - bounds.width) > 0.5 || cache.contentKey != contentKey {
             cache.width = bounds.width
+            cache.contentKey = contentKey
             cache.natural = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
         }
         let natural = cache.natural
@@ -2074,7 +2271,8 @@ private struct DualSubtitleFadeContainer: View {
     let opacity: Double
 
     var body: some View {
-        DualHeightScaleLayout(fraction: dualRevealState.heightFraction) {
+        let contentKey = dualSubtitleText ?? (showsDualSkeleton ? "__skeleton__" : "")
+        DualHeightScaleLayout(fraction: dualRevealState.heightFraction, contentKey: contentKey) {
             ZStack(alignment: isRtl ? .trailing : .leading) {
                 if let dualSubtitleText, !dualSubtitleText.isEmpty {
                     Text(dualSubtitleText)
@@ -2098,9 +2296,14 @@ private struct DualSubtitleFadeContainer: View {
             .padding(.top, topGap)
             .opacity(dualRevealState.textOpacity)
             .offset(y: dualRevealState.offsetY)
-            .animation(.easeOut(duration: 0.20), value: dualSubtitleText != nil)
+            .animation(MotionTokens.fade, value: dualSubtitleText != nil)
         }
         .clipped()
+        .transaction { tx in
+            if dualRevealState.isAnimating {
+                tx.animation = nil
+            }
+        }
     }
 }
 

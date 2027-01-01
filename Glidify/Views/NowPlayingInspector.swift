@@ -421,12 +421,44 @@ private struct InspectorShimmerBackdrop: View {
     @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
     @State private var isTransitioning = false
     @State private var transitionEndTask: Task<Void, Never>?
+    @State private var renderRevision: UInt64 = 0
+
+    private var paletteSignature: Int {
+        var hasher = Hasher()
+        for color in palette {
+            let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.black
+            hasher.combine(Int((ns.redComponent * 255).rounded()))
+            hasher.combine(Int((ns.greenComponent * 255).rounded()))
+            hasher.combine(Int((ns.blueComponent * 255).rounded()))
+        }
+        return hasher.finalize()
+    }
+
+    private var visualSignature: String {
+        "\(artKey ?? "")|\(artImage != nil ? 1 : 0)|\(paletteSignature)"
+    }
 
     var body: some View {
         let running = isPlaying || (isTransitioning && AppRenderLifecycle.shared.isWindowVisible)
         TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !running)) { context in
+            let _ = renderRevision
             let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
-            let blended = transition.sample(at: context.date)
+            let blended: BackdropColorTransition.Sample = if isTransitioning {
+                transition.sample(at: context.date)
+            } else {
+                BackdropColorTransition.Sample(
+                    base: (0 ..< 4).map { idx in
+                        palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+                    },
+                    luminous: (0 ..< 4).map { idx in
+                        let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+                        return ArtworkColorExtractor.luminousVariant(of: c)
+                    },
+                    fromImage: nil,
+                    toImage: artImage,
+                    progress: 1.0,
+                )
+            }
             let c0 = blended.base[0]
             let c3 = blended.base[3]
             let l0 = blended.luminous[0]
@@ -476,10 +508,12 @@ private struct InspectorShimmerBackdrop: View {
         }
         .onAppear {
             transition.snap(palette: palette, image: artImage)
+            renderRevision &+= 1
         }
-        .onChange(of: artKey) { _, _ in
+        .onChange(of: visualSignature) { _, _ in
             transition.begin(toPalette: palette, toImage: artImage, duration: 0.70)
             isTransitioning = true
+            renderRevision &+= 1
             transitionEndTask?.cancel()
             transitionEndTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(800))

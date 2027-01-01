@@ -778,6 +778,7 @@ private struct SpicyMeshBackdrop: View {
     @State private var transitionEndTask: Task<Void, Never>?
     @State private var lastSnapGeneration: UInt64 = 0
     @State private var lastAppliedSignature: String = ""
+    @State private var renderRevision: UInt64 = 0
 
     private var paletteSignature: Int {
         var hasher = Hasher()
@@ -800,10 +801,28 @@ private struct SpicyMeshBackdrop: View {
         let running = active || (isTransitioning && isActive && AppRenderLifecycle.shared.isWindowVisible)
 
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !running)) { context in
+            let _ = renderRevision
             let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: 0.0)
             let t = sample.phase
             let liveEnergy = sample.energy
-            let blended = transition.sample(at: context.date)
+            // When settled, draw straight from live props so a paused backdrop can never stay frozen
+            // on an older/default grey snapshot if `transition.snap` ran after the last Canvas draw.
+            let blended: BackdropColorTransition.Sample = if isTransitioning {
+                transition.sample(at: context.date)
+            } else {
+                BackdropColorTransition.Sample(
+                    base: (0 ..< 4).map { idx in
+                        palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+                    },
+                    luminous: (0 ..< 4).map { idx in
+                        let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+                        return ArtworkColorExtractor.luminousVariant(of: c)
+                    },
+                    fromImage: nil,
+                    toImage: artImage,
+                    progress: 1.0,
+                )
+            }
             let c0 = blended.base[0]
             let c3 = blended.base[3]
             let l0 = blended.luminous[0]
@@ -858,6 +877,7 @@ private struct SpicyMeshBackdrop: View {
             lastSnapGeneration = snapGeneration
             lastAppliedSignature = backdropSignature
             transition.snap(palette: palette, image: artImage)
+            renderRevision &+= 1
         }
         .onChange(of: snapGeneration) { _, newGen in
             lastSnapGeneration = newGen
@@ -865,6 +885,7 @@ private struct SpicyMeshBackdrop: View {
             transitionEndTask?.cancel()
             transition.snap(palette: palette, image: artImage)
             isTransitioning = false
+            renderRevision &+= 1
         }
         .onChange(of: backdropSignature) { _, newSig in
             guard newSig != lastAppliedSignature else { return }
@@ -1015,17 +1036,12 @@ private struct FullScreenProgress: View {
             let remaining = formatTrackTime(milliseconds: max(0, Int(durationMs) - Int(sliderMs)))
 
             VStack(spacing: 6) {
-                Slider(
-                    value: Binding(
-                        get: { min(max(0, sliderMs), durationMs) },
-                        set: { newValue in
-                            dragPositionMs = newValue
-                            if !isDragging {
-                                playbackViewModel.seek(to: UInt32(newValue), animate: true)
-                            }
-                        },
-                    ),
-                    in: 0 ... durationMs,
+                SmoothVolumeSlider(
+                    value: min(max(0, sliderMs), durationMs),
+                    range: 0 ... durationMs,
+                    controlSize: .small,
+                    tint: .white.opacity(isHovering || isDragging ? 1.0 : 0.88),
+                    isEnabled: durationMs > 1,
                     onEditingChanged: { editing in
                         if editing {
                             rewindClearTask?.cancel()
@@ -1036,16 +1052,32 @@ private struct FullScreenProgress: View {
                             dragPositionMs = liveMs
                             isDragging = true
                         } else {
-                            let target = UInt32(dragPositionMs)
-                            let isQuickClick = (CACurrentMediaTime() - editStartedAt) < 0.22
-                                && abs(dragPositionMs - editStartMs) / max(1, durationMs) > 0.015
+                            let target = UInt32(max(0, dragPositionMs))
                             isDragging = false
-                            playbackViewModel.seek(to: target, animate: isQuickClick)
+                            playbackViewModel.seek(to: target, animate: false, immediate: true)
                         }
                     },
+                    onValueChanged: { newValue in
+                        dragPositionMs = newValue
+                        if !isDragging {
+                            playbackViewModel.seek(to: UInt32(max(0, newValue)), animate: true, immediate: true)
+                        }
+                    },
+                    onTrackClick: { target in
+                        let clamped = max(0, min(durationMs, target))
+                        guard abs(clamped - sliderMs) > 80 else { return }
+                        rewindClearTask?.cancel()
+                        cancelledRewindId = 0
+                        dragPositionMs = clamped
+                        playbackViewModel.seek(
+                            to: UInt32(clamped),
+                            animate: true,
+                            animateFromMs: sliderMs,
+                            immediate: true,
+                        )
+                    },
                 )
-                .controlSize(.small)
-                .tint(.white.opacity(isHovering || isDragging ? 1.0 : 0.88))
+                .frame(height: 18)
 
                 FullScreenTimeLabels(
                     elapsed: elapsed,
