@@ -90,6 +90,9 @@ final class SoloistEngine {
     private(set) var isActiveDevice = false
     private(set) var reportedPlaybackStatus: String?
     private(set) var reportedTrackUri: String?
+    /// Last playable track reported over Soloist's loopback WS (bridges the `active=false`
+    /// gap right after launch so UI shows the restored track instead of "Nothing Playing").
+    private(set) var restoredTrack: SoloistRestoredTrack?
 
     private static let lastVolumeKey = "soloistLastVolumePercent"
 
@@ -391,6 +394,7 @@ final class SoloistEngine {
         isActiveDevice = false
         reportedPlaybackStatus = nil
         reportedTrackUri = nil
+        restoredTrack = nil
         stopZeroconf()
         playsOnWhenReady = false
         AudioFXEngine.shared.shutdown()
@@ -414,6 +418,10 @@ final class SoloistEngine {
             try? FileManager.default.removeItem(at: directory)
         }
         deviceId = nil
+        restoredTrack = nil
+        reportedPlaybackStatus = nil
+        reportedTrackUri = nil
+        isActiveDevice = false
         audioQuality = nil
         audioQualityError = nil
         restartsInARow = 0
@@ -575,12 +583,15 @@ final class SoloistEngine {
         if diag.type == "playback_state" {
             let nextStatus = diag.status
             let nextUri = diag.item?.uri
-            if nextStatus != reportedPlaybackStatus || (nextStatus == "idle" && nextUri != reportedTrackUri) {
+            if nextStatus != reportedPlaybackStatus || nextUri != reportedTrackUri {
                 reportedPlaybackStatus = nextStatus
                 reportedTrackUri = nextUri
                 soloistLogger.info(
                     "Soloist playback_state status=\(nextStatus ?? "nil", privacy: .public) hasItem=\(!(nextUri ?? "").isEmpty, privacy: .public) posMs=\(diag.position?.positionMs ?? -1, privacy: .public) speed=\(diag.position?.speed ?? -1, privacy: .public) active=\(diag.isActive ?? false, privacy: .public) vol=\(diag.volume ?? -1, privacy: .public)",
                 )
+            }
+            if let restored = diag.restoredTrack, restored != restoredTrack {
+                restoredTrack = restored
             }
         }
     }
@@ -836,9 +847,65 @@ nonisolated struct SoloistEvent: Decodable, Equatable {
     }
 }
 
+struct SoloistRestoredTrack: Equatable {
+    let track: Track
+    let positionMs: UInt32
+}
+
 private nonisolated struct SoloistDiagnosticEvent: Decodable {
+    struct Identity: Decodable {
+        let name: String?
+    }
+
+    struct Cover: Decodable {
+        let url: String?
+        let size: String?
+    }
+
+    struct VisualIdentity: Decodable {
+        let cover: [Cover]?
+    }
+
+    struct EntityDecorations: Decodable {
+        let identity: Identity?
+    }
+
+    struct EntityRef: Decodable {
+        let uri: String?
+        let decorations: EntityDecorations?
+    }
+
+    struct Parent: Decodable {
+        let entity: EntityRef?
+    }
+
+    struct PlaybackInfo: Decodable {
+        let durationMs: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case durationMs = "duration_ms"
+        }
+    }
+
+    struct Decorations: Decodable {
+        let identity: Identity?
+        let visualIdentity: VisualIdentity?
+        let parent: Parent?
+        let creators: [Parent]?
+        let playback: PlaybackInfo?
+
+        enum CodingKeys: String, CodingKey {
+            case identity
+            case visualIdentity = "visual_identity"
+            case parent
+            case creators
+            case playback
+        }
+    }
+
     struct Item: Decodable {
         let uri: String?
+        let decorations: Decorations?
     }
 
     struct Position: Decodable {
@@ -867,5 +934,57 @@ private nonisolated struct SoloistDiagnosticEvent: Decodable {
         case volume
         case isActive = "is_active"
         case error
+    }
+
+    @MainActor
+    var restoredTrack: SoloistRestoredTrack? {
+        guard let item,
+              let uri = item.uri,
+              !uri.isEmpty,
+              let trackId = SpotifyURI.trackId(from: uri),
+              !trackId.isEmpty,
+              let title = item.decorations?.identity?.name,
+              !title.isEmpty
+        else { return nil }
+
+        let artistNames = (item.decorations?.creators ?? [])
+            .compactMap { $0.entity?.decorations?.identity?.name }
+            .filter { !$0.isEmpty }
+        let artistName = artistNames.isEmpty ? "" : artistNames.joined(separator: ", ")
+        let artistId = item.decorations?.creators?.first?.entity?.uri.flatMap { SpotifyURI.id(from: $0, kind: "artist") }
+        let albumEntity = item.decorations?.parent?.entity
+        let albumName = albumEntity?.decorations?.identity?.name
+        let albumId = albumEntity?.uri.flatMap { SpotifyURI.id(from: $0, kind: "album") }
+        let durationMs = max(0, item.decorations?.playback?.durationMs ?? 0)
+        let posMs = UInt32(max(0, min(position?.positionMs ?? 0, Int(UInt32.max))))
+
+        var seenURLs = Set<String>()
+        var variants: [ImageVariant] = []
+        for cover in item.decorations?.visualIdentity?.cover ?? [] {
+            guard let raw = cover.url, seenURLs.insert(raw).inserted, let url = URL(string: raw) else { continue }
+            let px: Int = switch cover.size {
+            case "xlarge": 640
+            case "large": 640
+            case "default": 300
+            case "small": 64
+            default: 300
+            }
+            variants.append(ImageVariant(url: url, size: px))
+        }
+        variants.sort { $0.size > $1.size }
+
+        let track = Track(
+            id: trackId,
+            name: title,
+            uri: uri,
+            durationMs: durationMs,
+            trackNumber: nil,
+            albumId: albumId,
+            artistId: artistId,
+            artistName: artistName,
+            albumName: albumName,
+            images: ImageSet(variants: variants),
+        )
+        return SoloistRestoredTrack(track: track, positionMs: posMs)
     }
 }

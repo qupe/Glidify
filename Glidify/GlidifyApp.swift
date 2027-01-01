@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let playback = PlaybackViewModel.shared
-        guard playback.isInitialized || playback.currentTrackUri != nil || playback.isPlaying else {
+        guard playback.isInitialized || SoloistEngine.isSetUp || playback.currentTrackUri != nil || playback.isPlaying else {
             return event
         }
 

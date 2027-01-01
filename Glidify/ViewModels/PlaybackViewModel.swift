@@ -115,7 +115,10 @@ final class PlaybackViewModel {
 
     var currentTrackUri: String? {
         if let ov = screenshotOverride { return ov.track.uri }
-        return activeSource == .local ? LocalAudioEngine.shared.currentTrack?.uri : shown?.trackUri
+        if activeSource == .local {
+            return LocalAudioEngine.shared.currentTrack?.uri
+        }
+        return shown?.trackUri ?? SoloistEngine.shared.restoredTrack?.track.uri
     }
 
     /// The error the now-playing bar shows in place of the track's title. Views set it too,
@@ -1685,6 +1688,35 @@ final class PlaybackViewModel {
             && SoloistEngine.isSetUp
             && SoloistEngine.shared.readyDeviceId == nil
         let sessionNeedsWake = !isInitialized || !isConnectionReady || commandSource == nil
+        let soloistIsEmptyIdle = player.activeDeviceId != nil
+            && player.activeDeviceId == SoloistEngine.shared.readyDeviceId
+            && SoloistEngine.shared.reportedPlaybackStatus == "idle"
+            && (SoloistEngine.shared.reportedTrackUri?.isEmpty ?? true)
+
+        if soloistIsEmptyIdle {
+            isLoading = true
+            errorMessage = nil
+            pendingStartupPlaybackTask = Task { [weak self] in
+                guard let self else { return }
+                defer { isLoading = false }
+                let fallbackUri = currentTrackUri ?? SoloistEngine.shared.restoredTrack?.track.uri
+                await ensureSessionReadyForPlayback()
+                guard !Task.isCancelled else { return }
+                SoloistEngine.shared.playOn()
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled else { return }
+                let stillEmptyIdle = player.activeDeviceId == SoloistEngine.shared.readyDeviceId
+                    && SoloistEngine.shared.reportedPlaybackStatus == "idle"
+                    && (SoloistEngine.shared.reportedTrackUri?.isEmpty ?? true)
+                    && !isPlaying
+                guard stillEmptyIdle else { return }
+                if let fallbackUri, !fallbackUri.isEmpty {
+                    debugLog("PlaybackViewModel", "Soloist stayed idle/empty after playOn — restarting \(fallbackUri)")
+                    await play(uri: fallbackUri)
+                }
+            }
+            return
+        }
 
         if soloistNeedsWait || sessionNeedsWake {
             isLoading = true
@@ -1743,7 +1775,7 @@ final class PlaybackViewModel {
             guard !Task.isCancelled else { return }
             do {
                 try await SpclientAPI().transferPlayback(from: from, to: soloistId)
-                player.setActiveDevice(soloistId)
+                player.setActiveDevice(soloistId, holdSeconds: 3.2)
                 // `transferPlayback` with no body transfers Spotify's paused session state without
                 // always resuming it; explicitly issue `.resume` (and local WS `playOn()` fallback)
                 // so the very first Play press starts playback instead of only transferring.
@@ -2025,7 +2057,10 @@ final class PlaybackViewModel {
     /// displayed metadata.
     var currentTrackId: String? {
         if let ov = screenshotOverride { return ov.track.id }
-        return activeSource == .local ? LocalAudioEngine.shared.currentTrack?.id : shown?.trackId
+        if activeSource == .local {
+            return LocalAudioEngine.shared.currentTrack?.id
+        }
+        return shown?.trackId ?? SoloistEngine.shared.restoredTrack?.track.id
     }
 
     /// The store's entry for the track the bar shows, for the bar and Control Center alike; nil
@@ -2035,7 +2070,10 @@ final class PlaybackViewModel {
         if activeSource == .local {
             return LocalAudioEngine.shared.currentTrack?.asTrack
         }
-        return currentTrackId.flatMap { store?.tracks[$0] }
+        if let stored = currentTrackId.flatMap({ store?.tracks[$0] }) {
+            return stored
+        }
+        return shown == nil ? SoloistEngine.shared.restoredTrack?.track : nil
     }
 
     /// The current track's length as the bar's scrubber and Control Center show it, or nil
@@ -2598,6 +2636,9 @@ final class PlaybackViewModel {
         }
         if activeSource == .local {
             return LocalAudioEngine.shared.currentPositionMs
+        }
+        if shown == nil, let restored = SoloistEngine.shared.restoredTrack {
+            return clampedToTrack(restored.positionMs)
         }
         guard positionRuns else { return clampedToTrack(positionAnchorMs) }
         let elapsed = Self.positionClockNow() - positionAnchorTime
