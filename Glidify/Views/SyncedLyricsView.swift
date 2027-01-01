@@ -497,11 +497,6 @@ struct SyncedLyricsView: View {
                             rowStack
                         }
                         .padding(.horizontal, compact ? 8 : 16)
-                        .transaction { tx in
-                            if dualAnimStart != nil || lineSlideStart != nil {
-                                tx.animation = nil
-                            }
-                        }
                         .background {
                             if activeInsightLine != nil {
                                 Color.clear
@@ -517,11 +512,6 @@ struct SyncedLyricsView: View {
                             rowStack
                         }
                         .padding(.horizontal, compact ? 8 : 16)
-                        .transaction { tx in
-                            if dualAnimStart != nil || lineSlideStart != nil {
-                                tx.animation = nil
-                            }
-                        }
                         .background {
                             if activeInsightLine != nil {
                                 Color.clear
@@ -1192,6 +1182,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                 if isHovering { isHovering = false }
             }
         }
+        .animation(.easeOut(duration: 0.24), value: isActive)
         .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
