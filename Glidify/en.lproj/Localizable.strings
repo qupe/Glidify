@@ -247,9 +247,8 @@
 "device_type.stb" = "Set-Top Box";
 "device_type.automobile" = "Car";
 "speakers.empty" = "No speakers found";
-"speakers.empty_hint" = "Open Spotify on another device to see it here";
+"speakers.empty_hint" = "Open Spotify on another device.";
 "speakers.spotify_connect" = "Spotify Connect";
-"speakers.spotify_connect_hint" = "Shows every device connected to your account right now.";
 
 /* Volume */
 "volume.device_controls_itself %@" = "%@ controls its own volume";
@@ -391,7 +390,7 @@
 "connection.disconnected" = "Disconnected";
 "connection.connected_for %@" = "Connected for %@";
 "connection.last_error" = "Last Error";
-"connection.reconnect_hint" = "Only needed when playback is stuck.";
+"connection.reconnect_hint" = "If playback gets stuck.";
 
 /* Speakers */
 "speakers.spotify_connection" = "Spotify Connection";
@@ -468,7 +467,7 @@
 "speakers.output" = "Output";
 "speakers.output.system %@" = "System Output (%@)";
 "speakers.output.system_unnamed" = "System Output";
-"speakers.output_hint" = "Only Glidify plays on the device you choose. The rest of the Mac keeps the system output.";
+"speakers.output_hint" = "Applies to Glidify only.";
 "soloist.error.download %lld" = "Spotify's download server answered %lld.";
 "soloist.error.unpack" = "Soloist could not be unpacked or started.";
 "soloist.error.signature" = "The download is not signed by Spotify, so it was not run.";
@@ -826,8 +825,6 @@
 
 /* Spotify Jam */
 "jam.title" = "Spotify Jam";
-"jam.footer.idle" = "Listen together with friends using a Spotify Jam link or QR code.";
-"jam.footer.active" = "Anyone in this Jam shares the same queue and playback session.";
 "jam.status.active_count %lld" = "Jam · %lld listening";
 "jam.status.host_device %@" = "Host device: %@";
 "jam.action.start" = "Start Jam";
@@ -849,7 +846,7 @@
 "jam.member.listening" = "Listening";
 "jam.member.controlling" = "Controlling queue";
 "jam.control.guests_change_playback" = "Let others change what’s playing";
-"jam.control.guests_change_playback_hint" = "When off, guests can only add tracks to the queue.";
+"jam.control.guests_change_playback_hint" = "Off: guests can only queue tracks.";
 "jam.join.title" = "Join a Spotify Jam";
 "jam.join.subtitle" = "Paste an open.spotify.com/socialsession link, spotify.link invite, or Jam code.";
 "jam.join.placeholder" = "https://open.spotify.com/socialsession/…";

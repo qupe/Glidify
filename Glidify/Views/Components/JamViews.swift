@@ -25,34 +25,37 @@ struct JamSpeakersSection: View {
         SettingsCard(
             title: "jam.title",
             systemImage: "person.2",
-            footer: jamService.isInJam ? "jam.footer.active" : "jam.footer.idle",
         ) {
             if let notice = jamService.noticeMessage, !notice.isEmpty {
-                JamBannerRow(
-                    systemImage: "checkmark.circle.fill",
-                    iconColor: accent,
-                    text: notice,
-                ) {
-                    withAnimation(reduceMotion ? nil : MotionTokens.fadeFast) {
-                        jamService.clearNotice()
+                VStack(spacing: 0) {
+                    JamBannerRow(
+                        systemImage: "checkmark.circle.fill",
+                        iconColor: accent,
+                        text: notice,
+                    ) {
+                        withAnimation(reduceMotion ? nil : MotionTokens.fadeFast) {
+                            jamService.clearNotice()
+                        }
                     }
+                    SettingsRowDivider()
                 }
                 .transition(bannerTransition)
-                SettingsRowDivider()
             }
 
             if let error = jamService.lastError, !error.isEmpty {
-                JamBannerRow(
-                    systemImage: "exclamationmark.triangle.fill",
-                    iconColor: .orange,
-                    text: error,
-                ) {
-                    withAnimation(reduceMotion ? nil : MotionTokens.fadeFast) {
-                        jamService.clearError()
+                VStack(spacing: 0) {
+                    JamBannerRow(
+                        systemImage: "exclamationmark.triangle.fill",
+                        iconColor: .orange,
+                        text: error,
+                    ) {
+                        withAnimation(reduceMotion ? nil : MotionTokens.fadeFast) {
+                            jamService.clearError()
+                        }
                     }
+                    SettingsRowDivider()
                 }
                 .transition(bannerTransition)
-                SettingsRowDivider()
             }
 
             if let session = jamService.currentSession {

@@ -41,7 +41,11 @@ final class JamService {
     private var actionGeneration: UInt64 = 0
     private var queueModeGeneration: UInt64 = 0
     private var queueModeTask: Task<Void, Never>?
+    private var noticeGeneration: UInt64 = 0
+    private var noticeDismissTask: Task<Void, Never>?
     private var active = false
+
+    static let noticeAutoDismissDuration: Duration = .seconds(4)
 
     var isInJam: Bool {
         currentSession != nil
@@ -84,6 +88,9 @@ final class JamService {
         queueModeTask?.cancel()
         queueModeTask = nil
         queueModeGeneration &+= 1
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        noticeGeneration &+= 1
         actionGeneration &+= 1
         currentSession = nil
         pendingInvite = nil
@@ -100,7 +107,27 @@ final class JamService {
     }
 
     func clearNotice() {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        noticeGeneration &+= 1
         noticeMessage = nil
+    }
+
+    private func showNotice(_ message: String, autoDismissAfter duration: Duration = noticeAutoDismissDuration) {
+        noticeDismissTask?.cancel()
+        noticeGeneration &+= 1
+        let gen = noticeGeneration
+        noticeMessage = message
+        noticeDismissTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: duration)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.noticeGeneration == gen else { return }
+            self.noticeDismissTask = nil
+            self.noticeMessage = nil
+        }
     }
 
     // MARK: - Dealer Stream
@@ -127,9 +154,9 @@ final class JamService {
             currentSession = nil
             switch update.reason {
             case .youWereKicked:
-                noticeMessage = String(localized: "jam.notice.kicked")
+                showNotice(String(localized: "jam.notice.kicked"))
             case .sessionDeleted:
-                noticeMessage = String(localized: "jam.notice.ended")
+                showNotice(String(localized: "jam.notice.ended"))
             case .youLeft:
                 break
             default:
@@ -193,7 +220,7 @@ final class JamService {
 
     func presentJoinSheet(prefill raw: String = "") {
         lastError = nil
-        noticeMessage = nil
+        clearNotice()
         if pendingInvite == nil || !raw.isEmpty {
             pendingInvite = PendingJamInvite(rawInput: raw)
         }
@@ -294,7 +321,7 @@ final class JamService {
         let gen = actionGeneration
         isMutating = true
         lastError = nil
-        noticeMessage = nil
+        clearNotice()
         defer {
             if actionGeneration == gen {
                 isMutating = false
@@ -306,7 +333,7 @@ final class JamService {
             let session = try await api.createSession(localDeviceId: localId)
             guard actionGeneration == gen else { return }
             adopt(session)
-            noticeMessage = String(localized: "jam.notice.started")
+            showNotice(String(localized: "jam.notice.started"))
         } catch {
             guard actionGeneration == gen else { return }
             lastError = error.localizedDescription
@@ -324,7 +351,7 @@ final class JamService {
         let gen = actionGeneration
         isMutating = true
         lastError = nil
-        noticeMessage = nil
+        clearNotice()
         defer {
             if actionGeneration == gen {
                 isMutating = false
@@ -343,7 +370,7 @@ final class JamService {
             adopt(session)
             pendingInvite = nil
             isJoinSheetPresented = false
-            noticeMessage = String(localized: "jam.notice.joined")
+            showNotice(String(localized: "jam.notice.joined"))
         } catch {
             guard actionGeneration == gen else { return }
             pendingInvite?.errorMessage = error.localizedDescription
@@ -367,7 +394,7 @@ final class JamService {
             try await api.leaveSession(sessionId: session.sessionId)
             guard actionGeneration == gen else { return }
             currentSession = nil
-            noticeMessage = String(localized: "jam.notice.left")
+            showNotice(String(localized: "jam.notice.left"))
         } catch {
             guard actionGeneration == gen else { return }
             lastError = error.localizedDescription
@@ -390,7 +417,7 @@ final class JamService {
             guard actionGeneration == gen else { return }
             currentSession = nil
             isQRSheetPresented = false
-            noticeMessage = String(localized: "jam.notice.ended")
+            showNotice(String(localized: "jam.notice.ended"))
         } catch {
             guard actionGeneration == gen else { return }
             lastError = error.localizedDescription
@@ -443,7 +470,7 @@ final class JamService {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(urlString, forType: .string)
-        noticeMessage = String(localized: "jam.notice.link_copied")
+        showNotice(String(localized: "jam.notice.link_copied"))
     }
 
     // MARK: - Helpers

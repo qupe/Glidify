@@ -34,7 +34,6 @@ struct SpeakersView: View {
                 SettingsCard(
                     title: "speakers.spotify_connect",
                     systemImage: "hifispeaker.2",
-                    footer: "speakers.spotify_connect_hint",
                 ) {
                     if player.devices.isEmpty {
                         VStack(spacing: 8) {
@@ -108,11 +107,13 @@ struct SpeakersView: View {
             .frame(maxWidth: 740, alignment: .leading)
             .padding(.horizontal, 28 * s)
             .padding(.top, 20 * s)
+            .padding(.bottom, 28 * s)
             .frame(maxWidth: .infinity)
-            .playerBarClearance()
+            .trackpadScrollOptimized()
         }
         .scrollContentBackground(.hidden)
         .glidifyScrollEdgeHardTop()
+        .playerBarClearance()
         .onAppear {
             if reduceMotion {
                 appeared = true

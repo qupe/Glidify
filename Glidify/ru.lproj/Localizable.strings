@@ -247,9 +247,8 @@
 "device_type.stb" = "ТВ-приставка";
 "device_type.automobile" = "Автомобиль";
 "speakers.empty" = "Устройства не найдены";
-"speakers.empty_hint" = "Открой Spotify на другом устройстве, чтобы увидеть его здесь";
+"speakers.empty_hint" = "Открой Spotify на другом устройстве.";
 "speakers.spotify_connect" = "Spotify Connect";
-"speakers.spotify_connect_hint" = "Показывает все устройства, подключённые к твоему аккаунту прямо сейчас.";
 
 /* Volume */
 "volume.device_controls_itself %@" = "%@ сам управляет своей громкостью";
@@ -391,7 +390,7 @@
 "connection.disconnected" = "Отключено";
 "connection.connected_for %@" = "В сети: %@";
 "connection.last_error" = "Последняя ошибка";
-"connection.reconnect_hint" = "Нужно, только если воспроизведение зависло.";
+"connection.reconnect_hint" = "Если плеер завис.";
 
 /* Speakers */
 "speakers.spotify_connection" = "Подключение Spotify";
@@ -468,7 +467,7 @@
 "speakers.output" = "Устройство вывода";
 "speakers.output.system %@" = "Системный вывод (%@)";
 "speakers.output.system_unnamed" = "Системный вывод";
-"speakers.output_hint" = "Только Glidify играет на выбранном устройстве. Остальной звук Mac идёт через системный вывод.";
+"speakers.output_hint" = "Только для звука Glidify.";
 "soloist.error.download %lld" = "Сервер Spotify вернул ошибку %lld.";
 "soloist.error.unpack" = "Не удалось распаковать или запустить Soloist.";
 "soloist.error.signature" = "Файл не подписан Spotify, поэтому он не был запущен.";
@@ -826,8 +825,6 @@
 
 /* Spotify Jam */
 "jam.title" = "Spotify Jam";
-"jam.footer.idle" = "Слушай музыку вместе с друзьями по ссылке или QR-коду Spotify Jam.";
-"jam.footer.active" = "Все участники этого Jam видят общую очередь и текущее воспроизведение.";
 "jam.status.active_count %lld" = "Jam · %lld уч.";
 "jam.status.host_device %@" = "Устройство хоста: %@";
 "jam.action.start" = "Начать Jam";
@@ -849,7 +846,7 @@
 "jam.member.listening" = "Слушает";
 "jam.member.controlling" = "Только очередь";
 "jam.control.guests_change_playback" = "Разрешить менять воспроизведение";
-"jam.control.guests_change_playback_hint" = "Если выключено, гости могут только добавлять треки в очередь.";
+"jam.control.guests_change_playback_hint" = "Выкл.: гости только добавляют в очередь.";
 "jam.join.title" = "Войти в Spotify Jam";
 "jam.join.subtitle" = "Вставь ссылку open.spotify.com/socialsession, spotify.link или код Jam.";
 "jam.join.placeholder" = "https://open.spotify.com/socialsession/…";

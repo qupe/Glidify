@@ -265,20 +265,22 @@ nonisolated struct SocialConnectAPI: Sendable {
         }
     }
 
-    /// Removes a guest participant as host.
+    /// Removes a guest participant as host via
+    /// `POST /social-connect/v3/sessions/<id>/member/<memberId>/kick`
+    /// (verified verbatim from `/Applications/Spotify.app/Contents/MacOS/Spotify`).
     func kickMember(sessionId: String, memberId: String) async throws {
         let encodedSid = Self.pathEscape(sessionId)
         let encodedMember = Self.pathEscape(memberId)
-        let url = Self.baseURL.appendingPathComponent("social-connect/v2/sessions/\(encodedSid)/members/\(encodedMember)")
+        let url = Self.baseURL.appendingPathComponent("social-connect/v3/sessions/\(encodedSid)/member/\(encodedMember)/kick")
         var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
+        request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 15
 
         let sent = try await credentials.send(request)
-        jamLog.info("DELETE v2/sessions/<id>/members/<member> -> HTTP \(sent.status, privacy: .public)")
+        jamLog.info("POST v3/sessions/<id>/member/<member>/kick -> HTTP \(sent.status, privacy: .public)")
         guard (200 ..< 300).contains(sent.status) else {
-            throw Self.mapError(status: sent.status, body: sent.body, pathLabel: "v2/sessions/<id>/members", isSessionLookup: false)
+            throw Self.mapError(status: sent.status, body: sent.body, pathLabel: "v3/sessions/<id>/member/<member>/kick", isSessionLookup: false)
         }
     }
 

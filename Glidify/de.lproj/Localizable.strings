@@ -247,9 +247,8 @@
 "device_type.stb" = "Set-Top-Box";
 "device_type.automobile" = "Auto";
 "speakers.empty" = "Keine Lautsprecher gefunden";
-"speakers.empty_hint" = "Öffne Spotify auf einem anderen Gerät, um es hier zu sehen";
+"speakers.empty_hint" = "Spotify auf einem anderen Gerät öffnen.";
 "speakers.spotify_connect" = "Spotify Connect";
-"speakers.spotify_connect_hint" = "Zeigt alle Geräte, die gerade mit deinem Konto verbunden sind.";
 
 /* Lautstärke */
 "volume.device_controls_itself %@" = "%@ regelt die Lautstärke selbst";
@@ -391,7 +390,7 @@
 "connection.disconnected" = "Getrennt";
 "connection.connected_for %@" = "Verbunden seit %@";
 "connection.last_error" = "Letzter Fehler";
-"connection.reconnect_hint" = "Nur nötig, wenn die Wiedergabe hängt.";
+"connection.reconnect_hint" = "Falls die Wiedergabe hängt.";
 
 /* Speakers */
 "speakers.spotify_connection" = "Spotify-Verbindung";
@@ -468,7 +467,7 @@
 "speakers.output" = "Ausgabe";
 "speakers.output.system %@" = "Systemausgabe (%@)";
 "speakers.output.system_unnamed" = "Systemausgabe";
-"speakers.output_hint" = "Nur Glidify spielt auf dem gewählten Gerät. Der Rest des Macs bleibt bei der Systemausgabe.";
+"speakers.output_hint" = "Gilt nur für Glidify.";
 "soloist.error.download %lld" = "Spotifys Download-Server antwortete mit %lld.";
 "soloist.error.unpack" = "Soloist ließ sich nicht entpacken oder starten.";
 "soloist.error.signature" = "Der Download ist nicht von Spotify signiert und wurde deshalb nicht gestartet.";
@@ -819,8 +818,6 @@
 
 /* Spotify Jam */
 "jam.title" = "Spotify Jam";
-"jam.footer.idle" = "Höre gemeinsam mit Freunden über einen Spotify-Jam-Link oder QR-Code.";
-"jam.footer.active" = "Alle Teilnehmer teilen sich dieselbe Warteschlange und Wiedergabe.";
 "jam.status.active_count %lld" = "Jam · %lld hören mit";
 "jam.status.host_device %@" = "Host-Gerät: %@";
 "jam.action.start" = "Jam starten";
@@ -842,7 +839,7 @@
 "jam.member.listening" = "Hört mit";
 "jam.member.controlling" = "Nur Warteschlange";
 "jam.control.guests_change_playback" = "Andere dürfen Wiedergabe ändern";
-"jam.control.guests_change_playback_hint" = "Wenn aus, können Gäste nur Titel hinzufügen.";
+"jam.control.guests_change_playback_hint" = "Aus: Gäste können nur einreihen.";
 "jam.join.title" = "Spotify Jam beitreten";
 "jam.join.subtitle" = "Füge einen open.spotify.com/socialsession-Link, spotify.link oder Jam-Code ein.";
 "jam.join.placeholder" = "https://open.spotify.com/socialsession/…";

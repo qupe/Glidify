@@ -2425,19 +2425,26 @@ private final class AppKitTopTracksGridView: NSView {
 
     private func updateHover(at pt: NSPoint) {
         let hit = (0 ..< tracks.count).first { !rows[$0].isHidden && rows[$0].frame.contains(pt) }
-        guard hit != hoveredIndex else { return }
-        if let prev = hoveredIndex, rows.indices.contains(prev) {
-            rows[prev].setHovered(false)
+        if hit != hoveredIndex {
+            if let prev = hoveredIndex, rows.indices.contains(prev) {
+                rows[prev].setHovered(false)
+            }
+            hoveredIndex = hit
+            if let hit, rows.indices.contains(hit) {
+                rows[hit].setHovered(true)
+            }
         }
-        hoveredIndex = hit
         if let hit, rows.indices.contains(hit) {
-            rows[hit].setHovered(true)
+            let local = rows[hit].convert(pt, from: self)
+            rows[hit].updateArtistHover(at: local)
         }
     }
 }
 
 @MainActor
 private final class AppKitStartpageTrackRow: NSView {
+    private static let textInsetX: CGFloat = 2.0
+
     private let bgLayer = CALayer()
     private let dividerLayer = CALayer()
     private let rankLabel = NSTextField(labelWithString: "")
@@ -2446,7 +2453,9 @@ private final class AppKitStartpageTrackRow: NSView {
     private let playIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let artistLabel = NSTextField(labelWithString: "")
+    private let artistUnderlineLayer = CALayer()
     private var isHovered = false
+    private var isArtistHovered = false
     private var track: Track?
     private var currentArtKey: String?
     private var artTask: Task<Void, Never>?
@@ -2455,8 +2464,10 @@ private final class AppKitStartpageTrackRow: NSView {
     private var mutedImage: NSImage?
     private var saturation: Double = 1.0
     private var isDark = true
+    private var baseSecondaryColor: NSColor = NSColor.white.withAlphaComponent(0.56)
     private var cachedTitleH: CGFloat = 16
     private var cachedArtistH: CGFloat = 14
+    private var cachedArtistGlyphW: CGFloat = 0
     private var cachedRankH: CGFloat = 15
     private var lastBoundsSize: NSSize = .zero
     private var artistHitRect: NSRect = .zero
@@ -2508,8 +2519,14 @@ private final class AppKitStartpageTrackRow: NSView {
             l.drawsBackground = false
             l.usesSingleLineMode = true
             l.lineBreakMode = .byTruncatingTail
+            l.wantsLayer = true
             addSubview(l)
         }
+
+        artistUnderlineLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        artistUnderlineLayer.opacity = 0
+        artistUnderlineLayer.cornerRadius = 0.5
+        layer?.addSublayer(artistUnderlineLayer)
     }
 
     required init?(coder _: NSCoder) {
@@ -2522,6 +2539,7 @@ private final class AppKitStartpageTrackRow: NSView {
         self.isDark = isDark
         self.saturation = saturation
         isHovered = false
+        isArtistHovered = false
         alphaValue = track.isPlayable ? 1.0 : 0.5
         toolTip = track.unplayableMessage
 
@@ -2529,6 +2547,8 @@ private final class AppKitStartpageTrackRow: NSView {
         CATransaction.setDisableActions(true)
         bgLayer.backgroundColor = NSColor.clear.cgColor
         dividerLayer.opacity = 1
+        artistUnderlineLayer.removeAllAnimations()
+        artistUnderlineLayer.opacity = 0
         playOverlay.layer?.removeAllAnimations()
         playOverlay.alphaValue = 0
         playOverlay.layer?.opacity = 0
@@ -2539,6 +2559,7 @@ private final class AppKitStartpageTrackRow: NSView {
         CATransaction.commit()
 
         let secColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.56 : 0.52)
+        baseSecondaryColor = secColor
         dividerLayer.backgroundColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.08 : 0.07).cgColor
 
         let rFont = NSFont.monospacedDigitSystemFont(ofSize: 13 * s, weight: .regular)
@@ -2558,6 +2579,9 @@ private final class AppKitStartpageTrackRow: NSView {
         artistLabel.textColor = secColor
         artistLabel.stringValue = track.artistName
         cachedArtistH = ceil(aFont.boundingRectForFont.height)
+        let hoverColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.92)
+        cachedArtistGlyphW = ceil((track.artistName as NSString).size(withAttributes: [.font: aFont]).width)
+        artistUnderlineLayer.backgroundColor = hoverColor.cgColor
 
         let artSide = (36 * s).rounded()
         let url = track.images.url(for: artSide, scale: 2.0)
@@ -2644,7 +2668,43 @@ private final class AppKitStartpageTrackRow: NSView {
         if let img = hovered ? fullImage : mutedImage {
             artView.image = img
         }
+        if !hovered {
+            setArtistHovered(false)
+        }
         applySpringScale(self, scale: hovered ? 1.016 : 1.0, offsetX: hovered ? 3 : 0)
+    }
+
+    func updateArtistHover(at localPoint: NSPoint) {
+        let canLink = track?.artistId != nil
+        setArtistHovered(canLink && artistHitRect.contains(localPoint))
+    }
+
+    private func setArtistHovered(_ hovered: Bool) {
+        guard isArtistHovered != hovered else { return }
+        isArtistHovered = hovered
+        let hoverColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.92)
+        if let labelLayer = artistLabel.layer {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = hovered ? 0.16 : 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: hovered ? .easeOut : .easeIn)
+            labelLayer.add(fade, forKey: "artistLinkColorFade")
+        }
+        artistLabel.textColor = hovered ? hoverColor : baseSecondaryColor
+
+        artistUnderlineLayer.backgroundColor = hoverColor.cgColor
+        let prevOpacity = artistUnderlineLayer.presentation()?.opacity ?? artistUnderlineLayer.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artistUnderlineLayer.opacity = hovered ? 1.0 : 0.0
+        CATransaction.commit()
+
+        let opAnim = CABasicAnimation(keyPath: "opacity")
+        opAnim.fromValue = prevOpacity
+        opAnim.toValue = hovered ? 1.0 : 0.0
+        opAnim.duration = hovered ? 0.16 : 0.14
+        opAnim.timingFunction = CAMediaTimingFunction(name: hovered ? .easeOut : .easeIn)
+        artistUnderlineLayer.add(opAnim, forKey: "artistUnderlineOpacity")
     }
 
     override func layout() {
@@ -2682,7 +2742,13 @@ private final class AppKitStartpageTrackRow: NSView {
         let arf = NSRect(x: x, y: top + cachedTitleH + 1, width: textW, height: cachedArtistH)
         if titleLabel.frame != tf { titleLabel.frame = tf }
         if artistLabel.frame != arf { artistLabel.frame = arf }
-        artistHitRect = arf
+        let aLinkW = min(max(0, textW - Self.textInsetX * 2), max(0, cachedArtistGlyphW))
+        artistHitRect = NSRect(x: arf.minX + Self.textInsetX, y: arf.minY - 1, width: aLinkW, height: cachedArtistH + 3)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artistUnderlineLayer.position = CGPoint(x: arf.minX + Self.textInsetX, y: arf.maxY - 1.0)
+        artistUnderlineLayer.bounds = CGRect(x: 0, y: 0, width: aLinkW, height: 1.0)
+        CATransaction.commit()
     }
 
     override func mouseUp(with event: NSEvent) {

@@ -247,9 +247,8 @@
 "device_type.stb" = "Décodeur";
 "device_type.automobile" = "Voiture";
 "speakers.empty" = "Aucun appareil trouvé";
-"speakers.empty_hint" = "Ouvrez Spotify sur un autre appareil pour le voir ici";
+"speakers.empty_hint" = "Ouvrez Spotify sur un autre appareil.";
 "speakers.spotify_connect" = "Spotify Connect";
-"speakers.spotify_connect_hint" = "Affiche tous les appareils connectés à votre compte en ce moment.";
 
 /* Volume */
 "volume.device_controls_itself %@" = "%@ règle son volume lui-même";
@@ -391,7 +390,7 @@
 "connection.disconnected" = "Déconnecté";
 "connection.connected_for %@" = "Connecté depuis %@";
 "connection.last_error" = "Dernière erreur";
-"connection.reconnect_hint" = "Utile seulement si la lecture est bloquée.";
+"connection.reconnect_hint" = "Si la lecture se bloque.";
 
 /* Speakers */
 "speakers.spotify_connection" = "Connexion à Spotify";
@@ -468,7 +467,7 @@
 "speakers.output" = "Sortie";
 "speakers.output.system %@" = "Sortie du système (%@)";
 "speakers.output.system_unnamed" = "Sortie du système";
-"speakers.output_hint" = "Seul Glidify joue sur l’appareil choisi. Le reste du Mac garde la sortie du système.";
+"speakers.output_hint" = "Pour Glidify uniquement.";
 "soloist.error.download %lld" = "Le serveur de téléchargement de Spotify a répondu %lld.";
 "soloist.error.unpack" = "Soloist n'a pas pu être décompressé ni lancé.";
 "soloist.error.signature" = "Le téléchargement n'est pas signé par Spotify ; il n'a pas été lancé.";
@@ -819,8 +818,6 @@
 
 /* Spotify Jam */
 "jam.title" = "Spotify Jam";
-"jam.footer.idle" = "Écoutez à plusieurs grâce à un lien Spotify Jam ou un code QR.";
-"jam.footer.active" = "Tous les participants partagent la même file d’attente et la même lecture.";
 "jam.status.active_count %lld" = "Jam · %lld participant(s)";
 "jam.status.host_device %@" = "Appareil hôte : %@";
 "jam.action.start" = "Lancer un Jam";
@@ -842,7 +839,7 @@
 "jam.member.listening" = "Écoute";
 "jam.member.controlling" = "File d’attente seule";
 "jam.control.guests_change_playback" = "Autoriser le contrôle de lecture";
-"jam.control.guests_change_playback_hint" = "Désactivé, les invités ne peuvent qu’ajouter des titres.";
+"jam.control.guests_change_playback_hint" = "Désactivé : ajout en file uniquement.";
 "jam.join.title" = "Rejoindre un Spotify Jam";
 "jam.join.subtitle" = "Collez un lien open.spotify.com/socialsession, spotify.link ou un code Jam.";
 "jam.join.placeholder" = "https://open.spotify.com/socialsession/…";

@@ -306,6 +306,6 @@ JamService сохраняет currentSession → дальнейшие обнов
 - [x] **Выход гостя (`leave`)**: `POST /social-connect/v3/sessions/<id>/leave?reason=USER_INITIATED` (`Allow: OPTIONS, POST`).
 - [x] **Переключение `queue_only_mode` / `volume_control`**: подтверждено в Spotify Desktop + `OPTIONS 204` (`Allow: OPTIONS, PUT`) — `PUT /social-connect/v2/sessions/current/queue_only_mode/<enabled|disabled>` и `PUT /social-connect/v2/sessions/current/volume_control/<enabled|disabled>`.
 - [x] **Dealer-пуши `social-connect/v2/session_update`**: подтверждено живьём — приходят **без дополнительной подписки** (`reason=sessionDeleted` прилетел через 0.3 мс после `DELETE`).
-- [ ] **Endpoint кика участника**: проверить в живой сессии с 2 участниками.
+- [x] **Endpoint кика участника**: подтверждён по бинарнику `Spotify.app` — `POST /social-connect/v3/sessions/<id>/member/<memberId>/kick` (ранее ошибочно вызывался `DELETE v2/.../members/<member>`, отдававший `HTTP 404`).
 - [ ] **Какие именно поля приходят в `ProvidedTrack.metadata` для отображения «кто добавил трек»**: проверить при добавлении трека гостем в Jam-очередь.
 - [ ] **Как ведёт себя `spotify.link` при запросе без браузерного User-Agent (302 или HTML с meta/OG)**: проверить при вставке живой короткой ссылки.
