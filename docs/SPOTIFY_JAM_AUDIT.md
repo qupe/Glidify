@@ -1,7 +1,7 @@
 # Spotify Jam в Glidify — технический аудит и план реализации
 
 > Статус: **исследование / проект** (код ещё не менялся).  
-> Основано на коде `Glidify`, `docs/SPOTIFY_CONNECT_PROTOCOL.md` и проверке бинарника `soloist 2.0.0.24`.  
+> Источники (**100% MIT-чисто**, GPL-код из сторонних клиентов не читался и не копировался): код `Glidify`, `docs/SPOTIFY_CONNECT_PROTOCOL.md`, `librespot-org/librespot` (**MIT**: `social_connect_v2.proto` и `connect/src/spirc.rs`) и бинарник `soloist 2.0.0.24`.  
 > Связанная карточка в Kanzo: `#218`.
 
 ---
@@ -27,27 +27,108 @@
 | `social-connect/v2/sessions/current?alt=protobuf&local_device_id=<id>` | `soloist 2.0.0.24` | Получение текущей активной Jam-сессии пользователя |
 | `social-connect/v2/sessions/<id>/commands/from/...` | `soloist 2.0.0.24` | Префикс команд управления сессией |
 | `social-connect/v3/sessions/<id>/leave?reason=...` | `soloist 2.0.0.24` | Выход из сессии с указанием причины |
-| `social-connect/v2/session_update` (Dealer WS) | `SPOTIFY_CONNECT_PROTOCOL.md:76,723` | Push-обновления сессии и участников |
-| `.socialconnect.Session` | `soloist` + `SPOTIFY_CONNECT_PROTOCOL.md` | `session_id`, `logical_playback_identifier`, `join_session_token`, `join_session_url`, `join_session_uri`, `session_owner_id`, `is_session_owner`, `host_active_device_id`, `is_discoverable`, `is_listening`, `is_controlling`, `session_members` |
-| `.socialconnect.SessionMember` | `soloist` + `SPOTIFY_CONNECT_PROTOCOL.md` | `id`, `username`, `display_name`, `image_url`, `large_image_url`, `is_listening`, `is_controlling`, `timestamp` |
-| `.socialconnect.PlaybackControl` / `playback_controls` | `soloist 2.0.0.24` | Режимы управления воспроизведением / очередью (`QUEUE_ONLY_MODE_CONTROL_CHANGED`) |
-| `SessionUpdateReason` | `soloist` + `SPOTIFY_CONNECT_PROTOCOL.md` | `UNKNOWN_UPDATE_TYPE`, `NEW_SESSION`, `USER_JOINED`, `USER_LEFT`, `SESSION_DELETED`, `YOU_LEFT`, `YOU_WERE_KICKED`, `QUEUE_ONLY_MODE_CONTROL_CHANGED` |
+| `social-connect/v2/session_update` (Dealer WS, **JSON**) | `librespot` (MIT, `spirc.rs:202`) + `SPOTIFY_CONNECT_PROTOCOL.md:76,723` | Push-обновления сессии и участников приходят как JSON (обязательно делать fallback для новых enum-значений вроде `WIFI_BROADCAST_CHANGED` и `QUEUE_ONLY_MODE_CONTROL_CHANGED`) |
+| `social-connect/v2/broadcast_status_update` | Публичные логи `spclient`/Dealer | События статуса трансляции (можно безопасно игнорировать на MVP) |
+| `social_connect_v2.proto` (все номера тегов ниже) | `librespot` (MIT, `protocol/proto/social_connect_v2.proto`) | Точная схема `Session`, `SessionMember`, `SessionUpdate`, `DevicesExposure`, `SessionType`, `SessionUpdateReason`, `DeviceExposureStatus` |
+| `ConnectDeviceInfo.isSocialConnect` (field `12`) и `isPrivateSession` (field `11`) | Уже есть в [Connect.swift](../Glidify/SwiftLibrespot/Proto/Connect.swift#L152-L153) | Готовые поля в protobuf регистрации устройства (связано также с `#225` Private Session) |
+| `PARTICIPANT_PROMOTED_TO_HOST`, `QUEUE_ONLY_MODE_CONTROL_CHANGED`, `jam_stop_remote_participant_player_offline_timeout`, `playback_control` / `playback_controls` | `soloist 2.0.0.24` | Доп. события и флаги Jam |
 | `is_jam_queue`, `jam_session_id` | `soloist 2.0.0.24` | Признаки Jam-очереди в состоянии плеера |
+
+### Точная схема `social_connect_v2.proto` (MIT, `librespot-org/librespot`)
+
+Extracted in `librespot` from Spotify `1.2.52.442` — номера тегов проверены и готовы для `ProtobufWriter` / `ProtobufReader`:
+
+```protobuf
+message Session {
+    reserved 8;
+    int64 timestamp = 1;
+    string session_id = 2;
+    string join_session_token = 3;
+    string join_session_url = 4;
+    string session_owner_id = 5;
+    repeated SessionMember session_members = 6;
+    string join_session_uri = 7;
+    bool is_session_owner = 9;
+    bool is_listening = 10;
+    bool is_controlling = 11;
+    bool is_discoverable = 12;
+    SessionType initial_session_type = 13;
+    optional string host_active_device_id = 14;
+}
+
+message SessionMember {
+    int64 timestamp = 1;
+    string id = 2;
+    string username = 3;
+    string display_name = 4;
+    string image_url = 5;
+    string large_image_url = 6;
+    bool is_listening = 7;
+    bool is_controlling = 8;
+}
+
+message SessionUpdate {
+    Session session = 1;
+    SessionUpdateReason reason = 2;
+    repeated SessionMember updated_session_members = 3;
+}
+
+message DevicesExposure {
+    int64 timestamp = 1;
+    map<string, DeviceExposureStatus> devices_exposure = 2;
+}
+
+enum SessionType {
+    UNKNOWN_SESSION_TYPE = 0;
+    IN_PERSON = 3;
+    REMOTE = 4;
+    REMOTE_V2 = 5;
+}
+
+enum SessionUpdateReason {
+    UNKNOWN_UPDATE_TYPE = 0;
+    NEW_SESSION = 1;
+    USER_JOINED = 2;
+    USER_LEFT = 3;
+    SESSION_DELETED = 4;
+    YOU_LEFT = 5;
+    YOU_WERE_KICKED = 6;
+    YOU_JOINED = 7;
+    PARTICIPANT_PROMOTED_TO_HOST = 8;
+    DISCOVERABILITY_CHANGED = 9;
+    USER_KICKED = 10;
+}
+
+enum DeviceExposureStatus {
+    NOT_EXPOSABLE = 0;
+    NOT_EXPOSED = 1;
+    EXPOSED = 2;
+}
+```
+
+> Важно из `librespot` (`spirc.rs:1832-1877`):  
+> - Dealer присылает `social-connect/v2/session_update` в JSON, причём Spotify добавляет новые значения `reason` (например `WIFI_BROADCAST_CHANGED` и `QUEUE_ONLY_MODE_CONTROL_CHANGED` из `soloist 2.0.0.24`). В Swift-декодере `reason` должен быть `String` + helper-enum с `.unknown(String)`, иначе весь пакет отвалится.  
+> - Когда `session.host_active_device_id` совпадает с ID нашего устройства, полезно отслеживать смену `session_id` (чтобы другие клиенты не перетягивали воспроизведение при подключении).
 
 ### Нужно обязательно подтвердить живым перехватом (Фаза 0)
 
-> Правило проекта из `SPOTIFY_CONNECT_PROTOCOL.md`: **где документация расходится с реальным захватом официального клиента — побеждает захват.** Нельзя придумывать номера protobuf-полей и точные URL вслепую.
+> Правило проекта из `SPOTIFY_CONNECT_PROTOCOL.md`: **где документация расходится с реальным захватом официального клиента — побеждает захват.** Схема `social_connect_v2.proto` и формат Dealer push уже закрыты через MIT `librespot`, поэтому живой перехват нужен только для тел/URL HTTP-запросов:
 
-Перед написанием кода нужно записать через DevTools (`open.spotify.com`) или прокси официального Spotify Desktop/iOS:
-
-1. **Создание Jam** — точный путь (`social-connect/v2/sessions` vs `.../create`), метод, JSON или protobuf, поля типа сессии (`initial_session_type`, `is_discoverable`, права гостей).
-2. **Предпросмотр по токену (`info`)** — точный URL, чтобы показать имя хоста и число участников *до* входа.
-3. **Вход по токену (`join`)** — точный URL, параметры `local_device_id`, `listening` (`true` = слушать на этом Mac, `false` = только управлять очередью), поведение с `device_id`.
-4. **Команды управления (`commands/from/...`)** — точный формат смены `queue_only_mode` / `playback_controls`, кика участника, переключения режима «слушаю / только управляю», удаления/завершения сессии (v2 vs v3).
-5. **Точные номера полей protobuf** для `Session`, `SessionMember`, `SessionUpdate`, `PlaybackControl` — плюс проверить, принимает ли `social-connect/v2` ответ в JSON (`Accept: application/json`) или нужен строго `?alt=protobuf`.
-6. **Проверка токенов `Glidify`**: принимает ли `spclient` запросы к `social-connect/v2/*` с текущей парой `KeymasterSession.accessToken()` + `ClientTokenProvider.token()`.
+1. **Создание Jam** — точный путь (`social-connect/v2/sessions` vs `.../create`), метод (`POST`), JSON или protobuf, поля типа сессии (`initial_session_type`, `is_discoverable`, `playback_controls` / `queue_only_mode`).
+2. **Предпросмотр по токену (`info`)** — точный URL (`social-connect/v2/sessions/info/<token>`?), чтобы показать имя хоста и число участников *до* входа.
+3. **Вход по токену (`join`)** — точный URL (`social-connect/v2/sessions/join/<token>`?), параметры `local_device_id`, `listening` (`true` = слушать на этом Mac, `false` = только управлять очередью), поведение с `device_id`.
+4. **Команды управления (`commands/from/...`)** — точный формат смены `queue_only_mode` / `playback_controls`, кика участника, переключения режима «слушаю / только управляю», удаления/завершения сессии (`DELETE` / `POST` в `v2` vs `v3`).
+5. **Проверка новых полей `Session` (после `1.2.52.442`)**: в `soloist 2.0.0.24` есть `logical_playback_identifier` и `playback_control`/`playback_controls` — сверить на живом ответе `current?alt=protobuf` (и проверить, работает ли `Accept: application/json`).
+6. **Проверка токенов `Glidify`**: принимает ли `spclient` запросы к `social-connect/v2/*` и `v3/*` с текущей парой `KeymasterSession.accessToken()` + `ClientTokenProvider.token()`.
 7. **Dealer-подписка**: прилетают ли фреймы `social-connect/v2/session_update` автоматически на существующий сокет (как `hm://connect-state/v1/cluster`), или требуется отдельная подписка.
 8. **Атрибуция в очереди**: передаёт ли `ClusterUpdate` (`ProvidedTrack.metadata`) имя/ID участника, который добавил трек в Jam-очередь.
+
+### Лицензии сторонних проектов (важно для сохранения MIT)
+
+- **`Glidify`**: **MIT** ([LICENSE](../LICENSE)).
+- **`librespot-org/librespot`**: **MIT** — можно свободно сверять протокол и `social_connect_v2.proto` (при прямом копировании кода сохранять copyright notice).
+- **`iTomKo/Outify`**: **GPL-3.0** — **не копировать и не портировать код**.
+- **`devgianlu/go-librespot`**: **GPL-3.0** — **не копировать и не портировать код** (к тому же у нас роль движка выполняет `Soloist`).
 
 ---
 
@@ -212,10 +293,10 @@ JamService сохраняет currentSession → дальнейшие обнов
 
 ## 7. Чеклист открытых вопросов (закрыть в Фазе 0)
 
-- [ ] Точные пути и тела запросов `create`, `info`, `join`, `commands`, `delete` / `leave` (`v2` vs `v3`).
-- [ ] Поддерживает ли `social-connect/v2` JSON, или везде обязателен `?alt=protobuf`.
-- [ ] Точные номера тегов protobuf для `Session`, `SessionMember`, `SessionUpdate`, `PlaybackControl`.
-- [ ] Принимает ли `social-connect/v2` текущую связку `KeymasterSession` + `ClientTokenProvider` от `Glidify`.
+- [ ] Точные пути и тела HTTP-запросов `create`, `info`, `join`, `commands`, `delete` / `leave` (`v2` vs `v3`).
+- [ ] Поддерживает ли `social-connect/v2` JSON, или везде обязателен `?alt=protobuf` (Dealer push `session_update` уже подтверждён как JSON).
+- [ ] Проверить новые поля `Session` после `1.2.52.442` (`logical_playback_identifier`, `playback_controls` — остальные теги `1..14` уже взяты из MIT `social_connect_v2.proto`).
+- [ ] Принимает ли `social-connect/v2` / `v3` текущую связку `KeymasterSession` + `ClientTokenProvider` от `Glidify`.
 - [ ] Приходят ли `social-connect/v2/session_update` в `DealerConnection` без дополнительной подписки.
 - [ ] Какие именно поля приходят в `ProvidedTrack.metadata` для отображения «кто добавил трек».
 - [ ] Как ведёт себя `spotify.link` при запросе без браузерного User-Agent (302 или HTML с meta/OG).
