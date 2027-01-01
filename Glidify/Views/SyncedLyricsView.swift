@@ -1856,6 +1856,7 @@ struct ActiveKaraokeWordLine: View {
                 fontSize: fontSize,
                 isRtl: isRtl,
                 isActive: true,
+                isPlaybackAnimating: isPlaybackAnimating,
                 inactiveOpacity: 1.0,
             )
         }
@@ -1922,6 +1923,7 @@ private struct KaraokeWordFlow: View {
     let fontSize: CGFloat
     let isRtl: Bool
     let isActive: Bool
+    let isPlaybackAnimating: Bool
     let inactiveOpacity: Double
 
     var body: some View {
@@ -1939,6 +1941,7 @@ private struct KaraokeWordFlow: View {
                     fontSize: fontSize,
                     isRtl: isRtl,
                     isActive: isActive,
+                    isPlaybackAnimating: isPlaybackAnimating,
                     inactiveOpacity: inactiveOpacity,
                 )
             }
@@ -1952,7 +1955,10 @@ private struct KaraokeWordView: View {
     let fontSize: CGFloat
     let isRtl: Bool
     let isActive: Bool
+    let isPlaybackAnimating: Bool
     let inactiveOpacity: Double
+
+    @State private var liftProgress: CGFloat = 0
 
     private static let liftAmount: CGFloat = 2.5
     private static let floatMinMs: Double = 700
@@ -1967,11 +1973,19 @@ private struct KaraokeWordView: View {
         return min(max((positionMs - Double(word.startTimeMs)) / span, 0), 1)
     }
 
-    /// Vitrine's critically damped float-up curve: `1 - (1 + x) * exp(-x)`.
-    private var lift: CGFloat {
+    /// Vitrine's critically damped float-up curve: `1 - (1 + x) * exp(-x)` (used when paused).
+    private var exactLift: CGFloat {
         let duration = max(Double(word.endTimeMs - word.startTimeMs), Self.floatMinMs)
         let x = max(0, positionMs - Double(word.startTimeMs) + Self.floatLeadMs) / duration * 5.0
         return Self.liftAmount * CGFloat(1.0 - (1.0 + x) * exp(-x))
+    }
+
+    private var isPastLead: Bool {
+        positionMs >= Double(word.startTimeMs) - Self.floatLeadMs
+    }
+
+    private var liftDurationSeconds: Double {
+        max(Double(word.endTimeMs - word.startTimeMs), Self.floatMinMs) / 1000.0
     }
 
     /// Soft white bloom for held words (>= 900 ms).
@@ -1997,41 +2011,84 @@ private struct KaraokeWordView: View {
             baseText
                 .foregroundStyle(.white.opacity(inactiveOpacity))
         } else {
+            let displayedLift: CGFloat = isPlaybackAnimating
+                ? (Self.liftAmount * liftProgress)
+                : exactLift
+
             activeText(baseText)
-                .offset(y: -lift)
+                .offset(y: -displayedLift)
+                .onAppear {
+                    if !isPlaybackAnimating || positionMs >= Double(word.endTimeMs) {
+                        liftProgress = exactLift / Self.liftAmount
+                    } else if isPastLead {
+                        liftProgress = exactLift / Self.liftAmount
+                        let startProg = liftProgress
+                        if startProg < 0.99 {
+                            DispatchQueue.main.async {
+                                withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
+                                    liftProgress = 1
+                                }
+                            }
+                        }
+                    } else {
+                        liftProgress = 0
+                    }
+                }
+                .onChange(of: isPastLead) { _, past in
+                    guard isPlaybackAnimating else {
+                        liftProgress = exactLift / Self.liftAmount
+                        return
+                    }
+                    if past {
+                        withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
+                            liftProgress = 1
+                        }
+                    } else {
+                        withAnimation(MotionTokens.fadeFast) {
+                            liftProgress = 0
+                        }
+                    }
+                }
+                .onChange(of: isPlaybackAnimating) { _, playing in
+                    if !playing {
+                        var tx = Transaction()
+                        tx.animation = nil
+                        withTransaction(tx) {
+                            liftProgress = exactLift / Self.liftAmount
+                        }
+                    } else if isPastLead && liftProgress < 0.99 {
+                        withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
+                            liftProgress = 1
+                        }
+                    }
+                }
         }
     }
 
-    @ViewBuilder
     private func activeText(_ text: Text) -> some View {
-        if sweepProgress <= 0 {
-            text.foregroundStyle(.white.opacity(Self.dimAlpha))
-        } else if sweepProgress >= 1.0 {
-            text.foregroundStyle(.white.opacity(min(1.0, 0.94 + 0.06 * glowIntensity)))
-        } else {
-            // Single-pass linear-gradient foreground avoids per-word `.mask` + `.shadow`
-            // offscreen `CGDrawingLayer` / `CGContextEndTransparencyLayer` CPU rasterization.
-            let feather = 0.28
-            // Advance rawStart independently past (1 - feather) so the sweep glides all the way
-            // across the final letters instead of stalling at 0.72..1.0 and snapping to solid white.
-            let rawStart = sweepProgress * (1.0 + feather) - feather
-            let rawEnd = rawStart + feather
-            let edgeStart = min(1.0, max(0.0, rawStart))
-            let edgeEnd = min(1.0, max(0.0, rawEnd))
-            let dimColor = Color.white.opacity(Self.dimAlpha)
-            text.foregroundStyle(
-                LinearGradient(
-                    stops: [
-                        .init(color: .white, location: 0.0),
-                        .init(color: .white, location: edgeStart),
-                        .init(color: dimColor, location: edgeEnd),
-                        .init(color: dimColor, location: 1.0),
-                    ],
-                    startPoint: isRtl ? .trailing : .leading,
-                    endPoint: isRtl ? .leading : .trailing,
-                ),
-            )
-        }
+        // Keep one unconditional `LinearGradient` view type across 0% -> 100% so SwiftUI never
+        // swaps `_ConditionalContent` identity mid-word (which cancels the GPU lift animation
+        // and snaps the word straight up on the first tick).
+        let feather = 0.28
+        let rawStart = sweepProgress * (1.0 + feather) - feather
+        let rawEnd = rawStart + feather
+        let edgeStart = min(1.0, max(0.0, rawStart))
+        let edgeEnd = min(1.0, max(0.0, rawEnd))
+        let brightAlpha = sweepProgress >= 1.0 ? min(1.0, 0.94 + 0.06 * glowIntensity) : 1.0
+        let litColor = Color.white.opacity(brightAlpha)
+        let dimColor = Color.white.opacity(Self.dimAlpha)
+        return text.foregroundStyle(
+            LinearGradient(
+                stops: [
+                    .init(color: litColor, location: 0.0),
+                    .init(color: litColor, location: edgeStart),
+                    .init(color: dimColor, location: edgeEnd),
+                    .init(color: dimColor, location: 1.0),
+                ],
+                startPoint: isRtl ? .trailing : .leading,
+                endPoint: isRtl ? .leading : .trailing,
+            ),
+        )
     }
 }
 
