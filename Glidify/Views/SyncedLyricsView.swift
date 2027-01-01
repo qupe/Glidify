@@ -2012,8 +2012,12 @@ private struct KaraokeWordView: View {
             // Single-pass linear-gradient foreground avoids per-word `.mask` + `.shadow`
             // offscreen `CGDrawingLayer` / `CGContextEndTransparencyLayer` CPU rasterization.
             let feather = 0.28
-            let edgeEnd = min(1.0, sweepProgress * (1.0 + feather))
-            let edgeStart = max(0.0, edgeEnd - feather)
+            // Advance rawStart independently past (1 - feather) so the sweep glides all the way
+            // across the final letters instead of stalling at 0.72..1.0 and snapping to solid white.
+            let rawStart = sweepProgress * (1.0 + feather) - feather
+            let rawEnd = rawStart + feather
+            let edgeStart = min(1.0, max(0.0, rawStart))
+            let edgeEnd = min(1.0, max(0.0, rawEnd))
             let dimColor = Color.white.opacity(Self.dimAlpha)
             text.foregroundStyle(
                 LinearGradient(
