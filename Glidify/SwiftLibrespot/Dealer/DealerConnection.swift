@@ -45,6 +45,7 @@ public actor DealerConnection {
     /// Message publisher
     private nonisolated(unsafe) let clusterUpdateSubject = PassthroughSubject<ClusterUpdateProto, Never>()
     private nonisolated(unsafe) let socialSessionUpdateSubject = PassthroughSubject<Data, Never>()
+    private nonisolated(unsafe) let productStateUpdateSubject = PassthroughSubject<Void, Never>()
 
     // MARK: - Publishers
 
@@ -55,6 +56,11 @@ public actor DealerConnection {
     /// Raw JSON bytes pushed on `social-connect/v2/session_update` (decoded leniently by `JamSessionUpdate`).
     public nonisolated var socialSessionUpdates: AnyPublisher<Data, Never> {
         socialSessionUpdateSubject.eraseToAnyPublisher()
+    }
+
+    /// Ping emitted when Spotify pushes `ap://product-state-update` (e.g. Private Session changed on another device).
+    public nonisolated var productStateUpdates: AnyPublisher<Void, Never> {
+        productStateUpdateSubject.eraseToAnyPublisher()
     }
 
     // MARK: - Initialization
@@ -299,6 +305,8 @@ public actor DealerConnection {
             await handleClusterUpdate(dealerMsg)
         } else if uri.starts(with: "social-connect/v2/session_update") {
             handleSocialSessionUpdate(dealerMsg)
+        } else if uri.starts(with: "ap://product-state-update") {
+            productStateUpdateSubject.send(())
         } else {
             debugLog("DealerConnection", "Unhandled URI: \(uri)")
         }

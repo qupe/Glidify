@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MenuBarPlayerController.shared.install()
             AudioSettingsController.shared.pushToEngine()
             AppShortcutStore.shared.start()
+            PrivateSessionController.shared.start()
             DiscordRPCService.shared.startIfEnabled()
             if CommandLine.arguments.contains("--verify-menubar") || CommandLine.arguments.contains("--verify-menubar-expanded") || CommandLine.arguments.contains("--verify-menubar-glass") {
                 Task { @MainActor in

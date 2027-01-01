@@ -92,6 +92,8 @@ nonisolated struct PlayerSnapshot: Equatable {
     /// Whichever device is playing, mirrored from the cluster.
     var playback: PlaybackState?
     var queue: QueueState?
+    /// Cluster-level `is_private_player_state` (field 14).
+    var isClusterPrivateSession = false
 }
 
 enum SpotifyPlayer {

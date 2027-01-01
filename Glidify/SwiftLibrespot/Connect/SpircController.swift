@@ -27,6 +27,9 @@ public actor SpircController {
     /// Whether the controller reports to the cluster: from registration until the shutdown.
     public private(set) var isReady = false
 
+    /// Local Private Session flag reflected on Glidify's own hidden Connect device info (field 11).
+    private var isPrivateSession: Bool
+
     /// Heartbeat task; Spotify expects periodic PutState even without
     /// changes, and other clients drop devices that go quiet.
     private var heartbeatTask: Task<Void, Never>?
@@ -49,6 +52,8 @@ public actor SpircController {
         public let devices: [ConnectedDevice]
         /// What the active device is playing, as it last reported it.
         public let playerState: PlayerState?
+        /// Whether the Connect cluster reports `is_private_player_state` (field 14).
+        public let isPrivatePlayerState: Bool
 
         public struct ConnectedDevice: Sendable, Identifiable {
             public let id: String
@@ -59,6 +64,8 @@ public actor SpircController {
             /// The device says it takes no volume commands. Speakers hides its
             /// slider on this, so dropping it drew a control that does nothing.
             public let disableVolume: Bool
+            /// Whether this Connect device advertises `is_private_session` (field 11).
+            public let isPrivateSession: Bool
         }
     }
 
@@ -67,11 +74,19 @@ public actor SpircController {
     public init(
         deviceInfo: DeviceInfo,
         dealerConnection: DealerConnection,
+        isPrivateSession: Bool = false,
     ) {
         self.deviceInfo = deviceInfo
         self.dealerConnection = dealerConnection
+        self.isPrivateSession = isPrivateSession
 
         debugLog("SpircController", "Created for device: \(deviceInfo.deviceName)")
+    }
+
+    public func setPrivateSession(_ enabled: Bool) async {
+        guard enabled != isPrivateSession else { return }
+        isPrivateSession = enabled
+        await publishState(reason: .privateSessionChanged)
     }
 
     /// Initialize SPIRC controller and register with Spotify Connect
@@ -121,9 +136,9 @@ public actor SpircController {
     /// sleeping again, so none overtakes the one before it: they are separate HTTP requests, and
     /// the cluster keeps whichever it handles last. librespot's Spirc awaits each PutState in its
     /// loop the same way.
-    private func publishState() async {
+    private func publishState(reason: PutStateReason = .spircHello) async {
         guard isReady else { return }
-        await send(buildPutStateRequest())
+        await send(buildPutStateRequest(reason: reason))
     }
 
     private func startHeartbeat() {
@@ -173,12 +188,12 @@ public actor SpircController {
     }
 
     /// A PutState for this device, never active: it plays nothing.
-    func buildPutStateRequest(at date: Date = Date()) -> PutStateRequestProto {
+    func buildPutStateRequest(at date: Date = Date(), reason: PutStateReason = .spircHello) -> PutStateRequestProto {
         var request = PutStateRequestProto()
         request.device = buildDevice()
         request.memberType = .connectState
         request.isActive = false
-        request.putStateReason = .spircHello
+        request.putStateReason = reason
         request.clientSideTimestamp = UInt64(date.timeIntervalSince1970 * 1000)
         return request
     }
@@ -197,6 +212,7 @@ public actor SpircController {
         deviceInfoProto.clientId = "65b708073fc0480ea92a077233ca87bd" // Spotify desktop client id
         deviceInfoProto.brand = deviceInfo.brandName
         deviceInfoProto.model = deviceInfo.modelName
+        deviceInfoProto.isPrivateSession = isPrivateSession
 
         var caps = ConnectCapabilities()
         // It plays nothing, so it registers as the web player does when it cannot play:
@@ -255,6 +271,7 @@ public actor SpircController {
                 isActive: deviceId == cluster.activeDeviceId,
                 volume: deviceInfoProto.volume,
                 disableVolume: deviceInfoProto.capabilities.disableVolume,
+                isPrivateSession: deviceInfoProto.isPrivateSession,
             )
         }.sorted { lhs, rhs in
             let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
@@ -265,6 +282,7 @@ public actor SpircController {
             activeDeviceId: cluster.activeDeviceId,
             devices: devices,
             playerState: cluster.playerState,
+            isPrivatePlayerState: cluster.isPrivatePlayerState,
         ))
     }
 }

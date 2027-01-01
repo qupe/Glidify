@@ -864,3 +864,14 @@
 "jam.error.malformed" = "Spotify-Jam-Antwort konnte nicht gelesen werden.";
 "jam.error.endpoint_unavailable" = "Für diese Jam-Aktion ist der aktuelle Spotify-Endpunkt noch nicht hinterlegt";
 "playing_on.title" = "Wiedergabe auf";
+"private_session.section" = "Private Session";
+"private_session.title" = "Private Session";
+"private_session.subtitle.off" = "Verbirgt Wiedergabe für 6 Stunden.";
+"private_session.subtitle.local_remaining %@" = "Noch %@ · Discord pausiert.";
+"private_session.subtitle.remote %@" = "Auf %@ · Discord pausiert.";
+"private_session.status.off" = "Aus";
+"private_session.status.active" = "Aktiv";
+"private_session.status.remote" = "Aktiv";
+"private_session.footer" = "Synchronisiert über alle Spotify-Geräte und pausiert Discord Rich Presence.";
+"discord.status.paused_private" = "Pausiert (Private Session)";
+"speakers.private_session_badge" = "Private Session aktiv";

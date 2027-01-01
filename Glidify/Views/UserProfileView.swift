@@ -222,6 +222,10 @@ struct UserProfileView: View {
                     systemImage: "slider.horizontal.3",
                     footer: "profile.manage_account.footer",
                 ) {
+                    PrivateSessionToggleRow()
+
+                    SettingsRowDivider()
+
                     SettingsRow(title: "profile.manage_account") {
                         SettingsLinkCapsule(
                             titleKey: "profile.open_in_spotify",

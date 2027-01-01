@@ -37,9 +37,10 @@ public nonisolated enum MemberType: UInt32, Sendable {
     case connectState = 2
 }
 
-/// Reason for PutStateRequest: the one the registration and its heartbeat send.
+/// Reason for PutStateRequest: registration/heartbeat or Private Session transitions.
 public nonisolated enum PutStateReason: UInt32, Sendable {
     case spircHello = 1
+    case privateSessionChanged = 16
 }
 
 /// Device type
@@ -187,6 +188,7 @@ public nonisolated struct ConnectDeviceInfo: Sendable {
             case 4: info.capabilities = ConnectCapabilities.parse(from: field.bytes)
             case 7: info.deviceType = DeviceType(rawValue: UInt32(truncatingIfNeeded: field.value)) ?? .unknown
             case 10: info.deviceId = field.string
+            case 11: info.isPrivateSession = field.bool
             default: break
             }
         }
@@ -423,6 +425,7 @@ public nonisolated struct Cluster: Sendable {
     public var activeDeviceId: String = ""
     public var playerState: PlayerState?
     public var devices: [String: ConnectDeviceInfo] = [:]
+    public var isPrivatePlayerState: Bool = false
 
     public init() {}
 
@@ -438,6 +441,7 @@ public nonisolated struct Cluster: Sendable {
                 // map<string, DeviceInfo>: the entry's key in 1, the device in 2.
                 let entry = field.fields
                 cluster.devices[entry.last(1)?.string ?? ""] = ConnectDeviceInfo.parse(from: entry.last(2)?.bytes ?? Data())
+            case 14: cluster.isPrivatePlayerState = field.bool
             default: break
             }
         }

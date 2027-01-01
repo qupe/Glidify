@@ -40,6 +40,7 @@ public actor LibrespotSession {
     private var resolvedEndpoints: ResolvedEndpoints?
     private var dealerConnection: DealerConnection?
     private var spircController: SpircController?
+    private var isPrivateSession: Bool
 
     // MARK: - Events
 
@@ -49,6 +50,8 @@ public actor LibrespotSession {
         case cluster(SpircController.ClusterState)
         /// Raw JSON bytes pushed on `social-connect/v2/session_update`.
         case socialSessionUpdate(Data)
+        /// Ping pushed on `ap://product-state-update` (account-wide settings / Private Session changed).
+        case productStateUpdated
     }
 
     /// The session's states and what Spirc hears, for one consumer, in the
@@ -58,8 +61,9 @@ public actor LibrespotSession {
 
     // MARK: - Initialization
 
-    public init(deviceInfo: DeviceInfo) {
+    public init(deviceInfo: DeviceInfo, initialPrivateSession: Bool = false) {
         self.deviceInfo = deviceInfo
+        isPrivateSession = initialPrivateSession
         (events, eventSink) = AsyncStream.makeStream(of: Event.self)
         eventSink.yield(.state(state))
         debugLog("LibrespotSession", "Session created for device: \(deviceInfo.deviceName)")
@@ -107,6 +111,7 @@ public actor LibrespotSession {
             spircController = SpircController(
                 deviceInfo: deviceInfo,
                 dealerConnection: dealerConnection!,
+                isPrivateSession: isPrivateSession,
             )
             try await spircController!.initialize()
             setupSpircSubscriptions()
@@ -136,6 +141,11 @@ public actor LibrespotSession {
     /// to reconnect with rather than resurrecting a signed-out account.
     public func forgetCredentials() {
         credentials = nil
+    }
+
+    func setPrivateSession(_ enabled: Bool) async {
+        isPrivateSession = enabled
+        await spircController?.setPrivateSession(enabled)
     }
 
     /// The dealer socket died on its own. Only a *connected* session reacts: a disconnect
@@ -179,6 +189,10 @@ public actor LibrespotSession {
 
         dealerConnection?.socialSessionUpdates
             .sink { [eventSink] in eventSink.yield(.socialSessionUpdate($0)) }
+            .store(in: &spircSubscriptions)
+
+        dealerConnection?.productStateUpdates
+            .sink { [eventSink] in eventSink.yield(.productStateUpdated) }
             .store(in: &spircSubscriptions)
     }
 }

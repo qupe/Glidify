@@ -871,3 +871,14 @@
 "jam.error.malformed" = "Could not read Spotify Jam response.";
 "jam.error.endpoint_unavailable" = "This Jam action is not wired to the current Spotify route yet";
 "playing_on.title" = "Playing On";
+"private_session.section" = "Private Session";
+"private_session.title" = "Private Session";
+"private_session.subtitle.off" = "Hides listening for 6 hours.";
+"private_session.subtitle.local_remaining %@" = "%@ left · Discord paused.";
+"private_session.subtitle.remote %@" = "Active on %@ · Discord paused.";
+"private_session.status.off" = "Off";
+"private_session.status.active" = "Active";
+"private_session.status.remote" = "Active";
+"private_session.footer" = "Syncs across Spotify devices and pauses Discord Rich Presence.";
+"discord.status.paused_private" = "Paused (Private Session)";
+"speakers.private_session_badge" = "Private Session active";

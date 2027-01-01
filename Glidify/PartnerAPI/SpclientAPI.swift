@@ -345,6 +345,53 @@ nonisolated struct SpclientAPI: Sendable {
         )
     }
 
+    // MARK: - Client settings (Private Session)
+
+    /// Toggles Spotify's real server-side account-wide Private Session via
+    /// `PUT clientsettings/api/v1/` (`spotify.settingsapi.v1.UpdateSettingRequest`).
+    ///
+    /// Captured from official Spotify Desktop (macOS 1.3.14.3042):
+    /// - Enable (6h): `setting_identifier = "private-session-duration"`, `new_value.string_value = "21600"`
+    /// - Disable:     `setting_identifier = "private-session-duration"`, `new_value.string_value = "0"`
+    func setPrivateSession(_ enabled: Bool, durationSeconds: Int = 21600) async throws {
+        let value = enabled ? String(max(1, durationSeconds)) : "0"
+        let encoded = ProtobufWriter.message {
+            $0.string(field: 1, "private-session-duration")
+            $0.bytes(field: 2, ProtobufWriter.message {
+                $0.string(field: 4, value)
+            })
+        }
+        let url = URL(string: "clientsettings/api/v1/", relativeTo: Self.baseURL)!.absoluteURL
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.httpBody = encoded
+        request.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-protobuf", forHTTPHeaderField: "Accept")
+        _ = try await send(request)
+    }
+
+    /// Reads Spotify's current server-side Private Session remaining seconds from
+    /// `GET nebula/v1/configuration/attributes` (`private-session-remaining` varint in field 3).
+    /// Returns `nil` when Private Session is off.
+    func privateSessionRemainingSeconds() async throws -> Int? {
+        let url = URL(string: "nebula/v1/configuration/attributes", relativeTo: Self.baseURL)!.absoluteURL
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/x-protobuf", forHTTPHeaderField: "Accept")
+        let data = try await send(request, reading: true)
+        for field in ProtobufReader.fields(in: data) where field.number == 1 && field.wireType == 2 {
+            let entry = field.fields
+            guard entry.last(1)?.string == "private-session-remaining",
+                  let valueBytes = entry.last(2)?.bytes
+            else { continue }
+            if let longField = ProtobufReader.fields(in: valueBytes).last(3), longField.wireType == 0 {
+                let secs = Int(longField.int64)
+                return secs > 0 ? secs : nil
+            }
+        }
+        return nil
+    }
+
     // MARK: - Song radio
 
     /// The playlist Spotify makes as a track's radio ("The Letter Radio"), asked for as the web

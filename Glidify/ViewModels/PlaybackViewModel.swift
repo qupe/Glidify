@@ -2193,6 +2193,10 @@ final class PlaybackViewModel {
 
     private func notifyIntegrations() {
         guard !GlidifyApp.hostsUnitTests else { return }
+        if PrivateSessionController.shared.isEffectivelyActive {
+            DiscordRPCService.shared.updatePlayback(nil)
+            return
+        }
         let track = currentTrack
         let uri = currentTrackUri
         let playing = isPlaying
@@ -2330,6 +2334,9 @@ final class PlaybackViewModel {
                 nextDeviceId: nextId,
                 nextReportedVol: nextVol,
             )
+        }
+        PrivateSessionController.shared.onEffectiveStateChanged = { [weak self] in
+            self?.notifyIntegrations()
         }
         Task { [weak self, player] in
             for await _ in glidifyObserve({ player.connection }) {

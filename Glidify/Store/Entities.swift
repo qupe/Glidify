@@ -362,6 +362,8 @@ nonisolated struct Device: Identifiable, Hashable, Encodable {
     /// An iPhone sets it: iOS will not let an app change system volume for another app. The
     /// slider reads it (`PlaybackViewModel.sliderRefused`) and does not move for such a device.
     var disableVolume: Bool = false
+    /// Whether this device reports Spotify Connect `is_private_session` (field 11).
+    var isPrivateSession: Bool = false
 }
 
 // MARK: - Spotify Connection

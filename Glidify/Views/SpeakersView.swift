@@ -281,10 +281,19 @@ struct SpeakerRow: View {
                         .scaleEffect(!reduceMotion && (device.isActive || isHovering) ? 1.04 : 1.0)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(device.name)
-                            .font(.system(size: 13, weight: device.isActive ? .semibold : .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(device.name)
+                                .font(.system(size: 13, weight: device.isActive ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if device.isPrivateSession {
+                                Image(systemName: "eye.slash.fill")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Color.indigo.opacity(0.9))
+                                    .help(Text("speakers.private_session_badge"))
+                                    .accessibilityLabel(Text("speakers.private_session_badge"))
+                            }
+                        }
                         Group {
                             if device.isActive {
                                 Text("speakers.type_active \(typeName)")

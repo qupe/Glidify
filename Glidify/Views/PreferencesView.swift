@@ -2695,8 +2695,101 @@ private struct ShortcutKeyCaptureView: NSViewRepresentable {
 private struct IntegrationsSettingsView: View {
     var body: some View {
         VStack(spacing: 16) {
+            PrivateSessionSettingsSection()
             DiscordRPCSettingsSection()
             AgentCLISettingsSection()
+        }
+    }
+}
+
+struct PrivateSessionToggleRow: View {
+    private let privateSession = PrivateSessionController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var subtitleText: String {
+        if let err = privateSession.lastError {
+            return err
+        }
+        if let remaining = privateSession.remainingFormatted {
+            let format = String(localized: "private_session.subtitle.local_remaining %@")
+            return String(format: format, remaining)
+        }
+        if let remoteName = privateSession.remotePrivateDeviceName {
+            let format = String(localized: "private_session.subtitle.remote %@")
+            return String(format: format, remoteName)
+        }
+        return String(localized: "private_session.subtitle.off")
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("private_session.title")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text(verbatim: subtitleText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(privateSession.lastError != nil ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: subtitleText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
+                if privateSession.isUpdating {
+                    ProgressView()
+                        .controlSize(.small)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+                Toggle(
+                    "private_session.title",
+                    isOn: Binding(
+                        get: { privateSession.isEffectivelyActive },
+                        set: { enabled in
+                            withAnimation(reduceMotion ? nil : MotionTokens.pill) {
+                                privateSession.setEnabled(enabled)
+                            }
+                        },
+                    ),
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(privateSession.isUpdating)
+                .animation(reduceMotion ? nil : MotionTokens.pill, value: privateSession.isEffectivelyActive)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+}
+
+private struct PrivateSessionSettingsSection: View {
+    private let privateSession = PrivateSessionController.shared
+
+    private var badgeText: String {
+        if let remaining = privateSession.remainingFormatted {
+            return "\(String(localized: "private_session.status.active")) · \(remaining)"
+        }
+        if privateSession.isMirroredFromRemote {
+            return String(localized: "private_session.status.remote")
+        }
+        return String(localized: "private_session.status.off")
+    }
+
+    private var badgeColor: Color {
+        privateSession.isEffectivelyActive ? .indigo : .secondary
+    }
+
+    var body: some View {
+        SettingsCard(
+            title: "private_session.section",
+            systemImage: "eye.slash",
+            footer: "private_session.footer",
+        ) {
+            PrivateSessionToggleRow()
+        } trailing: {
+            SettingsStatusBadge(verbatim: badgeText, color: badgeColor, showDot: privateSession.isEffectivelyActive)
         }
     }
 }
@@ -2774,6 +2867,7 @@ private struct AgentCLISettingsSection: View {
 
 private struct DiscordRPCSettingsSection: View {
     private let discord = DiscordRPCService.shared
+    private let privateSession = PrivateSessionController.shared
     @State private var appIdInput = ""
     @State private var isEditingAppId = false
     @State private var showGuide = false
@@ -2855,7 +2949,10 @@ private struct DiscordRPCSettingsSection: View {
     }
 
     private var statusText: String {
-        switch discord.status {
+        if discord.isEnabled && privateSession.isEffectivelyActive {
+            return String(localized: "discord.status.paused_private")
+        }
+        return switch discord.status {
         case .disabled: String(localized: "discord.status.disabled")
         case .missingClientId: String(localized: "discord.status.missing_app_id")
         case .waitingForDiscord: String(localized: "discord.status.waiting")
@@ -2866,7 +2963,10 @@ private struct DiscordRPCSettingsSection: View {
     }
 
     private var statusColor: Color {
-        switch discord.status {
+        if discord.isEnabled && privateSession.isEffectivelyActive {
+            return .indigo
+        }
+        return switch discord.status {
         case .connected: .green
         case .error: .red
         case .missingClientId: .orange

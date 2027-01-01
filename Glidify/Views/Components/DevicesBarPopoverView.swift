@@ -351,10 +351,19 @@ private struct DevicePopoverRow: View {
                 .scaleEffect(isHovering && !device.isRestricted ? 1.04 : 1.0)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(device.name)
-                        .font(.system(size: 12.5, weight: device.isActive ? .semibold : .medium))
-                        .foregroundStyle(.primary.opacity(device.isRestricted ? 0.50 : (device.isActive ? 1.0 : 0.92)))
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(device.name)
+                            .font(.system(size: 12.5, weight: device.isActive ? .semibold : .medium))
+                            .foregroundStyle(.primary.opacity(device.isRestricted ? 0.50 : (device.isActive ? 1.0 : 0.92)))
+                            .lineLimit(1)
+                        if device.isPrivateSession {
+                            Image(systemName: "eye.slash.fill")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.indigo.opacity(0.9))
+                                .help(Text("speakers.private_session_badge"))
+                                .accessibilityLabel(Text("speakers.private_session_badge"))
+                        }
+                    }
                     if device.isActive {
                         Text("speakers.type_active \(typeName)")
                             .font(.system(size: 10.5, weight: .medium))

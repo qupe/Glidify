@@ -27,6 +27,7 @@ public actor LibrespotClient {
     private let deviceInfo: DeviceInfo
 
     private var session: LibrespotSession?
+    private var isPrivateSession = false
 
     /// Consumes the current session's events; cancelled when it is torn down.
     private var sessionEvents: Task<Void, Never>?
@@ -60,6 +61,10 @@ public actor LibrespotClient {
     public nonisolated let socialSessionEvents: AsyncStream<SocialSessionEvent>
     private nonisolated let socialSessionSink: AsyncStream<SocialSessionEvent>.Continuation
 
+    /// Fires when the session connects or Spotify pushes `ap://product-state-update`.
+    public nonisolated let productStateUpdates: AsyncStream<Void>
+    private nonisolated let productStateSink: AsyncStream<Void>.Continuation
+
     /// Changes the latest snapshot and yields it. Only called on this actor,
     /// so snapshots go out in the order they were made.
     private func publish(_ change: (inout PlayerSnapshot) -> Void) {
@@ -75,6 +80,7 @@ public actor LibrespotClient {
         deviceInfo = DeviceInfo.create(name: "Glidify")
         (snapshots, snapshotSink) = AsyncStream.makeStream(of: PlayerSnapshot.self, bufferingPolicy: .bufferingNewest(1))
         (socialSessionEvents, socialSessionSink) = AsyncStream.makeStream(of: SocialSessionEvent.self, bufferingPolicy: .bufferingOldest(64))
+        (productStateUpdates, productStateSink) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         debugLog("LibrespotClient", "Created for device \(deviceInfo.deviceName) (\(deviceInfo.deviceId))")
     }
 
@@ -97,7 +103,7 @@ public actor LibrespotClient {
             throw LibrespotError.invalidState("Initialization superseded")
         }
 
-        let newSession = LibrespotSession(deviceInfo: deviceInfo)
+        let newSession = LibrespotSession(deviceInfo: deviceInfo, initialPrivateSession: isPrivateSession)
         session = newSession
         subscribeToSession(newSession)
 
@@ -139,6 +145,7 @@ public actor LibrespotClient {
             $0.devices = nil
             $0.queue = nil
             $0.activeDeviceId = ""
+            $0.isClusterPrivateSession = false
             $0.clusterRevision += 1
         }
     }
@@ -209,6 +216,11 @@ public actor LibrespotClient {
         await session?.forgetCredentials()
     }
 
+    public func setPrivateSession(_ enabled: Bool) async {
+        isPrivateSession = enabled
+        await session?.setPrivateSession(enabled)
+    }
+
     // MARK: - Synchronous State (read without awaiting)
 
     /// Connection bookkeeping `forceReconnectSync` reads. The actor updates
@@ -266,6 +278,8 @@ public actor LibrespotClient {
                 handleClusterUpdate(cluster)
             case let .socialSessionUpdate(data):
                 socialSessionSink.yield(.update(data))
+            case .productStateUpdated:
+                productStateSink.yield(())
             }
         }
     }
@@ -275,6 +289,7 @@ public actor LibrespotClient {
         case .connected:
             publishConnectionState(connected: true)
             socialSessionSink.yield(.connected)
+            productStateSink.yield(())
         case .failed:
             publishConnectionState(connected: false)
             startAutoRecoveryIfNeeded()
@@ -316,6 +331,7 @@ public actor LibrespotClient {
         publish {
             $0.devices = devices
             $0.activeDeviceId = activeId
+            $0.isClusterPrivateSession = cluster.isPrivatePlayerState
             $0.clusterRevision += 1
         }
 
@@ -445,6 +461,7 @@ extension SpircController.ClusterState.ConnectedDevice {
             // muted device indistinguishable from one that never said.
             volumePercent: Int((Double(volume) / 65535.0 * 100).rounded()),
             disableVolume: disableVolume,
+            isPrivateSession: isPrivateSession,
         )
     }
 }

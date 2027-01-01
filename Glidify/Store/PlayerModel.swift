@@ -50,6 +50,9 @@ final class PlayerModel {
     /// to tell whether one landed while it waited.
     private(set) var clusterRevision = 0
 
+    /// Cluster-level `is_private_player_state` (field 14) reported by Spotify Connect.
+    private(set) var isClusterPrivateSession = false
+
     /// Holds an optimistic Connect device transfer briefly so stale heartbeats
     /// never bounce the UI back to the old device for a few milliseconds.
     private var pendingActiveDevice: (id: String?, expiresAt: Double)?
@@ -141,6 +144,9 @@ final class PlayerModel {
         let prevActiveVol = activeDevice?.volumePercent.map { Double($0) / 100 }
         if snapshot.devices != reportedDevices {
             reportedDevices = snapshot.devices
+        }
+        if snapshot.isClusterPrivateSession != isClusterPrivateSession {
+            isClusterPrivateSession = snapshot.isClusterPrivateSession
         }
         if snapshot.clusterRevision != clusterRevision {
             clusterRevision = snapshot.clusterRevision
@@ -344,6 +350,7 @@ private extension Device {
             isRestricted: isRestricted,
             volumePercent: volumePercent,
             disableVolume: disableVolume,
+            isPrivateSession: isPrivateSession,
         )
     }
 }

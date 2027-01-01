@@ -864,3 +864,14 @@
 "jam.error.malformed" = "Impossible de lire la réponse Spotify Jam.";
 "jam.error.endpoint_unavailable" = "La route Spotify actuelle pour cette action Jam n’est pas encore confirmée";
 "playing_on.title" = "Lecture sur";
+"private_session.section" = "Session privée";
+"private_session.title" = "Session privée";
+"private_session.subtitle.off" = "Masque l’écoute pendant 6 heures.";
+"private_session.subtitle.local_remaining %@" = "%@ restantes · Discord en pause.";
+"private_session.subtitle.remote %@" = "Sur %@ · Discord en pause.";
+"private_session.status.off" = "Désactivée";
+"private_session.status.active" = "Active";
+"private_session.status.remote" = "Active";
+"private_session.footer" = "Synchronisée avec tous vos appareils Spotify, met Discord en pause.";
+"discord.status.paused_private" = "En pause (session privée)";
+"speakers.private_session_badge" = "Session privée active";

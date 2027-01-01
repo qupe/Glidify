@@ -871,3 +871,14 @@
 "jam.error.malformed" = "Не удалось прочитать ответ Spotify Jam.";
 "jam.error.endpoint_unavailable" = "Для этого действия в Jam ещё не подтверждён актуальный адрес Spotify";
 "playing_on.title" = "Устройства";
+"private_session.section" = "Приватная сессия";
+"private_session.title" = "Приватная сессия";
+"private_session.subtitle.off" = "Скрывает прослушивания на 6 часов.";
+"private_session.subtitle.local_remaining %@" = "Осталось %@ · Discord на паузе.";
+"private_session.subtitle.remote %@" = "На %@ · Discord на паузе.";
+"private_session.status.off" = "Выкл";
+"private_session.status.active" = "Включена";
+"private_session.status.remote" = "Включена";
+"private_session.footer" = "Синхронизируется со Spotify на всех устройствах и ставит Discord на паузу.";
+"discord.status.paused_private" = "Пауза (приватная сессия)";
+"speakers.private_session_badge" = "Приватная сессия";

@@ -125,6 +125,9 @@ final class DiscordRPCService {
             return
         }
 
+        // Avoid redundant clear IPC frames while idle or suppressed by Private Session.
+        if snapshot == nil, lastSentSnapshot == nil { return }
+
         // Only send when state meaningfully changed (track, play/pause, or seek drift > 3s).
         if let last = lastSentSnapshot, let next = snapshot,
            last.trackUri == next.trackUri,
