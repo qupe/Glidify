@@ -127,10 +127,10 @@ enum ArtworkColorExtractor {
         }
     }
 
-    /// Generates a smooth 320px pre-blurred sRGB backdrop bitmap off the main thread
+    /// Generates a smooth 320px pre-blurred sRGB backdrop `CGImage` off the main thread
     /// matching `main`'s `.saturation(1.75).blur(radius: 68)` on 640px covers at ~0.4 MB
     /// instead of 80+ MB of Retina `.blur().drawingGroup()` Metal textures.
-    nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 32.0, saturation: Double = 1.75) -> Image? {
+    nonisolated static func makeBlurredBackdropCGImage(from data: Data, radius: Double = 32.0, saturation: Double = 1.75) -> CGImage? {
         let span = PerfProbe.beginSpan("CoreImage.blurBackdrop", detail: "320px")
         defer { PerfProbe.endSpan(span, minMs: 4.0, isBackground: !Thread.isMainThread) }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -152,10 +152,12 @@ enum ArtworkColorExtractor {
             .clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma])
             .cropped(to: CGRect(x: 0, y: 0, width: thumb.width, height: thumb.height))
-        guard let blurred = sharedCIContext.createCGImage(ciImage, from: ciImage.extent, format: .RGBA8, colorSpace: srgb) else {
-            return nil
-        }
-        return Image(decorative: blurred, scale: 1.0)
+        return sharedCIContext.createCGImage(ciImage, from: ciImage.extent, format: .RGBA8, colorSpace: srgb)
+    }
+
+    nonisolated static func makeBlurredBackdropImage(from data: Data, radius: Double = 32.0, saturation: Double = 1.75) -> Image? {
+        makeBlurredBackdropCGImage(from: data, radius: radius, saturation: saturation)
+            .map { Image(decorative: $0, scale: 1.0) }
     }
 
     nonisolated static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
@@ -489,7 +491,7 @@ final class DetailHeaderPaletteMemory {
 @MainActor
 enum CurrentTrackVisualCache {
     private static let maxEntries = 24
-    private static var entries: [String: (image: Image, blurred: Image?, palette: [Color])] = [:]
+    private static var entries: [String: (image: Image, blurred: Image?, blurredCG: CGImage?, palette: [Color])] = [:]
     private static var insertionOrder: [String] = []
     private static var registeredTrim = false
 
@@ -511,7 +513,13 @@ enum CurrentTrackVisualCache {
         return nil
     }
 
-    static func store(image: Image, blurred: Image? = nil, palette: [Color], key: String) {
+    static func cachedBlurredCGImage(for key: String?) -> CGImage? {
+        guard let key else { return nil }
+        registerTrimIfNeeded()
+        return entries[key]?.blurredCG
+    }
+
+    static func store(image: Image, blurred: Image? = nil, blurredCGImage: CGImage? = nil, palette: [Color], key: String) {
         registerTrimIfNeeded()
         if entries[key] == nil {
             insertionOrder.append(key)
@@ -520,7 +528,8 @@ enum CurrentTrackVisualCache {
                 entries.removeValue(forKey: evicted)
             }
         }
-        entries[key] = (image, blurred ?? entries[key]?.blurred, palette)
+        let existing = entries[key]
+        entries[key] = (image, blurred ?? existing?.blurred, blurredCGImage ?? existing?.blurredCG, palette)
     }
 
     private static func registerTrimIfNeeded() {
@@ -530,5 +539,631 @@ enum CurrentTrackVisualCache {
             entries.removeAll()
             insertionOrder.removeAll()
         }
+    }
+}
+
+// MARK: - GPU-Composited CoreAnimation Mesh Backdrop
+
+/// Renders the drifting blurred-artwork + screen-blended radial orb mesh backdrop purely in
+/// CoreAnimation layers so WindowServer composites motion on the GPU at ~0% CPU instead of
+/// redrawing a full-screen SwiftUI `Canvas` every frame.
+struct AppKitMeshBackdropRepresentable: NSViewRepresentable {
+    enum Style {
+        case fullScreen
+        case inspector
+    }
+
+    let style: Style
+    let palette: [Color]
+    let artCGImage: CGImage?
+    let artKey: String?
+    let isMotionActive: Bool
+    var snapGeneration: UInt64 = 0
+
+    func makeNSView(context _: Context) -> AppKitMeshBackdropView {
+        AppKitMeshBackdropView(style: style)
+    }
+
+    func updateNSView(_ view: AppKitMeshBackdropView, context _: Context) {
+        view.configure(
+            palette: palette,
+            artCGImage: artCGImage,
+            artKey: artKey,
+            isMotionActive: isMotionActive,
+            snapGeneration: snapGeneration,
+        )
+    }
+}
+
+final class AppKitMeshBackdropView: NSView {
+    private struct OrbSpec {
+        let paletteIndex: Int
+        let diameterFactor: CGFloat
+        let opacity: Double
+        let baseX: CGFloat
+        let ampX: CGFloat
+        let freqX: Double
+        let phaseX: Double
+        let useCosX: Bool
+        let baseY: CGFloat
+        let ampY: CGFloat
+        let freqY: Double
+        let phaseY: Double
+        let useCosY: Bool
+    }
+
+    private struct ArtLayerSpec {
+        let opacity: Float
+        let useScreenBlend: Bool
+        let scale: CGFloat
+        let ampX: CGFloat
+        let freqX: Double
+        let useCosX: Bool
+        let ampY: CGFloat
+        let freqY: Double
+        let useCosY: Bool
+        let degPerRad: Double
+        let initialDeg: Double
+    }
+
+    private struct StyleConfig {
+        let baseColor: CGColor
+        let baseGradAlpha0: CGFloat
+        let baseGradAlpha3: CGFloat
+        let baseGradBlack: CGFloat
+        let scrimColors: [CGColor]
+        let scrimLocations: [NSNumber]
+        let playRate: Double
+        let crossfadeDuration: CFTimeInterval
+        let orbs: [OrbSpec]
+        let artLayers: [ArtLayerSpec]
+    }
+
+    private final class ArtSlot {
+        let container = CALayer()
+        let layers: [CALayer]
+        var cgImage: CGImage?
+
+        init(specs: [ArtLayerSpec]) {
+            container.actions = AppKitMeshBackdropView.noActions
+            container.opacity = 0
+            container.masksToBounds = false
+            let built: [CALayer] = specs.map { spec in
+                let layer = CALayer()
+                layer.actions = AppKitMeshBackdropView.noActions
+                layer.opacity = spec.opacity
+                layer.contentsGravity = .resizeAspectFill
+                layer.magnificationFilter = .linear
+                layer.minificationFilter = .linear
+                if spec.useScreenBlend {
+                    layer.compositingFilter = "screenBlendMode"
+                }
+                return layer
+            }
+            layers = built
+            for layer in built {
+                container.addSublayer(layer)
+            }
+        }
+    }
+
+    private static let noActions: [String: CAAction] = [
+        "bounds": NSNull(),
+        "position": NSNull(),
+        "frame": NSNull(),
+        "opacity": NSNull(),
+        "transform": NSNull(),
+        "contents": NSNull(),
+        "colors": NSNull(),
+        "locations": NSNull(),
+        "startPoint": NSNull(),
+        "endPoint": NSNull(),
+        "hidden": NSNull(),
+    ]
+
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    private static func srgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1.0) -> CGColor {
+        CGColor(colorSpace: srgbSpace, components: [r, g, b, a]) ?? CGColor(red: r, green: g, blue: b, alpha: a)
+    }
+
+    private static func config(for style: AppKitMeshBackdropRepresentable.Style) -> StyleConfig {
+        switch style {
+        case .fullScreen:
+            StyleConfig(
+                baseColor: srgb(0.03, 0.03, 0.05),
+                baseGradAlpha0: 0.45,
+                baseGradAlpha3: 0.35,
+                baseGradBlack: 0.65,
+                scrimColors: [srgb(0, 0, 0, 0.16), srgb(0, 0, 0, 0.22), srgb(0, 0, 0, 0.34)],
+                scrimLocations: [0.0, 0.5, 1.0],
+                playRate: 0.85,
+                crossfadeDuration: 0.75,
+                orbs: [
+                    OrbSpec(paletteIndex: 0, diameterFactor: 1.38, opacity: 0.40, baseX: 0.24, ampX: 0.24, freqX: 0.78, phaseX: 0.0, useCosX: false, baseY: 0.34, ampY: 0.28, freqY: 0.62, phaseY: 0.0, useCosY: true),
+                    OrbSpec(paletteIndex: 1, diameterFactor: 1.44, opacity: 0.44, baseX: 0.76, ampX: 0.22, freqX: 0.68, phaseX: 0.0, useCosX: true, baseY: 0.38, ampY: 0.30, freqY: 0.74, phaseY: 0.0, useCosY: false),
+                    OrbSpec(paletteIndex: 2, diameterFactor: 1.32, opacity: 0.36, baseX: 0.50, ampX: 0.36, freqX: 0.56, phaseX: 1.4, useCosX: false, baseY: 0.72, ampY: 0.22, freqY: 0.70, phaseY: 0.0, useCosY: true),
+                    OrbSpec(paletteIndex: 3, diameterFactor: 1.28, opacity: 0.32, baseX: 0.74, ampX: 0.20, freqX: 0.88, phaseX: 2.6, useCosX: false, baseY: 0.24, ampY: 0.28, freqY: 0.58, phaseY: 0.0, useCosY: true),
+                ],
+                artLayers: [
+                    ArtLayerSpec(opacity: 0.64, useScreenBlend: false, scale: 1.58, ampX: 46, freqX: 0.55, useCosX: true, ampY: 34, freqY: 0.45, useCosY: false, degPerRad: 14.0, initialDeg: 0.0),
+                    ArtLayerSpec(opacity: 0.40, useScreenBlend: true, scale: 1.48, ampX: 42, freqX: 0.42, useCosX: false, ampY: 32, freqY: 0.50, useCosY: true, degPerRad: -11.0, initialDeg: 125.0),
+                ],
+            )
+        case .inspector:
+            StyleConfig(
+                baseColor: srgb(0.04, 0.04, 0.06),
+                baseGradAlpha0: 0.42,
+                baseGradAlpha3: 0.35,
+                baseGradBlack: 0.55,
+                scrimColors: [srgb(0, 0, 0, 0.14), srgb(0, 0, 0, 0.32)],
+                scrimLocations: [0.0, 1.0],
+                playRate: 0.85,
+                crossfadeDuration: 0.70,
+                orbs: [
+                    OrbSpec(paletteIndex: 1, diameterFactor: 1.24, opacity: 0.68, baseX: 0.28, ampX: 0.34, freqX: 0.80, phaseX: 0.0, useCosX: false, baseY: 0.26, ampY: 0.26, freqY: 0.64, phaseY: 0.0, useCosY: true),
+                    OrbSpec(paletteIndex: 2, diameterFactor: 1.32, opacity: 0.66, baseX: 0.72, ampX: 0.30, freqX: 0.68, phaseX: 0.0, useCosX: true, baseY: 0.68, ampY: 0.26, freqY: 0.74, phaseY: 0.0, useCosY: false),
+                    OrbSpec(paletteIndex: 0, diameterFactor: 1.16, opacity: 0.60, baseX: 0.50, ampX: 0.36, freqX: 0.58, phaseX: 1.4, useCosX: false, baseY: 0.48, ampY: 0.32, freqY: 0.66, phaseY: 0.0, useCosY: true),
+                    OrbSpec(paletteIndex: 3, diameterFactor: 1.08, opacity: 0.56, baseX: 0.65, ampX: 0.28, freqX: 0.86, phaseX: 2.1, useCosX: true, baseY: 0.22, ampY: 0.24, freqY: 0.58, phaseY: 0.0, useCosY: false),
+                ],
+                artLayers: [
+                    ArtLayerSpec(opacity: 0.38, useScreenBlend: true, scale: 1.52, ampX: 20, freqX: 0.55, useCosX: true, ampY: 20, freqY: 0.46, useCosY: false, degPerRad: 14.0, initialDeg: 0.0),
+                ],
+            )
+        }
+    }
+
+    private let style: AppKitMeshBackdropRepresentable.Style
+    private let cfg: StyleConfig
+    private let baseGradientLayer = CAGradientLayer()
+    private let artSlots: [ArtSlot]
+    private let orbLayers: [CAGradientLayer]
+    private let scrimLayer = CAGradientLayer()
+
+    private var activeSlotIndex = 0
+    private var hasConfiguredOnce = false
+    private var lastSnapGeneration: UInt64 = 0
+    private var lastSignature = ""
+    private var lastArtKey: String?
+    private var lastHasArtImage = false
+    private var lastBoundsSize: CGSize = .zero
+    private var lastPaletteCG: [CGColor] = []
+    private var lastLuminousCG: [CGColor] = []
+
+    private var isMotionRunning = false
+    private var accumulatedMotionSeconds: CFTimeInterval = 0
+    private var motionResumedAt: CFTimeInterval?
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    init(style: AppKitMeshBackdropRepresentable.Style) {
+        self.style = style
+        self.cfg = Self.config(for: style)
+        self.artSlots = [ArtSlot(specs: cfg.artLayers), ArtSlot(specs: cfg.artLayers)]
+        self.orbLayers = cfg.orbs.map { _ in
+            let orb = CAGradientLayer()
+            orb.type = .radial
+            orb.startPoint = CGPoint(x: 0.5, y: 0.5)
+            orb.endPoint = CGPoint(x: 1.0, y: 1.0)
+            orb.locations = [0.0, 0.48, 1.0]
+            orb.compositingFilter = "screenBlendMode"
+            orb.actions = Self.noActions
+            return orb
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+        guard let root = layer else { return }
+        root.actions = Self.noActions
+        root.isOpaque = true
+        root.masksToBounds = true
+        root.backgroundColor = cfg.baseColor
+
+        baseGradientLayer.actions = Self.noActions
+        baseGradientLayer.startPoint = CGPoint(x: 0, y: 0)
+        baseGradientLayer.endPoint = CGPoint(x: 1, y: 1)
+        baseGradientLayer.locations = [0.0, 0.5, 1.0]
+        root.addSublayer(baseGradientLayer)
+
+        for slot in artSlots {
+            root.addSublayer(slot.container)
+        }
+        for orb in orbLayers {
+            root.addSublayer(orb)
+        }
+
+        scrimLayer.actions = Self.noActions
+        scrimLayer.startPoint = CGPoint(x: 0.5, y: 0)
+        scrimLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        scrimLayer.colors = cfg.scrimColors
+        scrimLayer.locations = cfg.scrimLocations
+        root.addSublayer(scrimLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        let size = bounds.size
+        guard size.width > 0.5, size.height > 0.5, size != lastBoundsSize else { return }
+        lastBoundsSize = size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutAllLayers(for: size)
+        CATransaction.commit()
+        if isMotionRunning {
+            installMotionAnimations(atElapsed: currentMotionSeconds())
+        } else {
+            applyStaticPositions(atElapsed: accumulatedMotionSeconds)
+        }
+    }
+
+    func configure(
+        palette: [Color],
+        artCGImage: CGImage?,
+        artKey: String?,
+        isMotionActive: Bool,
+        snapGeneration: UInt64,
+    ) {
+        let baseColors = (0 ..< 4).map { idx -> CGColor in
+            let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+            let ns = NSColor(c).usingColorSpace(.sRGB) ?? NSColor(red: 0.14, green: 0.15, blue: 0.20, alpha: 1.0)
+            return Self.srgb(ns.redComponent, ns.greenComponent, ns.blueComponent, 1.0)
+        }
+        let luminousColors = (0 ..< 4).map { idx -> CGColor in
+            let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
+            let lum = ArtworkColorExtractor.luminousVariant(of: c)
+            let ns = NSColor(lum).usingColorSpace(.sRGB) ?? NSColor(red: 0.30, green: 0.32, blue: 0.42, alpha: 1.0)
+            return Self.srgb(ns.redComponent, ns.greenComponent, ns.blueComponent, 1.0)
+        }
+
+        let signature = Self.makeSignature(baseColors: baseColors, artKey: artKey, hasImage: artCGImage != nil)
+        let shouldSnap = !hasConfiguredOnce || snapGeneration != lastSnapGeneration
+
+        if shouldSnap {
+            hasConfiguredOnce = true
+            lastSnapGeneration = snapGeneration
+            lastSignature = signature
+            lastArtKey = artKey
+            lastHasArtImage = (artCGImage != nil)
+            lastPaletteCG = baseColors
+            lastLuminousCG = luminousColors
+            applyVisuals(base: baseColors, luminous: luminousColors, artCG: artCGImage, animate: false)
+        } else if signature != lastSignature {
+            // Avoid crossfading to an empty dark frame while a real artwork URL is still decoding.
+            let droppingArtDuringDecode = (artCGImage == nil && artKey != nil && lastHasArtImage)
+            if !droppingArtDuringDecode {
+                let imageChanged = (artKey != lastArtKey || (artCGImage != nil) != lastHasArtImage)
+                lastSignature = signature
+                lastArtKey = artKey
+                lastHasArtImage = (artCGImage != nil)
+                lastPaletteCG = baseColors
+                lastLuminousCG = luminousColors
+                applyVisuals(
+                    base: baseColors,
+                    luminous: luminousColors,
+                    artCG: artCGImage,
+                    animate: true,
+                    crossfadeArt: imageChanged,
+                )
+            }
+        }
+
+        setMotionRunning(isMotionActive)
+    }
+
+    private static func makeSignature(baseColors: [CGColor], artKey: String?, hasImage: Bool) -> String {
+        var hasher = Hasher()
+        for cg in baseColors {
+            if let comps = cg.components, comps.count >= 3 {
+                hasher.combine(Int((comps[0] * 255).rounded()))
+                hasher.combine(Int((comps[1] * 255).rounded()))
+                hasher.combine(Int((comps[2] * 255).rounded()))
+            }
+        }
+        return "\(artKey ?? "")|\(hasImage ? 1 : 0)|\(hasher.finalize())"
+    }
+
+    private func applyVisuals(
+        base: [CGColor],
+        luminous: [CGColor],
+        artCG: CGImage?,
+        animate: Bool,
+        crossfadeArt: Bool = true,
+    ) {
+        let baseGradColors: [CGColor] = [
+            withAlpha(base[0], cfg.baseGradAlpha0),
+            withAlpha(base[3], cfg.baseGradAlpha3),
+            Self.srgb(0, 0, 0, cfg.baseGradBlack),
+        ]
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        if animate {
+            animateColors(on: baseGradientLayer, to: baseGradColors, key: "baseColors")
+        } else {
+            baseGradientLayer.removeAnimation(forKey: "baseColors")
+            baseGradientLayer.colors = baseGradColors
+        }
+
+        for (idx, orb) in orbLayers.enumerated() {
+            let spec = cfg.orbs[idx]
+            let color = luminous[spec.paletteIndex]
+            let op = CGFloat(min(0.95, spec.opacity))
+            let newColors: [CGColor] = [
+                withAlpha(color, op),
+                withAlpha(color, op * 0.38),
+                withAlpha(color, 0.0),
+            ]
+            if animate {
+                animateColors(on: orb, to: newColors, key: "orbColors")
+            } else {
+                orb.removeAnimation(forKey: "orbColors")
+                orb.colors = newColors
+            }
+        }
+
+        if !animate {
+            let active = artSlots[activeSlotIndex]
+            let inactive = artSlots[1 - activeSlotIndex]
+            inactive.container.removeAnimation(forKey: "fade")
+            inactive.container.opacity = 0
+            inactive.cgImage = nil
+            for layer in inactive.layers { layer.contents = nil }
+
+            active.container.removeAnimation(forKey: "fade")
+            active.cgImage = artCG
+            for layer in active.layers { layer.contents = artCG }
+            active.container.opacity = artCG != nil ? 1.0 : 0.0
+            layoutArtSlot(active, for: bounds.size)
+        } else if crossfadeArt {
+            let oldSlot = artSlots[activeSlotIndex]
+            let newSlotIndex = 1 - activeSlotIndex
+            let newSlot = artSlots[newSlotIndex]
+            activeSlotIndex = newSlotIndex
+
+            newSlot.cgImage = artCG
+            for layer in newSlot.layers { layer.contents = artCG }
+            layoutArtSlot(newSlot, for: bounds.size)
+
+            animateOpacity(on: oldSlot.container, to: 0.0)
+            animateOpacity(on: newSlot.container, to: artCG != nil ? 1.0 : 0.0)
+        }
+
+        CATransaction.commit()
+    }
+
+    private func animateColors(on layer: CAGradientLayer, to newColors: [CGColor], key: String) {
+        let fromColors = (layer.presentation()?.colors as? [CGColor]) ?? (layer.colors as? [CGColor]) ?? newColors
+        layer.colors = newColors
+        let anim = CABasicAnimation(keyPath: "colors")
+        anim.fromValue = fromColors
+        anim.toValue = newColors
+        anim.duration = cfg.crossfadeDuration
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(anim, forKey: key)
+    }
+
+    private func animateOpacity(on layer: CALayer, to target: Float) {
+        let fromOpacity = layer.presentation()?.opacity ?? layer.opacity
+        layer.opacity = target
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = fromOpacity
+        anim.toValue = target
+        anim.duration = cfg.crossfadeDuration
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(anim, forKey: "fade")
+    }
+
+    private func withAlpha(_ color: CGColor, _ alpha: CGFloat) -> CGColor {
+        color.copy(alpha: alpha) ?? color
+    }
+
+    private func layoutAllLayers(for size: CGSize) {
+        let fullFrame = CGRect(origin: .zero, size: size)
+        baseGradientLayer.frame = fullFrame
+        scrimLayer.frame = fullFrame
+        for slot in artSlots {
+            slot.container.frame = fullFrame
+            layoutArtSlot(slot, for: size)
+        }
+        let minDim = min(size.width, size.height)
+        for (idx, orb) in orbLayers.enumerated() {
+            let d = minDim * cfg.orbs[idx].diameterFactor
+            orb.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+        }
+    }
+
+    private func layoutArtSlot(_ slot: ArtSlot, for size: CGSize) {
+        guard size.width > 0.5, size.height > 0.5 else { return }
+        let srcW = CGFloat(max(slot.cgImage?.width ?? 320, 1))
+        let srcH = CGFloat(max(slot.cgImage?.height ?? 320, 1))
+        let fillScale = max(size.width / srcW, size.height / srcH)
+        let baseW = srcW * fillScale
+        let baseH = srcH * fillScale
+        for (idx, layer) in slot.layers.enumerated() {
+            let spec = cfg.artLayers[idx]
+            layer.bounds = CGRect(x: 0, y: 0, width: baseW * spec.scale, height: baseH * spec.scale)
+        }
+    }
+
+    private func currentMotionSeconds() -> CFTimeInterval {
+        guard let resumed = motionResumedAt else { return accumulatedMotionSeconds }
+        return accumulatedMotionSeconds + max(0, CACurrentMediaTime() - resumed)
+    }
+
+    private func setMotionRunning(_ running: Bool) {
+        guard running != isMotionRunning else { return }
+        if running {
+            isMotionRunning = true
+            motionResumedAt = CACurrentMediaTime()
+            installMotionAnimations(atElapsed: accumulatedMotionSeconds)
+        } else {
+            accumulatedMotionSeconds = currentMotionSeconds()
+            motionResumedAt = nil
+            isMotionRunning = false
+            removeMotionAnimations()
+            applyStaticPositions(atElapsed: accumulatedMotionSeconds)
+        }
+    }
+
+    private func applyStaticPositions(atElapsed elapsed: CFTimeInterval) {
+        let size = bounds.size
+        guard size.width > 0.5, size.height > 0.5 else { return }
+        let t = elapsed * cfg.playRate
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for (idx, orb) in orbLayers.enumerated() {
+            let spec = cfg.orbs[idx]
+            let xWave = spec.useCosX ? cos(t * spec.freqX + spec.phaseX) : sin(t * spec.freqX + spec.phaseX)
+            let yWave = spec.useCosY ? cos(t * spec.freqY + spec.phaseY) : sin(t * spec.freqY + spec.phaseY)
+            orb.position = CGPoint(
+                x: size.width * (spec.baseX + spec.ampX * CGFloat(xWave)),
+                y: size.height * (spec.baseY + spec.ampY * CGFloat(yWave)),
+            )
+        }
+
+        for slot in artSlots {
+            for (idx, layer) in slot.layers.enumerated() {
+                let spec = cfg.artLayers[idx]
+                let xWave = spec.useCosX ? cos(t * spec.freqX) : sin(t * spec.freqX)
+                let yWave = spec.useCosY ? cos(t * spec.freqY) : sin(t * spec.freqY)
+                layer.position = CGPoint(
+                    x: size.width * 0.5 + spec.ampX * CGFloat(xWave),
+                    y: size.height * 0.5 + spec.ampY * CGFloat(yWave),
+                )
+                let radians = (t * spec.degPerRad + spec.initialDeg) * (.pi / 180.0)
+                layer.transform = CATransform3DMakeRotation(CGFloat(radians), 0, 0, 1)
+            }
+        }
+
+        CATransaction.commit()
+    }
+
+    private func installMotionAnimations(atElapsed elapsed: CFTimeInterval) {
+        let size = bounds.size
+        guard size.width > 0.5, size.height > 0.5 else { return }
+        let rate = cfg.playRate
+
+        for (idx, orb) in orbLayers.enumerated() {
+            let spec = cfg.orbs[idx]
+            orb.add(
+                Self.waveAnimation(
+                    keyPath: "position.x",
+                    center: size.width * spec.baseX,
+                    amplitude: size.width * spec.ampX,
+                    freq: spec.freqX * rate,
+                    phase: spec.phaseX,
+                    useCos: spec.useCosX,
+                    elapsed: elapsed,
+                ),
+                forKey: "mx",
+            )
+            orb.add(
+                Self.waveAnimation(
+                    keyPath: "position.y",
+                    center: size.height * spec.baseY,
+                    amplitude: size.height * spec.ampY,
+                    freq: spec.freqY * rate,
+                    phase: spec.phaseY,
+                    useCos: spec.useCosY,
+                    elapsed: elapsed,
+                ),
+                forKey: "my",
+            )
+        }
+
+        for slot in artSlots {
+            for (idx, layer) in slot.layers.enumerated() {
+                let spec = cfg.artLayers[idx]
+                layer.add(
+                    Self.waveAnimation(
+                        keyPath: "position.x",
+                        center: size.width * 0.5,
+                        amplitude: spec.ampX,
+                        freq: spec.freqX * rate,
+                        phase: 0,
+                        useCos: spec.useCosX,
+                        elapsed: elapsed,
+                    ),
+                    forKey: "mx",
+                )
+                layer.add(
+                    Self.waveAnimation(
+                        keyPath: "position.y",
+                        center: size.height * 0.5,
+                        amplitude: spec.ampY,
+                        freq: spec.freqY * rate,
+                        phase: 0,
+                        useCos: spec.useCosY,
+                        elapsed: elapsed,
+                    ),
+                    forKey: "my",
+                )
+                let omega = rate * spec.degPerRad * (.pi / 180.0)
+                let rotDuration = (2.0 * .pi) / max(abs(omega), 0.001)
+                let startRad = spec.initialDeg * (.pi / 180.0)
+                let rot = CABasicAnimation(keyPath: "transform.rotation.z")
+                rot.fromValue = startRad
+                rot.toValue = startRad + (omega >= 0 ? 2.0 * .pi : -2.0 * .pi)
+                rot.duration = rotDuration
+                rot.repeatCount = .infinity
+                rot.timeOffset = elapsed.truncatingRemainder(dividingBy: rotDuration)
+                rot.isRemovedOnCompletion = false
+                layer.add(rot, forKey: "mr")
+            }
+        }
+    }
+
+    private func removeMotionAnimations() {
+        for orb in orbLayers {
+            orb.removeAnimation(forKey: "mx")
+            orb.removeAnimation(forKey: "my")
+        }
+        for slot in artSlots {
+            for layer in slot.layers {
+                layer.removeAnimation(forKey: "mx")
+                layer.removeAnimation(forKey: "my")
+                layer.removeAnimation(forKey: "mr")
+            }
+        }
+    }
+
+    private static func waveAnimation(
+        keyPath: String,
+        center: CGFloat,
+        amplitude: CGFloat,
+        freq: Double,
+        phase: Double,
+        useCos: Bool,
+        elapsed: CFTimeInterval,
+    ) -> CAKeyframeAnimation {
+        let period = (2.0 * .pi) / max(freq, 0.001)
+        let steps = 32
+        var values: [CGFloat] = []
+        values.reserveCapacity(steps + 1)
+        for i in 0 ... steps {
+            let theta = (2.0 * .pi * Double(i) / Double(steps)) + phase
+            let wave = useCos ? cos(theta) : sin(theta)
+            values.append(center + amplitude * CGFloat(wave))
+        }
+        let anim = CAKeyframeAnimation(keyPath: keyPath)
+        anim.values = values
+        anim.duration = period
+        anim.calculationMode = .linear
+        anim.repeatCount = .infinity
+        anim.timeOffset = elapsed.truncatingRemainder(dividingBy: period)
+        anim.isRemovedOnCompletion = false
+        return anim
     }
 }

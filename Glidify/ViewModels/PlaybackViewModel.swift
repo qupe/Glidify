@@ -623,6 +623,7 @@ final class PlaybackViewModel {
         pendingOptimisticGeneration = generation
         scheduleOptimisticWatchdog(generation: generation, delaySeconds: 3.0)
         clearPendingSeek()
+        clearAwaitingTrackSwitch()
         shown = ShownPlayback(
             trackUri: trackUri,
             trackId: trackId,
@@ -855,6 +856,7 @@ final class PlaybackViewModel {
         shown?.isPlaying = false
         updateNowPlayingPosition()
         shown = nil
+        clearAwaitingTrackSwitch()
         updateNowPlayingInfo()
         anchorPosition(0)
     }
@@ -1583,6 +1585,28 @@ final class PlaybackViewModel {
         pendingSeekTrackUri = nil
     }
 
+    private func armAwaitingTrackSwitch() {
+        awaitingTrackSwitchGeneration &+= 1
+        let gen = awaitingTrackSwitchGeneration
+        if !isAwaitingTrackSwitch {
+            isAwaitingTrackSwitch = true
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, self.awaitingTrackSwitchGeneration == gen else { return }
+            if self.isAwaitingTrackSwitch {
+                self.isAwaitingTrackSwitch = false
+            }
+        }
+    }
+
+    private func clearAwaitingTrackSwitch() {
+        awaitingTrackSwitchGeneration &+= 1
+        if isAwaitingTrackSwitch {
+            isAwaitingTrackSwitch = false
+        }
+    }
+
     private func skip(
         _ command: ConnectCommand,
         optimisticTrackUri: String? = nil,
@@ -1602,6 +1626,7 @@ final class PlaybackViewModel {
         let prevFrac = prevDur > 0 ? Double(interpolatedPositionMs) / prevDur : 0
         clearPendingOptimisticTrack()
         clearPendingSeek()
+        armAwaitingTrackSwitch()
         emitSeekRewind(fromFraction: prevFrac, toFraction: 0)
         anchorPosition(0, optimistic: true)
         updateNowPlayingInfo()
@@ -2585,6 +2610,10 @@ final class PlaybackViewModel {
     /// Bumped whenever the playback anchor or seek position changes so popovers (e.g. menu bar)
     /// update live even while paused.
     private(set) var positionRevision: UInt64 = 0
+    /// True briefly between an unknown-URI skip command (which optimistically rewinds the slider to 0)
+    /// and the authoritative cluster state, so outgoing lyrics freeze instead of jumping to line 0.
+    private(set) var isAwaitingTrackSwitch = false
+    @ObservationIgnored private var awaitingTrackSwitchGeneration: UInt64 = 0
     private var pendingSeekFromMs: UInt32?
     private var pendingSeekTargetMs: UInt32?
     private var pendingSeekSetAt: Double = 0
@@ -2626,6 +2655,9 @@ final class PlaybackViewModel {
         positionAnchorMs = positionMs
         positionAnchorTime = time
         optimisticAnchorTime = optimistic ? Self.positionClockNow() : nil
+        if !optimistic {
+            clearAwaitingTrackSwitch()
+        }
         positionRevision &+= 1
     }
 

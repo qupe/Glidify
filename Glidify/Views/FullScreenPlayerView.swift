@@ -26,6 +26,7 @@ struct FullScreenPlayerView: View {
 
     @State private var cachedArtImage: Image?
     @State private var cachedBlurredArtImage: Image?
+    @State private var cachedBlurredArtCGImage: CGImage?
     @State private var cachedArtURL: String?
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
     @State private var optimisticIsPlaying: Bool?
@@ -120,7 +121,7 @@ struct FullScreenPlayerView: View {
         return store.isFavorite(trackId)
     }
 
-    private func activeVisualState() -> (image: Image?, artKey: String?, blurred: Image?, palette: [Color]) {
+    private func activeVisualState() -> (image: Image?, artKey: String?, blurred: Image?, blurredCG: CGImage?, palette: [Color]) {
         let targetURL = track?.images.url(for: 640, scale: displayScale)?.absoluteString
         let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale)
         let resolved = resolvedImage
@@ -142,6 +143,13 @@ struct FullScreenPlayerView: View {
         } else {
             cachedBlurredArtImage ?? cachedArtImage
         }
+        let activeBlurredCG: CGImage? = if hasResolved {
+            cachedBlurredArtCGImage
+        } else if let instant {
+            CurrentTrackVisualCache.cachedBlurredCGImage(for: instant.key)
+        } else {
+            cachedBlurredArtCGImage
+        }
         let activePalette: [Color] = if hasResolved {
             palette
         } else if let instant {
@@ -149,7 +157,7 @@ struct FullScreenPlayerView: View {
         } else {
             palette
         }
-        return (activeImage, activeArtKey, activeBlurred, activePalette)
+        return (activeImage, activeArtKey, activeBlurred, activeBlurredCG, activePalette)
     }
 
     var body: some View {
@@ -177,13 +185,13 @@ struct FullScreenPlayerView: View {
             let visual = activeVisualState()
             let activeImage = visual.image
             let activeArtKey = visual.artKey
-            let activeBlurred = visual.blurred
+            let activeBlurredCG = visual.blurredCG
             let activePalette = visual.palette
 
             ZStack {
                 SpicyMeshBackdrop(
                     palette: activePalette,
-                    artImage: activeBlurred,
+                    artCGImage: activeBlurredCG,
                     artKey: activeArtKey,
                     isPlaying: effectiveIsPlaying && isFullScreenActive,
                     isActive: isFullScreenVisible,
@@ -653,6 +661,7 @@ struct FullScreenPlayerView: View {
         if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale) {
             cachedArtImage = instant.image
             cachedBlurredArtImage = instant.blurred ?? instant.image
+            cachedBlurredArtCGImage = CurrentTrackVisualCache.cachedBlurredCGImage(for: instant.key)
             cachedArtURL = (targetURL == nil || instant.key == targetURL) ? instant.key : nil
             palette = instant.palette
             // If only a 300px variant was warm-cached, still let `loadArtworkIfNeeded` upgrade to 640px cleanly.
@@ -660,6 +669,7 @@ struct FullScreenPlayerView: View {
         } else if cachedArtURL != targetURL {
             cachedArtImage = nil
             cachedBlurredArtImage = nil
+            cachedBlurredArtCGImage = nil
             cachedArtURL = nil
             palette = ArtworkColorExtractor.defaultPalette
             hasSnappedVisualForOpen = false
@@ -668,8 +678,8 @@ struct FullScreenPlayerView: View {
         }
     }
 
-    private func applyVisual(image: Image, blurred: Image?, palette extracted: [Color], urlString: String) {
-        CurrentTrackVisualCache.store(image: image, blurred: blurred, palette: extracted, key: urlString)
+    private func applyVisual(image: Image, blurred: Image?, blurredCG: CGImage?, palette extracted: [Color], urlString: String) {
+        CurrentTrackVisualCache.store(image: image, blurred: blurred, blurredCGImage: blurredCG, palette: extracted, key: urlString)
         // On reopen after a track change on the main page, snap immediately instead of crossfading
         // from the track that was open before fullscreen closed.
         if !hasSnappedVisualForOpen {
@@ -680,6 +690,7 @@ struct FullScreenPlayerView: View {
         // CoverArtworkCrossfadeView (0.42s), and the visualizer ring run their own transitions.
         cachedArtImage = image
         cachedBlurredArtImage = blurred
+        cachedBlurredArtCGImage = blurredCG
         cachedArtURL = urlString
         palette = extracted
     }
@@ -689,6 +700,7 @@ struct FullScreenPlayerView: View {
             withAnimation(.easeInOut(duration: 0.5)) {
                 cachedArtImage = nil
                 cachedBlurredArtImage = nil
+                cachedBlurredArtCGImage = nil
                 cachedArtURL = nil
                 palette = ArtworkColorExtractor.defaultPalette
             }
@@ -699,9 +711,9 @@ struct FullScreenPlayerView: View {
 
         if let instant = CurrentTrackVisualCache.cachedVisual(for: track?.images, scale: displayScale),
            instant.key == urlString,
-           instant.blurred != nil
+           let instantCG = CurrentTrackVisualCache.cachedBlurredCGImage(for: instant.key)
         {
-            applyVisual(image: instant.image, blurred: instant.blurred, palette: instant.palette, urlString: urlString)
+            applyVisual(image: instant.image, blurred: instant.blurred, blurredCG: instantCG, palette: instant.palette, urlString: urlString)
             return
         }
 
@@ -712,32 +724,32 @@ struct FullScreenPlayerView: View {
         } else {
             nil
         }
-        let cachedVisual: (image: Image, blurred: Image?, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
+        let cachedVisual: (image: Image, blurred: Image?, blurredCG: CGImage?, palette: [Color], isFull: Bool)? = await Task.detached(priority: .userInitiated) {
             if let fullData, let img = decodeThumbnailImage(from: fullData, maxPixelSize: 640) {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: fullData, radius: 68, saturation: 1.92)
-                return (img, blurred, ArtworkColorExtractor.extractPalette(from: fullData), true)
+                let blurredCG = ArtworkColorExtractor.makeBlurredBackdropCGImage(from: fullData, radius: 68, saturation: 1.92)
+                return (img, blurredCG.map { Image(decorative: $0, scale: 1.0) }, blurredCG, ArtworkColorExtractor.extractPalette(from: fullData), true)
             }
             if let medData, let mediumImg = decodeThumbnailImage(from: medData, maxPixelSize: 640) {
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: medData, radius: 68, saturation: 1.92)
-                return (mediumImg, blurred, ArtworkColorExtractor.extractPalette(from: medData), false)
+                let blurredCG = ArtworkColorExtractor.makeBlurredBackdropCGImage(from: medData, radius: 68, saturation: 1.92)
+                return (mediumImg, blurredCG.map { Image(decorative: $0, scale: 1.0) }, blurredCG, ArtworkColorExtractor.extractPalette(from: medData), false)
             }
             return nil
         }.value
         if Task.isCancelled { return }
         if let cachedVisual {
-            applyVisual(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, urlString: urlString)
+            applyVisual(image: cachedVisual.image, blurred: cachedVisual.blurred, blurredCG: cachedVisual.blurredCG, palette: cachedVisual.palette, urlString: urlString)
             if cachedVisual.isFull { return }
         }
 
         if let data = await SmartArtworkStore.shared.fetchData(for: url) {
-            let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+            let decoded: (image: Image, blurred: Image?, blurredCG: CGImage?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let img = decodeThumbnailImage(from: data, maxPixelSize: 640) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 68, saturation: 1.92)
-                return (img, blurred, ArtworkColorExtractor.extractPalette(from: data))
+                let blurredCG = ArtworkColorExtractor.makeBlurredBackdropCGImage(from: data, radius: 68, saturation: 1.92)
+                return (img, blurredCG.map { Image(decorative: $0, scale: 1.0) }, blurredCG, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
             if let decoded {
-                applyVisual(image: decoded.image, blurred: decoded.blurred, palette: decoded.palette, urlString: urlString)
+                applyVisual(image: decoded.image, blurred: decoded.blurred, blurredCG: decoded.blurredCG, palette: decoded.palette, urlString: urlString)
             }
         } else {
             debugLog("FullScreenPlayer", "Failed to load artwork for \(url)")
@@ -766,208 +778,25 @@ private struct StaticBlurredArtLayer: View, Equatable {
 
 private struct SpicyMeshBackdrop: View {
     let palette: [Color]
-    let artImage: Image?
+    let artCGImage: CGImage?
     let artKey: String?
     let isPlaying: Bool
     let isActive: Bool
     var snapGeneration: UInt64 = 0
 
-    @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
-    @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
-    @State private var isTransitioning = false
-    @State private var transitionEndTask: Task<Void, Never>?
-    @State private var lastSnapGeneration: UInt64 = 0
-    @State private var lastAppliedSignature: String = ""
-    @State private var renderRevision: UInt64 = 0
-
-    private var paletteSignature: Int {
-        var hasher = Hasher()
-        for color in palette {
-            let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.black
-            hasher.combine(Int((ns.redComponent * 255).rounded()))
-            hasher.combine(Int((ns.greenComponent * 255).rounded()))
-            hasher.combine(Int((ns.blueComponent * 255).rounded()))
-        }
-        return hasher.finalize()
-    }
-
-    private var backdropSignature: String {
-        "\(artKey ?? "")|\(artImage != nil ? 1 : 0)|\(paletteSignature)"
-    }
-
     var body: some View {
         let _ = PerfProbe.recordRender("SpicyMeshBackdrop")
         let active = isPlaying && isActive && AppRenderLifecycle.shared.isWindowVisible
-        let running = active || (isTransitioning && isActive && AppRenderLifecycle.shared.isWindowVisible)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !running)) { context in
-            let _ = renderRevision
-            let sample = clock.sample(at: context.date, isPlaying: active, rawEnergy: 0.0)
-            let t = sample.phase
-            let liveEnergy = sample.energy
-            // When settled, draw straight from live props so a paused backdrop can never stay frozen
-            // on an older/default grey snapshot if `transition.snap` ran after the last Canvas draw.
-            let blended: BackdropColorTransition.Sample = if isTransitioning {
-                transition.sample(at: context.date)
-            } else {
-                BackdropColorTransition.Sample(
-                    base: (0 ..< 4).map { idx in
-                        palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
-                    },
-                    luminous: (0 ..< 4).map { idx in
-                        let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
-                        return ArtworkColorExtractor.luminousVariant(of: c)
-                    },
-                    fromImage: nil,
-                    toImage: artImage,
-                    progress: 1.0,
-                )
-            }
-            let c0 = blended.base[0]
-            let c3 = blended.base[3]
-            let l0 = blended.luminous[0]
-            let l1 = blended.luminous[1]
-            let l2 = blended.luminous[2]
-            let l3 = blended.luminous[3]
-
-            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
-                let w = size.width
-                let h = size.height
-                let minDim = min(w, h)
-                let fullRect = CGRect(origin: .zero, size: size)
-
-                // Solid opaque deep base so underlying UI never bleeds through and waves have contrast
-                ctx.fill(Path(fullRect), with: .color(Color(red: 0.03, green: 0.03, blue: 0.05)))
-                ctx.fill(
-                    Path(fullRect),
-                    with: .linearGradient(
-                        Gradient(colors: [c0.opacity(0.45), c3.opacity(0.35), Color.black.opacity(0.65)]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: w, y: h),
-                    ),
-                )
-
-                if blended.progress < 1.0, let fromImg = blended.fromImage {
-                    Self.drawArtLayers(in: &ctx, image: fromImg, size: size, phase: t, liveEnergy: liveEnergy, factor: 1.0 - blended.progress)
-                }
-                if let toImg = blended.toImage {
-                    Self.drawArtLayers(in: &ctx, image: toImg, size: size, phase: t, liveEnergy: liveEnergy, factor: blended.progress)
-                }
-
-                // Broad, overlapping soft color lobes blending with the artwork waves
-                var orbs = ctx
-                orbs.blendMode = .screen
-                Self.drawOrb(in: &orbs, color: l0, diameter: minDim * 1.38, opacity: 0.40 + 0.12 * liveEnergy, x: w * (0.24 + 0.24 * sin(t * 0.78)), y: h * (0.34 + 0.28 * cos(t * 0.62)))
-                Self.drawOrb(in: &orbs, color: l1, diameter: minDim * 1.44, opacity: 0.44 + 0.12 * liveEnergy, x: w * (0.76 + 0.22 * cos(t * 0.68)), y: h * (0.38 + 0.30 * sin(t * 0.74)))
-                Self.drawOrb(in: &orbs, color: l2, diameter: minDim * 1.32, opacity: 0.36 + 0.10 * liveEnergy, x: w * (0.50 + 0.36 * sin(t * 0.56 + 1.4)), y: h * (0.72 + 0.22 * cos(t * 0.70)))
-                Self.drawOrb(in: &orbs, color: l3, diameter: minDim * 1.28, opacity: 0.32 + 0.10 * liveEnergy, x: w * (0.74 + 0.20 * sin(t * 0.88 + 2.6)), y: h * (0.24 + 0.28 * cos(t * 0.58)))
-
-                // Light edge readability scrim keeping lyrics sharp without hiding waves
-                ctx.fill(
-                    Path(fullRect),
-                    with: .linearGradient(
-                        Gradient(colors: [Color.black.opacity(0.16), Color.black.opacity(0.22), Color.black.opacity(0.34)]),
-                        startPoint: CGPoint(x: w * 0.5, y: 0),
-                        endPoint: CGPoint(x: w * 0.5, y: h),
-                    ),
-                )
-            }
-        }
-        .onAppear {
-            lastSnapGeneration = snapGeneration
-            lastAppliedSignature = backdropSignature
-            transition.snap(palette: palette, image: artImage)
-            renderRevision &+= 1
-        }
-        .onChange(of: snapGeneration) { _, newGen in
-            lastSnapGeneration = newGen
-            lastAppliedSignature = backdropSignature
-            transitionEndTask?.cancel()
-            transition.snap(palette: palette, image: artImage)
-            isTransitioning = false
-            renderRevision &+= 1
-        }
-        .onChange(of: backdropSignature) { _, newSig in
-            guard newSig != lastAppliedSignature else { return }
-            // Never crossfade to an empty dark frame while a real artwork URL is still decoding.
-            if artImage == nil && artKey != nil && !lastAppliedSignature.isEmpty && lastAppliedSignature.contains("|1|") {
-                return
-            }
-            lastAppliedSignature = newSig
-            guard isActive, snapGeneration == lastSnapGeneration else {
-                lastSnapGeneration = snapGeneration
-                transitionEndTask?.cancel()
-                transition.snap(palette: palette, image: artImage)
-                isTransitioning = false
-                return
-            }
-            transition.begin(toPalette: palette, toImage: artImage, duration: 0.75)
-            // Keep TimelineView running briefly so paused track switches crossfade immediately instead of freezing.
-            isTransitioning = true
-            transitionEndTask?.cancel()
-            transitionEndTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(850))
-                guard !Task.isCancelled else { return }
-                isTransitioning = false
-            }
-        }
-        .onDisappear {
-            transitionEndTask?.cancel()
-            transitionEndTask = nil
-            isTransitioning = false
-        }
+        AppKitMeshBackdropRepresentable(
+            style: .fullScreen,
+            palette: palette,
+            artCGImage: artCGImage,
+            artKey: artKey,
+            isMotionActive: active,
+            snapGeneration: snapGeneration,
+        )
         .allowsHitTesting(false)
-    }
-
-    private static func drawArtLayers(in ctx: inout GraphicsContext, image: Image, size: CGSize, phase t: Double, liveEnergy: Double, factor: Double) {
-        guard factor > 0.004 else { return }
-        let w = size.width
-        let h = size.height
-        let resolved = ctx.resolve(image)
-        let srcW = max(resolved.size.width, 1)
-        let srcH = max(resolved.size.height, 1)
-        let fillScale = max(w / srcW, h / srcH)
-        let drawRect = CGRect(
-            x: -srcW * fillScale * 0.5,
-            y: -srcH * fillScale * 0.5,
-            width: srcW * fillScale,
-            height: srcH * fillScale,
-        )
-
-        var art1 = ctx
-        art1.opacity = 0.64 * factor
-        art1.translateBy(x: w * 0.5 + cos(t * 0.55) * 46, y: h * 0.5 + sin(t * 0.45) * 34)
-        art1.rotate(by: .degrees(t * 14.0))
-        let s1 = 1.58 + 0.03 * liveEnergy
-        art1.scaleBy(x: s1, y: s1)
-        art1.draw(resolved, in: drawRect)
-
-        var art2 = ctx
-        art2.blendMode = .screen
-        art2.opacity = 0.40 * factor
-        art2.translateBy(x: w * 0.5 + sin(t * 0.42) * 42, y: h * 0.5 + cos(t * 0.50) * 32)
-        art2.rotate(by: .degrees(-t * 11.0 + 125.0))
-        art2.scaleBy(x: 1.48, y: 1.48)
-        art2.draw(resolved, in: drawRect)
-    }
-
-    private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
-        let clamped = min(0.95, opacity)
-        let r = diameter * 0.5
-        let rect = CGRect(x: x - r, y: y - r, width: diameter, height: diameter)
-        ctx.fill(
-            Path(ellipseIn: rect),
-            with: .radialGradient(
-                Gradient(stops: [
-                    .init(color: color.opacity(clamped), location: 0.0),
-                    .init(color: color.opacity(clamped * 0.38), location: 0.48),
-                    .init(color: .clear, location: 1.0),
-                ]),
-                center: CGPoint(x: x, y: y),
-                startRadius: 0,
-                endRadius: r,
-            ),
-        )
     }
 }
 
@@ -1020,7 +849,7 @@ private struct FullScreenProgress: View {
         let evt = playbackViewModel.seekRewindEvent
         TimelineView(
             .animation(
-                minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHovering ? 0.1 : 0.25),
+                minimumInterval: isRewindAnimating ? (1.0 / 60.0) : (isHovering ? 0.1 : 1.0),
                 paused: (!playbackViewModel.isPlaying && !isRewindAnimating) || isDragging || !AppRenderLifecycle.shared.isWindowVisible,
             ),
         ) { _ in

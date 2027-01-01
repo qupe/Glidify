@@ -253,7 +253,7 @@ private struct InspectorLyricsCard: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(WindowState.self) private var windowState
     @State private var palette: [Color] = ArtworkColorExtractor.defaultPalette
-    @State private var artImage: Image?
+    @State private var artCGImage: CGImage?
     @State private var loadedURL: String?
 
     var body: some View {
@@ -263,7 +263,7 @@ private struct InspectorLyricsCard: View {
             .background {
                 InspectorShimmerBackdrop(
                     palette: palette,
-                    artImage: artImage,
+                    artCGImage: artCGImage,
                     artKey: loadedURL,
                     isPlaying: activeMotion,
                 )
@@ -281,56 +281,52 @@ private struct InspectorLyricsCard: View {
     private func loadPalette() async {
         guard let url = track.images.url(for: 300, scale: displayScale) else {
             palette = ArtworkColorExtractor.defaultPalette
-            artImage = nil
+            artCGImage = nil
             loadedURL = nil
             return
         }
         let key = url.absoluteString
         guard loadedURL != key else { return }
         if let instant = CurrentTrackVisualCache.cachedVisual(for: track.images, scale: displayScale),
-           let blurred = instant.blurred
+           let blurredCG = CurrentTrackVisualCache.cachedBlurredCGImage(for: instant.key)
         {
-            withAnimation(.easeInOut(duration: 0.6)) {
-                palette = instant.palette
-                artImage = blurred
-                loadedURL = key
-            }
+            palette = instant.palette
+            artCGImage = blurredCG
+            loadedURL = key
             return
         }
         if let cachedData = await SmartArtworkStore.shared.cachedData(for: url) {
-            let cachedVisual: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+            let cachedVisual: (image: Image, blurred: Image?, blurredCG: CGImage?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let thumb = decodeThumbnailImage(from: cachedData, maxPixelSize: 320) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: cachedData, radius: 44, saturation: 1.65)
+                let blurredCG = ArtworkColorExtractor.makeBlurredBackdropCGImage(from: cachedData, radius: 44, saturation: 1.65)
                 let pal = ArtworkColorExtractor.extractPalette(from: cachedData)
-                return (thumb, blurred, pal)
+                return (thumb, blurredCG.map { Image(decorative: $0, scale: 1.0) }, blurredCG, pal)
             }.value
             if Task.isCancelled { return }
             if let cachedVisual {
-                CurrentTrackVisualCache.store(image: cachedVisual.image, blurred: cachedVisual.blurred, palette: cachedVisual.palette, key: key)
-                apply(image: cachedVisual.blurred ?? cachedVisual.image, palette: cachedVisual.palette, key: key)
+                CurrentTrackVisualCache.store(image: cachedVisual.image, blurred: cachedVisual.blurred, blurredCGImage: cachedVisual.blurredCG, palette: cachedVisual.palette, key: key)
+                apply(image: cachedVisual.blurredCG, palette: cachedVisual.palette, key: key)
                 return
             }
         }
         if let data = await SmartArtworkStore.shared.fetchData(for: url) {
-            let decoded: (image: Image, blurred: Image?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
+            let decoded: (image: Image, blurred: Image?, blurredCG: CGImage?, palette: [Color])? = await Task.detached(priority: .userInitiated) {
                 guard let thumb = decodeThumbnailImage(from: data, maxPixelSize: 320) else { return nil }
-                let blurred = ArtworkColorExtractor.makeBlurredBackdropImage(from: data, radius: 44, saturation: 1.65)
-                return (thumb, blurred, ArtworkColorExtractor.extractPalette(from: data))
+                let blurredCG = ArtworkColorExtractor.makeBlurredBackdropCGImage(from: data, radius: 44, saturation: 1.65)
+                return (thumb, blurredCG.map { Image(decorative: $0, scale: 1.0) }, blurredCG, ArtworkColorExtractor.extractPalette(from: data))
             }.value
             if Task.isCancelled { return }
             if let decoded {
-                CurrentTrackVisualCache.store(image: decoded.image, blurred: decoded.blurred, palette: decoded.palette, key: key)
-                apply(image: decoded.blurred ?? decoded.image, palette: decoded.palette, key: key)
+                CurrentTrackVisualCache.store(image: decoded.image, blurred: decoded.blurred, blurredCGImage: decoded.blurredCG, palette: decoded.palette, key: key)
+                apply(image: decoded.blurredCG, palette: decoded.palette, key: key)
             }
         }
     }
 
-    private func apply(image: Image, palette extracted: [Color], key: String) {
-        withAnimation(.easeInOut(duration: 0.6)) {
-            palette = extracted
-            artImage = image
-            loadedURL = key
-        }
+    private func apply(image: CGImage?, palette extracted: [Color], key: String) {
+        palette = extracted
+        artCGImage = image
+        loadedURL = key
     }
 }
 
@@ -413,161 +409,19 @@ private struct InspectorHeroArtwork: View {
 
 private struct InspectorShimmerBackdrop: View {
     let palette: [Color]
-    let artImage: Image?
+    let artCGImage: CGImage?
     let artKey: String?
     let isPlaying: Bool
 
-    @State private var clock = BackdropPhaseClock(playRate: 0.85, pauseRate: 0.16)
-    @State private var transition = BackdropColorTransition(palette: ArtworkColorExtractor.defaultPalette, image: nil)
-    @State private var isTransitioning = false
-    @State private var transitionEndTask: Task<Void, Never>?
-    @State private var renderRevision: UInt64 = 0
-
-    private var paletteSignature: Int {
-        var hasher = Hasher()
-        for color in palette {
-            let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.black
-            hasher.combine(Int((ns.redComponent * 255).rounded()))
-            hasher.combine(Int((ns.greenComponent * 255).rounded()))
-            hasher.combine(Int((ns.blueComponent * 255).rounded()))
-        }
-        return hasher.finalize()
-    }
-
-    private var visualSignature: String {
-        "\(artKey ?? "")|\(artImage != nil ? 1 : 0)|\(paletteSignature)"
-    }
-
     var body: some View {
-        let running = isPlaying || (isTransitioning && AppRenderLifecycle.shared.isWindowVisible)
-        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !running)) { context in
-            let _ = renderRevision
-            let t = clock.sample(at: context.date, isPlaying: isPlaying).phase
-            let blended: BackdropColorTransition.Sample = if isTransitioning {
-                transition.sample(at: context.date)
-            } else {
-                BackdropColorTransition.Sample(
-                    base: (0 ..< 4).map { idx in
-                        palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
-                    },
-                    luminous: (0 ..< 4).map { idx in
-                        let c = palette.indices.contains(idx) ? palette[idx] : ArtworkColorExtractor.defaultPalette[idx]
-                        return ArtworkColorExtractor.luminousVariant(of: c)
-                    },
-                    fromImage: nil,
-                    toImage: artImage,
-                    progress: 1.0,
-                )
-            }
-            let c0 = blended.base[0]
-            let c3 = blended.base[3]
-            let l0 = blended.luminous[0]
-            let l1 = blended.luminous[1]
-            let l2 = blended.luminous[2]
-            let l3 = blended.luminous[3]
-
-            Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
-                let w = size.width
-                let h = size.height
-                let minDim = min(w, h)
-                let fullRect = CGRect(origin: .zero, size: size)
-
-                ctx.fill(Path(fullRect), with: .color(Color(red: 0.04, green: 0.04, blue: 0.06)))
-                ctx.fill(
-                    Path(fullRect),
-                    with: .linearGradient(
-                        Gradient(colors: [c0.opacity(0.42), c3.opacity(0.35), Color.black.opacity(0.55)]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: w, y: h),
-                    ),
-                )
-
-                if blended.progress < 1.0, let fromImg = blended.fromImage {
-                    Self.drawSoftArt(in: &ctx, image: fromImg, size: size, phase: t, opacity: 0.38 * (1.0 - blended.progress))
-                }
-                if let toImg = blended.toImage {
-                    Self.drawSoftArt(in: &ctx, image: toImg, size: size, phase: t, opacity: 0.38 * blended.progress)
-                }
-
-                var orbs = ctx
-                orbs.blendMode = .screen
-                Self.drawOrb(in: &orbs, color: l1, diameter: minDim * 1.24, opacity: 0.68, x: w * (0.28 + 0.34 * sin(t * 0.80)), y: h * (0.26 + 0.26 * cos(t * 0.64)))
-                Self.drawOrb(in: &orbs, color: l2, diameter: minDim * 1.32, opacity: 0.66, x: w * (0.72 + 0.30 * cos(t * 0.68)), y: h * (0.68 + 0.26 * sin(t * 0.74)))
-                Self.drawOrb(in: &orbs, color: l0, diameter: minDim * 1.16, opacity: 0.60, x: w * (0.50 + 0.36 * sin(t * 0.58 + 1.4)), y: h * (0.48 + 0.32 * cos(t * 0.66)))
-                Self.drawOrb(in: &orbs, color: l3, diameter: minDim * 1.08, opacity: 0.56, x: w * (0.65 + 0.28 * cos(t * 0.86 + 2.1)), y: h * (0.22 + 0.24 * sin(t * 0.58)))
-
-                ctx.fill(
-                    Path(fullRect),
-                    with: .linearGradient(
-                        Gradient(colors: [Color.black.opacity(0.14), Color.black.opacity(0.32)]),
-                        startPoint: CGPoint(x: w * 0.5, y: 0),
-                        endPoint: CGPoint(x: w * 0.5, y: h),
-                    ),
-                )
-            }
-        }
-        .onAppear {
-            transition.snap(palette: palette, image: artImage)
-            renderRevision &+= 1
-        }
-        .onChange(of: visualSignature) { _, _ in
-            transition.begin(toPalette: palette, toImage: artImage, duration: 0.70)
-            isTransitioning = true
-            renderRevision &+= 1
-            transitionEndTask?.cancel()
-            transitionEndTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(800))
-                guard !Task.isCancelled else { return }
-                isTransitioning = false
-            }
-        }
-        .onDisappear {
-            transitionEndTask?.cancel()
-            transitionEndTask = nil
-            isTransitioning = false
-        }
+        AppKitMeshBackdropRepresentable(
+            style: .inspector,
+            palette: palette,
+            artCGImage: artCGImage,
+            artKey: artKey,
+            isMotionActive: isPlaying,
+        )
         .allowsHitTesting(false)
-    }
-
-    private static func drawSoftArt(in ctx: inout GraphicsContext, image: Image, size: CGSize, phase t: Double, opacity: Double) {
-        guard opacity > 0.004 else { return }
-        let w = size.width
-        let h = size.height
-        let resolved = ctx.resolve(image)
-        let srcW = max(resolved.size.width, 1)
-        let srcH = max(resolved.size.height, 1)
-        let fillScale = max(w / srcW, h / srcH)
-        let drawRect = CGRect(
-            x: -srcW * fillScale * 0.5,
-            y: -srcH * fillScale * 0.5,
-            width: srcW * fillScale,
-            height: srcH * fillScale,
-        )
-        var artCtx = ctx
-        artCtx.blendMode = .screen
-        artCtx.opacity = opacity
-        artCtx.translateBy(x: w * 0.5 + cos(t * 0.55) * 20, y: h * 0.5 + sin(t * 0.46) * 20)
-        artCtx.rotate(by: .degrees(t * 14.0))
-        artCtx.scaleBy(x: 1.52, y: 1.52)
-        artCtx.draw(resolved, in: drawRect)
-    }
-
-    private static func drawOrb(in ctx: inout GraphicsContext, color: Color, diameter: CGFloat, opacity: Double, x: CGFloat, y: CGFloat) {
-        let r = diameter * 0.5
-        let rect = CGRect(x: x - r, y: y - r, width: diameter, height: diameter)
-        ctx.fill(
-            Path(ellipseIn: rect),
-            with: .radialGradient(
-                Gradient(stops: [
-                    .init(color: color.opacity(opacity), location: 0.0),
-                    .init(color: color.opacity(opacity * 0.38), location: 0.48),
-                    .init(color: .clear, location: 1.0),
-                ]),
-                center: CGPoint(x: x, y: y),
-                startRadius: 0,
-                endRadius: r,
-            ),
-        )
     }
 }
 

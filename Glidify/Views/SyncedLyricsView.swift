@@ -35,6 +35,7 @@ struct SyncedLyricsView: View {
     @State private var resumeTask: Task<Void, Never>?
     @State private var lastScrolledLineId: String?
     @State private var activeIndex: Int?
+    @State private var activeIndexTrackId: String?
     @State private var activeInsightLine: String?
     @State private var maxSubtitleWidth: CGFloat = 220
     @State private var offlineDownloadConfig: TranslationSession.Configuration?
@@ -150,17 +151,17 @@ struct SyncedLyricsView: View {
             .id(transitionKey)
             .transition(.opacity)
         }
-        .animation(MotionTokens.fadeSlow, value: transitionKey)
+        .animation(.easeInOut(duration: 0.26), value: transitionKey)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .onAppear {
             if !compact && maxSubtitleWidth < 300 {
                 maxSubtitleWidth = 460
             }
         }
         .task(id: trackId) {
+            // Do not wipe `activeIndex` here: outgoing lyrics stay frozen at their last line
+            // during crossfade while incoming lyrics scope their own index via `activeIndexTrackId`.
             lastScrolledLineId = nil
-            activeIndex = nil
             activeInsightLine = nil
             scrollActivity.isManualScrolling = false
             resumeTask?.cancel()
@@ -350,16 +351,28 @@ struct SyncedLyricsView: View {
         translationStore.ensureSongTranslated(trackId: track.id, lines: lyrics.lines, priorityIndex: activeIndex)
     }
 
+    private func resolvedActiveIndex(for lyrics: TrackLyrics) -> Int? {
+        activeIndexTrackId == lyrics.trackId ? activeIndex : nil
+    }
+
     private func syncActiveIndex(for lyrics: TrackLyrics) {
-        // Ignore stale callbacks from an outgoing lyrics view while it crossfades out.
-        guard lyrics.trackId == trackId else { return }
+        // Ignore stale callbacks from an outgoing lyrics view or while a blind skip rewound
+        // the slider to 0 before the next track arrived.
+        guard lyrics.trackId == trackId,
+              lyrics.trackId == playbackViewModel.currentTrackId,
+              !playbackViewModel.isAwaitingTrackSwitch
+        else { return }
         guard lyrics.isSynced else {
-            if activeIndex != nil { activeIndex = nil }
+            if activeIndex != nil || activeIndexTrackId != lyrics.trackId {
+                activeIndexTrackId = lyrics.trackId
+                activeIndex = nil
+            }
             return
         }
         let posMs = max(0, Int(playbackViewModel.interpolatedPositionMs) + currentOffsetMs)
         let computed = lyrics.activeLineIndex(at: posMs)
-        if computed != activeIndex {
+        if activeIndexTrackId != lyrics.trackId || computed != activeIndex {
+            activeIndexTrackId = lyrics.trackId
             activeIndex = computed
         }
     }
@@ -415,8 +428,12 @@ struct SyncedLyricsView: View {
         let dualEnabled = lyricsPrefs.dualSubtitlesEnabled
         let subtitleFontSize: CGFloat = compact ? 12 : (15 * fontScale).rounded()
         let subtitleLineHeight = Self.cachedSubtitleLineHeight(fontSize: subtitleFontSize)
-        let isPlaybackAnimating = isRenderActive && playbackViewModel.isPlaying
-        let resolvedAboveActiveCount = dualRows.prefix(max(0, (activeIndex ?? 0) + 1)).reduce(0) { count, row in
+        let isTrackCurrent = (lyrics.trackId == trackId
+            && lyrics.trackId == playbackViewModel.currentTrackId
+            && !playbackViewModel.isAwaitingTrackSwitch)
+        let scopedActiveIndex = resolvedActiveIndex(for: lyrics)
+        let isPlaybackAnimating = isRenderActive && isTrackCurrent && playbackViewModel.isPlaying
+        let resolvedAboveActiveCount = dualRows.prefix(max(0, (scopedActiveIndex ?? 0) + 1)).reduce(0) { count, row in
             count + ((row.subtitle?.isEmpty == false) ? 1 : 0)
         }
 
@@ -427,7 +444,7 @@ struct SyncedLyricsView: View {
                         Spacer().frame(height: compact ? 22 : 110)
 
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            let isLineActive = lyrics.isSynced && index == activeIndex
+                            let isLineActive = lyrics.isSynced && index == scopedActiveIndex
                             let dualRow = index < dualRows.count ? dualRows[index] : nil
                             let subtitle = revealState.isVisible ? dualRow?.subtitle : nil
                             let showDualSkeleton = revealState.isVisible && (dualRow?.showSkeleton ?? false)
@@ -437,8 +454,9 @@ struct SyncedLyricsView: View {
                             VitrineLyricLineRow(
                                 line: line,
                                 isActive: isLineActive,
+                                isFrozen: !isTrackCurrent,
                                 isPlaybackAnimating: isLineActive && isPlaybackAnimating,
-                                distance: activeIndex.map { min(abs(index - $0), 3) } ?? 0,
+                                distance: scopedActiveIndex.map { min(abs(index - $0), 3) } ?? 0,
                                 isSynced: lyrics.isSynced,
                                 compact: compact,
                                 fontScale: fontScale,
@@ -451,11 +469,12 @@ struct SyncedLyricsView: View {
                                 scrollActivity: scrollActivity,
                                 onTap: {
                                     if lyrics.isSynced {
-                                        if index == activeIndex, !line.isInstrumental {
+                                        if index == scopedActiveIndex, !line.isInstrumental {
                                             toggleInsight(for: line.rawText)
                                         } else {
                                             scrollActivity.isManualScrolling = false
                                             resumeTask?.cancel()
+                                            activeIndexTrackId = lyrics.trackId
                                             activeIndex = index
                                             playbackViewModel.seek(
                                                 to: UInt32(max(0, line.startTimeMs - currentOffsetMs)),
@@ -562,8 +581,8 @@ struct SyncedLyricsView: View {
                         pauseAutoScrollTemporarily()
                     }
                 }
-                .onChange(of: activeIndex, initial: true) { oldIndex, newIndex in
-                    guard lyrics.isSynced, !scrollActivity.isManualScrolling, let newIndex,
+                .onChange(of: scopedActiveIndex, initial: true) { oldIndex, newIndex in
+                    guard lyrics.isSynced, isTrackCurrent, !scrollActivity.isManualScrolling, let newIndex,
                           newIndex < lyrics.lines.count
                     else { return }
                     let lineId = lyrics.lines[newIndex].id
@@ -912,7 +931,7 @@ private struct LyricsPositionObserver: View {
     @State private var boundaryScheduler = LyricsBoundaryScheduler()
 
     private var scheduleKey: String {
-        "\(lyrics.trackId)-\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(isActive)-\(offsetMs)"
+        "\(lyrics.trackId)-\(lyrics.lines.count)-\(playbackViewModel.isPlaying)-\(playbackViewModel.currentTrackUri ?? "")-\(playbackViewModel.isAwaitingTrackSwitch)-\(isActive)-\(offsetMs)"
     }
 
     var body: some View {
@@ -999,6 +1018,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line.id == rhs.line.id
             && lhs.isActive == rhs.isActive
+            && lhs.isFrozen == rhs.isFrozen
             && lhs.isPlaybackAnimating == rhs.isPlaybackAnimating
             && lhs.distance == rhs.distance
             && lhs.isSynced == rhs.isSynced
@@ -1013,6 +1033,7 @@ private struct VitrineLyricLineRow: View, Equatable {
     }
     let line: TimedLyricLine
     let isActive: Bool
+    var isFrozen: Bool = false
     let isPlaybackAnimating: Bool
     let distance: Int
     let isSynced: Bool
@@ -1075,28 +1096,19 @@ private struct VitrineLyricLineRow: View, Equatable {
                             .padding(.vertical, compact ? 4 : 8)
                         }
                     } else if !line.words.isEmpty && isSynced {
-                        // Both active and inactive paths use the exact same WordWrapLayout metrics
-                        // so words never re-wrap and line height never jumps when focus moves.
-                        if isActive {
-                            ActiveKaraokeWordLine(
-                                words: line.words,
-                                fontSize: fontSize,
-                                isRtl: line.isRtl,
-                                offsetMs: offsetMs,
-                                isPlaybackAnimating: isPlaybackAnimating,
-                            )
-                            .allowsHitTesting(false)
-                        } else {
-                            StaticKaraokeWordFlow(
-                                words: line.words,
-                                fontSize: fontSize,
-                                isRtl: line.isRtl,
-                            )
-                            .equatable()
-                            .opacity(inactiveOpacity)
-                            .animation(MotionTokens.fadeFast, value: inactiveOpacity)
-                            .allowsHitTesting(false)
-                        }
+                        // Active and inactive states share the exact same AppKit/CoreAnimation word
+                        // layout so word coordinates, wrapping, baseline, and height never jump.
+                        ActiveKaraokeWordLine(
+                            words: line.words,
+                            fontSize: fontSize,
+                            isRtl: line.isRtl,
+                            offsetMs: offsetMs,
+                            isActive: isActive,
+                            isFrozen: isFrozen,
+                            inactiveOpacity: inactiveOpacity,
+                            isPlaybackAnimating: isPlaybackAnimating,
+                        )
+                        .allowsHitTesting(false)
                     } else {
                         Text(line.rawText)
                             .font(.system(size: isSynced ? fontSize : unsyncedFontSize, weight: .bold))
@@ -1130,6 +1142,7 @@ private struct VitrineLyricLineRow: View, Equatable {
                         isRtl: line.isRtl,
                         opacity: dualOpacity,
                     )
+                    .animation(.easeOut(duration: 0.24), value: isActive)
                 }
             }
             .frame(maxWidth: .infinity, alignment: line.isRtl ? .trailing : .leading)
@@ -1182,7 +1195,6 @@ private struct VitrineLyricLineRow: View, Equatable {
                 if isHovering { isHovering = false }
             }
         }
-        .animation(.easeOut(duration: 0.24), value: isActive)
         .animation(MotionTokens.fadeFast, value: isHovering)
     }
 }
@@ -1292,11 +1304,7 @@ private struct FloatingLyricInsightCard: View {
         .padding(.vertical, compact ? 10 : 13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glidifyGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
-        }
-        .shadow(color: .black.opacity(0.36), radius: 22, y: 8)
+        .modifier(InsightCardFallbackShadow())
         .contentShape(.rect(cornerRadius: 18))
         // Consume internal background taps so empty-space dismiss only closes on clicks outside the card.
         .onTapGesture {}
@@ -1820,183 +1828,678 @@ private struct WordBreakdownPanel: View {
 
 // MARK: - Word-by-Word Flow & Sweep (Vitrine KaraokeLines)
 
-/// Active-line wrapper that owns the `WordWrapLayout` outside the 30 fps clock so layout
-/// runs once per active line, and only the single word currently being sung invalidates.
+/// Unified word-by-word lyric line backed by pure CoreAnimation (`CATextLayer` + lazy
+/// `CAGradientLayer` mask). Both active and inactive states share the exact same layout engine
+/// and font line metrics so words never shift, re-wrap, or overlap when focus changes, while
+/// word sweeps and critically damped lifts run at 60/120 Hz on WindowServer GPU with zero
+/// `TimelineView` or `AttributeGraph` ticks.
 struct ActiveKaraokeWordLine: View {
     let words: [TimedLyricWord]
     let fontSize: CGFloat
     let isRtl: Bool
     let offsetMs: Int
+    let isActive: Bool
+    var isFrozen: Bool = false
+    let inactiveOpacity: Double
     let isPlaybackAnimating: Bool
     private let joinedFlags: [Bool]
 
-    @State private var driver = LineSweepDriver()
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
 
     init(
         words: [TimedLyricWord],
         fontSize: CGFloat,
         isRtl: Bool,
         offsetMs: Int,
+        isActive: Bool,
+        isFrozen: Bool = false,
+        inactiveOpacity: Double,
         isPlaybackAnimating: Bool,
     ) {
         self.words = words
         self.fontSize = fontSize
         self.isRtl = isRtl
         self.offsetMs = offsetMs
+        self.isActive = isActive
+        self.isFrozen = isFrozen
+        self.inactiveOpacity = inactiveOpacity
         self.isPlaybackAnimating = isPlaybackAnimating
         self.joinedFlags = words.contains(where: \.joined) ? words.map(\.joined) : []
     }
 
     var body: some View {
-        let states = driver.ensureStates(for: words)
-        WordWrapLayout(
-            spaceWidth: fontSize * 0.26,
-            lineSpacing: 2,
-            isRtl: isRtl,
+        // Inactive or fading-out (frozen) lines intentionally avoid subscribing to
+        // `positionRevision` so seeks/skips never hijack outgoing lyrics.
+        let observePosition = isActive && !isFrozen
+        let rev: UInt64 = observePosition ? playbackViewModel.positionRevision : 0
+        let readPos: () -> Double = observePosition
+            ? { [playbackViewModel] in Double(playbackViewModel.interpolatedPositionMs) }
+            : { 0 }
+        AppKitKaraokeLineRepresentable(
+            words: words,
             joinedFlags: joinedFlags,
             fontSize: fontSize,
-        ) {
-            ForEach(Array(words.enumerated()), id: \.element.id) { index, word in
-                KaraokeWordView(
-                    word: word,
-                    state: states[index],
-                    fontSize: fontSize,
-                    isRtl: isRtl,
-                    isActive: true,
-                    isPlaybackAnimating: isPlaybackAnimating,
-                    inactiveOpacity: 1.0,
-                )
-            }
-        }
-        .background {
-            LineSweepClock(
-                driver: driver,
-                words: words,
-                offsetMs: offsetMs,
-                isPlaybackAnimating: isPlaybackAnimating,
-            )
+            isRtl: isRtl,
+            offsetMs: offsetMs,
+            isActive: isActive,
+            isFrozen: isFrozen,
+            inactiveOpacity: inactiveOpacity,
+            isPlaybackAnimating: isPlaybackAnimating,
+            positionRevision: rev,
+            readPositionMs: readPos,
+        )
+    }
+}
+
+private struct InsightCardFallbackShadow: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), !GlidifyPlatform.forceSequoiaUI {
+            // Native Liquid Glass casts its own continuous rounded shadow; layering a SwiftUI
+            // `.shadow` on top creates a clipped rectangular bounding box around the card.
+            content
+        } else {
+            content.shadow(color: .black.opacity(0.28), radius: 14, y: 6)
         }
     }
 }
 
-@MainActor
-@Observable
-private final class WordSweepState {
-    var sweepProgress: Double = 0
-    var glowIntensity: Double = 0
-    var isPastLead: Bool = false
-    var exactLift: CGFloat = 0
-}
-
-@MainActor
-private final class LineSweepDriver {
-    static let liftAmount: CGFloat = 2.5
-    static let floatMinMs: Double = 700
-    static let floatLeadMs: Double = 80
-    static let glowFromMs: Double = 900
-    static let glowFullMs: Double = 2400
-    static let glowFadeMs: Double = 450
-
-    private var cachedLineKey = ""
-    private(set) var states: [WordSweepState] = []
-
-    func ensureStates(for words: [TimedLyricWord]) -> [WordSweepState] {
-        let key = "\(words.count)|\(words.first?.id ?? -1)|\(words.last?.id ?? -1)"
-        if key != cachedLineKey || states.count != words.count {
-            cachedLineKey = key
-            states = words.map { _ in WordSweepState() }
-        }
-        return states
-    }
-
-    func update(words: [TimedLyricWord], positionMs: Double, updateExactLift: Bool) {
-        let activeStates = ensureStates(for: words)
-        for index in words.indices {
-            let word = words[index]
-            let state = activeStates[index]
-            let startMs = Double(word.startTimeMs)
-            let endMs = Double(word.endTimeMs)
-            let span = max(endMs - startMs, 1)
-
-            let nextSweep = min(max((positionMs - startMs) / span, 0), 1)
-            if nextSweep == 0 || nextSweep == 1 {
-                if state.sweepProgress != nextSweep {
-                    state.sweepProgress = nextSweep
-                }
-            } else if abs(state.sweepProgress - nextSweep) > 0.001 {
-                state.sweepProgress = nextSweep
-            }
-
-            let nextGlow: Double
-            if span >= Self.glowFromMs {
-                let strength = min(1.0, (span - Self.glowFromMs) / (Self.glowFullMs - Self.glowFromMs) + 0.25)
-                let envelope: Double = if positionMs < startMs {
-                    0
-                } else if positionMs <= endMs {
-                    (positionMs - startMs) / span
-                } else {
-                    max(0, 1.0 - (positionMs - endMs) / Self.glowFadeMs)
-                }
-                nextGlow = strength * envelope
-            } else {
-                nextGlow = 0
-            }
-            if nextGlow == 0 || nextGlow == 1 {
-                if state.glowIntensity != nextGlow {
-                    state.glowIntensity = nextGlow
-                }
-            } else if abs(state.glowIntensity - nextGlow) > 0.005 {
-                state.glowIntensity = nextGlow
-            }
-
-            let nextPastLead = positionMs >= startMs - Self.floatLeadMs
-            if state.isPastLead != nextPastLead {
-                state.isPastLead = nextPastLead
-            }
-
-            if updateExactLift {
-                let duration = max(endMs - startMs, Self.floatMinMs)
-                let x = max(0, positionMs - startMs + Self.floatLeadMs) / duration * 5.0
-                let nextLift = Self.liftAmount * CGFloat(1.0 - (1.0 + x) * exp(-x))
-                if abs(state.exactLift - nextLift) > 0.01 {
-                    state.exactLift = nextLift
-                }
-            }
-        }
-    }
-}
-
-private struct LineSweepClock: View {
-    let driver: LineSweepDriver
+private struct AppKitKaraokeLineRepresentable: NSViewRepresentable {
     let words: [TimedLyricWord]
+    let joinedFlags: [Bool]
+    let fontSize: CGFloat
+    let isRtl: Bool
     let offsetMs: Int
+    let isActive: Bool
+    let isFrozen: Bool
+    let inactiveOpacity: Double
     let isPlaybackAnimating: Bool
+    let positionRevision: UInt64
+    let readPositionMs: () -> Double
 
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
-
-    private var currentPositionMs: Double {
-        max(0, Double(playbackViewModel.interpolatedPositionMs) + Double(offsetMs))
+    func makeNSView(context _: Context) -> AppKitKaraokeLineView {
+        let view = AppKitKaraokeLineView()
+        view.configure(
+            words: words,
+            joinedFlags: joinedFlags,
+            fontSize: fontSize,
+            isRtl: isRtl,
+            offsetMs: offsetMs,
+            isActive: isActive,
+            isFrozen: isFrozen,
+            inactiveOpacity: inactiveOpacity,
+            isPlaybackAnimating: isPlaybackAnimating,
+            positionRevision: positionRevision,
+            positionMs: max(0, readPositionMs() + Double(offsetMs)),
+        )
+        return view
     }
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { context in
-            Color.clear
-                .frame(width: 0, height: 0)
-                .onChange(of: context.date) { _, _ in
-                    driver.update(words: words, positionMs: currentPositionMs, updateExactLift: !isPlaybackAnimating)
+    func updateNSView(_ nsView: AppKitKaraokeLineView, context _: Context) {
+        nsView.configure(
+            words: words,
+            joinedFlags: joinedFlags,
+            fontSize: fontSize,
+            isRtl: isRtl,
+            offsetMs: offsetMs,
+            isActive: isActive,
+            isFrozen: isFrozen,
+            inactiveOpacity: inactiveOpacity,
+            isPlaybackAnimating: isPlaybackAnimating,
+            positionRevision: positionRevision,
+            positionMs: max(0, readPositionMs() + Double(offsetMs)),
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AppKitKaraokeLineView, context _: Context) -> CGSize? {
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 1 {
+            nsView.lastProposedWidth = proposedWidth
+            let size = nsView.wrappedSize(for: proposedWidth)
+            return CGSize(width: proposedWidth, height: size.height)
+        }
+        let fallback = nsView.lastProposedWidth > 1 ? nsView.lastProposedWidth : .infinity
+        return nsView.wrappedSize(for: fallback)
+    }
+}
+
+@MainActor
+private final class AppKitKaraokeLineView: NSView {
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let solidWhiteCG = CGColor(colorSpace: srgbSpace, components: [1, 1, 1, 1]) ?? NSColor.white.cgColor
+    // Must stay white RGB at alpha 0 so the sweep gradient never interpolates through dark gray.
+    private static let clearWhiteCG = CGColor(colorSpace: srgbSpace, components: [1, 1, 1, 0]) ?? NSColor.white.withAlphaComponent(0).cgColor
+
+    private final class WordLayers {
+        let word: TimedLyricWord
+        let attr: NSAttributedString
+        let container: CALayer
+        let dimText: CATextLayer
+        var litGradient: CAGradientLayer?
+        var litMask: CATextLayer?
+        let naturalSize: CGSize
+        private let layerFrame: CGRect
+        private let isRtl: Bool
+        private var currentScale: CGFloat
+
+        init(word: TimedLyricWord, font: NSFont, lineHeight: CGFloat, isRtl: Bool, scale: CGFloat, dimOpacity: Float) {
+            self.word = word
+            self.isRtl = isRtl
+            self.currentScale = scale
+            self.attr = NSAttributedString(
+                string: word.text,
+                attributes: [
+                    .font: font,
+                    .foregroundColor: NSColor.white,
+                ],
+            )
+            let line = CTLineCreateWithAttributedString(attr)
+            let rawW = CTLineGetTypographicBounds(line, nil, nil, nil)
+            // Share one constant font lineHeight across every word so accented glyphs never shift baselines.
+            let size = CGSize(width: ceil(rawW), height: lineHeight)
+            self.naturalSize = size
+            self.layerFrame = CGRect(x: 0, y: 0, width: size.width + 2, height: size.height + 2)
+
+            container = CALayer()
+            container.anchorPoint = .zero
+            container.bounds = CGRect(origin: .zero, size: size)
+            container.masksToBounds = false
+
+            dimText = CATextLayer()
+            dimText.string = attr
+            dimText.contentsScale = scale
+            dimText.isWrapped = false
+            dimText.truncationMode = .none
+            dimText.alignmentMode = .left
+            dimText.opacity = dimOpacity
+            dimText.frame = layerFrame
+
+            container.addSublayer(dimText)
+        }
+
+        @discardableResult
+        func ensureLitLayers() -> CAGradientLayer {
+            if let existing = litGradient {
+                return existing
+            }
+            let mask = CATextLayer()
+            mask.string = attr
+            mask.contentsScale = currentScale
+            mask.isWrapped = false
+            mask.truncationMode = .none
+            mask.alignmentMode = .left
+            mask.frame = layerFrame
+
+            let gradient = CAGradientLayer()
+            gradient.type = .axial
+            gradient.colors = [
+                AppKitKaraokeLineView.solidWhiteCG,
+                AppKitKaraokeLineView.solidWhiteCG,
+                AppKitKaraokeLineView.clearWhiteCG,
+                AppKitKaraokeLineView.clearWhiteCG,
+            ]
+            gradient.locations = AppKitKaraokeLineView.sweepLocations(for: 0)
+            gradient.startPoint = isRtl ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0, y: 0.5)
+            gradient.endPoint = isRtl ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 1, y: 0.5)
+            gradient.frame = layerFrame
+            gradient.mask = mask
+            gradient.opacity = 0
+
+            container.addSublayer(gradient)
+            litMask = mask
+            litGradient = gradient
+            return gradient
+        }
+
+        func setScale(_ scale: CGFloat) {
+            currentScale = scale
+            dimText.contentsScale = scale
+            litMask?.contentsScale = scale
+        }
+    }
+
+    private static let liftAmount: CGFloat = 2.5
+    private static let floatMinMs: Double = 700
+    private static let floatLeadMs: Double = 80
+    private static let feather: Double = 0.28
+    private static let glowFromMs: Double = 900
+    private static let glowFadeMs: Double = 450
+    private static let deactivateDuration: CFTimeInterval = 0.24
+    private static let dimOpacityActive: Float = 0.30
+
+    private var wordLayers: [WordLayers] = []
+    private var lineKey = ""
+    private var joinedFlags: [Bool] = []
+    private var fontSize: CGFloat = 19
+    private var isRtl = false
+    private var offsetMs = 0
+    private var isActive = false
+    private var isFrozen = false
+    private var hasConfiguredOnce = false
+    private var lastInactiveOpacity: Double = -1
+    private var isPlaybackAnimating = false
+    private var lastPositionRevision: UInt64 = .max
+    private var lastScheduledPosMs: Double = -1
+    private var lastLaidOutWidth: CGFloat = -1
+    private var cachedMeasureWidth: CGFloat = -1
+    private var cachedFrames: [CGRect] = []
+    private var cachedTotalSize: CGSize = .zero
+    var lastProposedWidth: CGFloat = -1
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        cachedTotalSize.height > 0 ? cachedTotalSize : NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        let scale = window?.backingScaleFactor ?? 2.0
+        for item in wordLayers {
+            item.setScale(scale)
+        }
+        if isActive && !isFrozen && lastScheduledPosMs >= 0 {
+            rescheduleAnimations(at: lastScheduledPosMs, fadeInCompleted: false)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? 2.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for item in wordLayers {
+            item.setScale(scale)
+        }
+        CATransaction.commit()
+    }
+
+    func configure(
+        words: [TimedLyricWord],
+        joinedFlags: [Bool],
+        fontSize: CGFloat,
+        isRtl: Bool,
+        offsetMs: Int,
+        isActive: Bool,
+        isFrozen: Bool,
+        inactiveOpacity: Double,
+        isPlaybackAnimating: Bool,
+        positionRevision: UInt64,
+        positionMs: Double,
+    ) {
+        let nextKey = "\(words.count)|\(words.first?.id ?? -1)|\(words.last?.id ?? -1)|\(Int((fontSize * 10).rounded()))|\(isRtl ? 1 : 0)"
+        let needsRebuild = (nextKey != lineKey || wordLayers.count != words.count)
+        let activeChanged = (!hasConfiguredOnce || self.isActive != isActive)
+        let wasActiveBefore = self.isActive
+        let becameFrozen = (!self.isFrozen && isFrozen)
+        let unfroze = (self.isFrozen && !isFrozen)
+        let inactiveOpacityChanged = (!isActive && abs(lastInactiveOpacity - inactiveOpacity) > 0.005)
+        let needsReschedule = isActive && !isFrozen && (
+            needsRebuild
+                || activeChanged
+                || unfroze
+                || self.isPlaybackAnimating != isPlaybackAnimating
+                || self.offsetMs != offsetMs
+                || self.lastPositionRevision != positionRevision
+        )
+
+        self.hasConfiguredOnce = true
+        self.joinedFlags = joinedFlags
+        self.fontSize = fontSize
+        self.isRtl = isRtl
+        self.offsetMs = offsetMs
+        self.isActive = isActive
+        self.isFrozen = isFrozen
+        self.lastInactiveOpacity = inactiveOpacity
+        self.isPlaybackAnimating = isPlaybackAnimating
+        self.lastPositionRevision = positionRevision
+        if isActive && !isFrozen {
+            self.lastScheduledPosMs = positionMs
+        }
+
+        if needsRebuild {
+            lineKey = nextKey
+            cachedMeasureWidth = -1
+            lastLaidOutWidth = -1
+            rebuildLayers(
+                for: words,
+                fontSize: fontSize,
+                isRtl: isRtl,
+                initialDimOpacity: isActive ? Self.dimOpacityActive : Float(inactiveOpacity),
+            )
+            invalidateIntrinsicContentSize()
+            if bounds.width > 1 {
+                applyLayout(for: bounds.width)
+            }
+        }
+
+        if isFrozen {
+            if becameFrozen && !needsRebuild {
+                freezeInPlace()
+            }
+            return
+        }
+
+        if isActive {
+            if activeChanged && !needsRebuild {
+                animateDimOpacity(to: Self.dimOpacityActive, duration: 0.20)
+            }
+            if needsReschedule {
+                rescheduleAnimations(at: positionMs, fadeInCompleted: activeChanged && !wasActiveBefore)
+            }
+        } else if activeChanged && wasActiveBefore && !needsRebuild {
+            transitionToInactive(targetOpacity: Float(inactiveOpacity))
+        } else if inactiveOpacityChanged && !needsRebuild {
+            animateDimOpacity(to: Float(inactiveOpacity), duration: 0.16)
+        }
+    }
+
+    private func freezeInPlace() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for item in wordLayers {
+            if let lit = item.litGradient {
+                let liveLoc = lit.presentation()?.locations ?? lit.locations
+                let liveOpacity = lit.presentation()?.opacity ?? lit.opacity
+                lit.removeAllAnimations()
+                lit.locations = liveLoc
+                lit.opacity = liveOpacity
+            }
+            let liveTransform = item.container.presentation()?.transform ?? item.container.transform
+            item.container.removeAllAnimations()
+            item.container.transform = liveTransform
+        }
+        CATransaction.commit()
+    }
+
+    private func rebuildLayers(for words: [TimedLyricWord], fontSize: CGFloat, isRtl: Bool, initialDimOpacity: Float) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for old in wordLayers {
+            old.container.removeFromSuperlayer()
+        }
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        let lineHeight = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        var built: [WordLayers] = []
+        built.reserveCapacity(words.count)
+        for word in words {
+            let item = WordLayers(
+                word: word,
+                font: font,
+                lineHeight: lineHeight,
+                isRtl: isRtl,
+                scale: scale,
+                dimOpacity: initialDimOpacity,
+            )
+            layer?.addSublayer(item.container)
+            built.append(item)
+        }
+        wordLayers = built
+        CATransaction.commit()
+    }
+
+    func wrappedSize(for maxWidth: CGFloat) -> CGSize {
+        computeLayout(maxWidth: maxWidth)
+        return cachedTotalSize
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 1 else { return }
+        let width = (lastProposedWidth > 1 && abs(bounds.width - lastProposedWidth) <= 1.5)
+            ? lastProposedWidth
+            : bounds.width
+        applyLayout(for: width)
+    }
+
+    private func applyLayout(for width: CGFloat) {
+        guard abs(lastLaidOutWidth - width) > 0.5 else { return }
+        lastLaidOutWidth = width
+        computeLayout(maxWidth: width)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, item) in wordLayers.enumerated() where index < cachedFrames.count {
+            let frame = cachedFrames[index]
+            let x = isRtl ? (width - frame.maxX) : frame.minX
+            item.container.position = CGPoint(x: x, y: frame.minY)
+        }
+        CATransaction.commit()
+    }
+
+    private func computeLayout(maxWidth: CGFloat) {
+        guard abs(cachedMeasureWidth - maxWidth) > 0.5 || cachedFrames.count != wordLayers.count else {
+            return
+        }
+        let spaceWidth = fontSize * 0.26
+        let lineSpacing: CGFloat = 2
+        var frames: [CGRect] = []
+        frames.reserveCapacity(wordLayers.count)
+
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxUsedWidth: CGFloat = 0
+
+        for index in wordLayers.indices {
+            let size = wordLayers[index].naturalSize
+            let isJoined = index < joinedFlags.count ? joinedFlags[index] : false
+            let lead = (x > 0 && !isJoined) ? spaceWidth : 0
+            if x > 0 && x + lead + size.width > maxWidth + 0.5 {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            let actualLead = (x > 0 && !isJoined) ? spaceWidth : 0
+            x += actualLead
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
+            rowHeight = max(rowHeight, size.height)
+            maxUsedWidth = max(maxUsedWidth, x)
+        }
+
+        cachedMeasureWidth = maxWidth
+        cachedFrames = frames
+        cachedTotalSize = CGSize(width: maxUsedWidth, height: wordLayers.isEmpty ? 0 : (y + rowHeight))
+    }
+
+    private func animateDimOpacity(to target: Float, duration: CFTimeInterval) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for item in wordLayers {
+            let live = item.dimText.presentation()?.opacity ?? item.dimText.opacity
+            item.dimText.removeAnimation(forKey: "dimFade")
+            item.dimText.opacity = target
+            if abs(live - target) > 0.005 {
+                let anim = CABasicAnimation(keyPath: "opacity")
+                anim.fromValue = live
+                anim.toValue = target
+                anim.duration = duration
+                anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                item.dimText.add(anim, forKey: "dimFade")
+            }
+        }
+        CATransaction.commit()
+    }
+
+    private func transitionToInactive(targetOpacity: Float) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for item in wordLayers {
+            // Freeze lit mask progress at its live frame while smoothly dissolving out to avoid a flash.
+            if let lit = item.litGradient {
+                let liveLoc = lit.presentation()?.locations ?? lit.locations
+                let liveOpacity = lit.presentation()?.opacity ?? lit.opacity
+                lit.removeAllAnimations()
+                lit.locations = liveLoc
+                lit.opacity = 0.0
+                if liveOpacity > 0.005 {
+                    let fadeOut = CABasicAnimation(keyPath: "opacity")
+                    fadeOut.fromValue = liveOpacity
+                    fadeOut.toValue = 0.0
+                    fadeOut.duration = Self.deactivateDuration
+                    fadeOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    lit.add(fadeOut, forKey: "litFadeOut")
                 }
+            }
+
+            let liveDim = item.dimText.presentation()?.opacity ?? item.dimText.opacity
+            item.dimText.removeAnimation(forKey: "dimFade")
+            item.dimText.opacity = targetOpacity
+            if abs(liveDim - targetOpacity) > 0.005 {
+                let dimAnim = CABasicAnimation(keyPath: "opacity")
+                dimAnim.fromValue = liveDim
+                dimAnim.toValue = targetOpacity
+                dimAnim.duration = Self.deactivateDuration
+                dimAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                item.dimText.add(dimAnim, forKey: "dimFade")
+            }
+
+            let liveY = item.container.presentation()?.transform.m42 ?? item.container.transform.m42
+            item.container.removeAllAnimations()
+            item.container.transform = CATransform3DIdentity
+            if abs(liveY) > 0.05 {
+                let settle = CABasicAnimation(keyPath: "transform.translation.y")
+                settle.fromValue = liveY
+                settle.toValue = 0.0
+                settle.duration = Self.deactivateDuration
+                settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                item.container.add(settle, forKey: "settleLift")
+            }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onAppear {
-            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: true)
+
+        CATransaction.commit()
+    }
+
+    private func rescheduleAnimations(at posMs: Double, fadeInCompleted: Bool) {
+        let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
+        let k1 = Self.feather / (1.0 + Self.feather)
+        let k2 = 1.0 / (1.0 + Self.feather)
+        let locKeyframes: [[NSNumber]] = [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, NSNumber(value: Self.feather), 1.0],
+            [0.0, NSNumber(value: 1.0 - Self.feather), 1.0, 1.0],
+            [0.0, 1.0, 1.0, 1.0],
+        ]
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for item in wordLayers {
+            let lit = item.ensureLitLayers()
+            lit.removeAllAnimations()
+            item.container.removeAllAnimations()
+
+            let startMs = Double(item.word.startTimeMs)
+            let endMs = Double(item.word.endTimeMs)
+            let spanMs = max(endMs - startMs, 1)
+            let spanSec = spanMs / 1000.0
+            let liftDurSec = max(spanMs, Self.floatMinMs) / 1000.0
+
+            let sweepProgress = min(max((posMs - startMs) / spanMs, 0), 1)
+            let xLift = max(0, posMs - startMs + Self.floatLeadMs) / max(spanMs, Self.floatMinMs) * 5.0
+            let exactLift = Self.liftAmount * CGFloat(1.0 - (1.0 + xLift) * exp(-xLift))
+
+            guard isPlaybackAnimating else {
+                lit.locations = Self.sweepLocations(for: sweepProgress)
+                lit.opacity = 1.0
+                item.container.transform = CATransform3DMakeTranslation(0, -exactLift, 0)
+                continue
+            }
+
+            // 1. Word sweep (`locations` runs entirely on WindowServer GPU at 60/120 Hz).
+            if posMs >= endMs {
+                lit.locations = [0.0, 1.0, 1.0, 1.0]
+            } else {
+                lit.locations = [0.0, 0.0, 0.0, 1.0]
+                let sweep = CAKeyframeAnimation(keyPath: "locations")
+                sweep.values = locKeyframes
+                sweep.keyTimes = [0.0, NSNumber(value: k1), NSNumber(value: k2), 1.0]
+                sweep.calculationMode = .linear
+                sweep.duration = spanSec
+                sweep.beginTime = now + (startMs - posMs) / 1000.0
+                sweep.fillMode = .both
+                sweep.isRemovedOnCompletion = false
+                lit.add(sweep, forKey: "karaokeSweep")
+            }
+
+            // Subtle shimmer fade on long held words (>= 900 ms).
+            if spanMs >= Self.glowFromMs && posMs < endMs + Self.glowFadeMs {
+                lit.opacity = 1.0
+                if fadeInCompleted && posMs >= endMs {
+                    let fadeIn = CABasicAnimation(keyPath: "opacity")
+                    fadeIn.fromValue = 0.0
+                    fadeIn.toValue = 1.0
+                    fadeIn.duration = 0.18
+                    fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    lit.add(fadeIn, forKey: "litFadeIn")
+                }
+                let settle = CABasicAnimation(keyPath: "opacity")
+                settle.fromValue = 1.0
+                settle.toValue = 0.94
+                settle.duration = Self.glowFadeMs / 1000.0
+                settle.beginTime = now + (endMs - posMs) / 1000.0
+                settle.fillMode = .both
+                settle.isRemovedOnCompletion = false
+                lit.add(settle, forKey: "karaokeGlowFade")
+            } else {
+                let targetOp: Float = (spanMs >= Self.glowFromMs && posMs >= endMs + Self.glowFadeMs) ? 0.94 : 1.0
+                lit.opacity = targetOp
+                if fadeInCompleted && posMs > startMs {
+                    let fadeIn = CABasicAnimation(keyPath: "opacity")
+                    fadeIn.fromValue = 0.0
+                    fadeIn.toValue = targetOp
+                    fadeIn.duration = 0.18
+                    fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    lit.add(fadeIn, forKey: "litFadeIn")
+                }
+            }
+
+            // 2. Critically damped GPU vertical lift (`omega = 5/T` -> exact `1 - (1+x)*exp(-x)`).
+            let liftDelaySec = (startMs - Self.floatLeadMs - posMs) / 1000.0
+            let omega = 5.0 / liftDurSec
+            let spring = CASpringAnimation(keyPath: "transform.translation.y")
+            spring.mass = 1.0
+            spring.stiffness = omega * omega
+            spring.damping = 2.0 * omega
+            spring.initialVelocity = 0.0
+            spring.fromValue = 0.0
+            spring.toValue = -Double(Self.liftAmount)
+            spring.duration = spring.settlingDuration
+            spring.fillMode = .both
+            spring.isRemovedOnCompletion = false
+            let liftElapsed = -liftDelaySec
+            if liftElapsed >= spring.settlingDuration {
+                item.container.transform = CATransform3DMakeTranslation(0, -Self.liftAmount, 0)
+            } else {
+                item.container.transform = CATransform3DIdentity
+                spring.beginTime = now + liftDelaySec
+                item.container.add(spring, forKey: "karaokeLift")
+            }
         }
-        .onChange(of: isPlaybackAnimating) { _, playing in
-            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: !playing)
-        }
-        .onChange(of: playbackViewModel.positionRevision) { _, _ in
-            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: true)
-        }
+
+        CATransaction.commit()
+    }
+
+    private static func sweepLocations(for progress: Double) -> [NSNumber] {
+        let p = min(1.0, max(0.0, progress))
+        let rawStart = p * (1.0 + feather) - feather
+        let edgeStart = min(1.0, max(0.0, rawStart))
+        let edgeEnd = min(1.0, max(0.0, rawStart + feather))
+        return [0.0, NSNumber(value: edgeStart), NSNumber(value: edgeEnd), 1.0]
     }
 }
 
@@ -2050,121 +2553,6 @@ struct StaticKaraokeWordFlow: View, Equatable {
             }
         }
         .foregroundStyle(.white)
-    }
-}
-
-private struct KaraokeWordView: View {
-    let word: TimedLyricWord
-    let state: WordSweepState
-    let fontSize: CGFloat
-    let isRtl: Bool
-    let isActive: Bool
-    let isPlaybackAnimating: Bool
-    let inactiveOpacity: Double
-
-    @State private var liftProgress: CGFloat = 0
-
-    private static let dimAlpha: Double = 0.30
-
-    private var liftDurationSeconds: Double {
-        max(Double(word.endTimeMs - word.startTimeMs), LineSweepDriver.floatMinMs) / 1000.0
-    }
-
-    var body: some View {
-        let baseText = Text(word.text)
-            .font(.system(size: fontSize, weight: .bold))
-
-        if !isActive {
-            baseText
-                .foregroundStyle(.white.opacity(inactiveOpacity))
-        } else {
-            let displayedLift: CGFloat = isPlaybackAnimating
-                ? (LineSweepDriver.liftAmount * liftProgress)
-                : state.exactLift
-
-            activeText(baseText)
-                .offset(y: -displayedLift)
-                .onAppear {
-                    if !isPlaybackAnimating || state.sweepProgress >= 1.0 {
-                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
-                    } else if state.isPastLead {
-                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
-                        if liftProgress < 0.99 {
-                            DispatchQueue.main.async {
-                                withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
-                                    liftProgress = 1
-                                }
-                            }
-                        }
-                    } else {
-                        liftProgress = 0
-                    }
-                }
-                .onChange(of: state.isPastLead) { _, past in
-                    guard isPlaybackAnimating else {
-                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
-                        return
-                    }
-                    if past {
-                        withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
-                            liftProgress = 1
-                        }
-                    } else {
-                        withAnimation(MotionTokens.fadeFast) {
-                            liftProgress = 0
-                        }
-                    }
-                }
-                .onChange(of: state.exactLift) { _, nextLift in
-                    if !isPlaybackAnimating {
-                        var tx = Transaction()
-                        tx.animation = nil
-                        withTransaction(tx) {
-                            liftProgress = nextLift / LineSweepDriver.liftAmount
-                        }
-                    }
-                }
-                .onChange(of: isPlaybackAnimating) { _, playing in
-                    if !playing {
-                        var tx = Transaction()
-                        tx.animation = nil
-                        withTransaction(tx) {
-                            liftProgress = state.exactLift / LineSweepDriver.liftAmount
-                        }
-                    } else if state.isPastLead && liftProgress < 0.99 {
-                        withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
-                            liftProgress = 1
-                        }
-                    }
-                }
-        }
-    }
-
-    private func activeText(_ text: Text) -> some View {
-        // Keep one unconditional `LinearGradient` view type across 0% -> 100% so SwiftUI never
-        // swaps `_ConditionalContent` identity mid-word (which cancels the GPU lift animation
-        // and snaps the word straight up on the first tick).
-        let feather = 0.28
-        let sweepProgress = state.sweepProgress
-        let rawStart = sweepProgress * (1.0 + feather) - feather
-        let rawEnd = rawStart + feather
-        let edgeStart = min(1.0, max(0.0, rawStart))
-        let edgeEnd = min(1.0, max(0.0, rawEnd))
-        let brightAlpha = sweepProgress >= 1.0 ? min(1.0, 0.94 + 0.06 * state.glowIntensity) : 1.0
-        let litColor = Color.white.opacity(brightAlpha)
-        let dimColor = Color.white.opacity(Self.dimAlpha)
-        return text.foregroundStyle(
-            LinearGradient(
-                stops: [
-                    .init(color: litColor, location: 0.0),
-                    .init(color: litColor, location: edgeStart),
-                    .init(color: dimColor, location: edgeEnd),
-                    .init(color: dimColor, location: 1.0),
-                ],
-                startPoint: isRtl ? .trailing : .leading,
-                endPoint: isRtl ? .leading : .trailing,
-            ),
-        )
     }
 }
 
