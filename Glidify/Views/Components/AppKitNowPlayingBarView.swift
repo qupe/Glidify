@@ -327,9 +327,13 @@ final class AppKitNowPlayingBarView: NSView {
                     self.hoveredDockButton = nil
                 }
                 if btn === self.speakersBtn {
-                    self.jamBadgeView.setHovered(hovering)
+                    self.jamBadgeView.setInteraction(hovered: hovering, pressed: false)
                 }
             }
+        }
+        speakersBtn.onPressStateChanged = { [weak self] pressed in
+            guard let self else { return }
+            self.jamBadgeView.setInteraction(hovered: pressed ? true : (self.hoveredDockButton === self.speakersBtn), pressed: pressed)
         }
 
         // Left transport group
@@ -2618,6 +2622,8 @@ private final class JamCountBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
     private var isShown = false
     private var lastCount = 0
+    private var isHovered = false
+    private var isPressed = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2657,17 +2663,33 @@ private final class JamCountBadgeView: NSView {
         }
     }
 
-    func setHovered(_ hovered: Bool) {
+    func setInteraction(hovered: Bool, pressed: Bool) {
+        guard isHovered != hovered || isPressed != pressed else { return }
+        isHovered = hovered
+        isPressed = pressed
         guard isShown, let layer else { return }
-        let target = hovered
-            ? CATransform3DScale(CATransform3DMakeTranslation(1.5, -1.5, 0), 1.10, 1.10, 1.0)
-            : CATransform3DIdentity
+        let target: CATransform3D = if pressed {
+            CATransform3DScale(CATransform3DMakeTranslation(-1.0, 1.0, 0), 0.88, 0.88, 1.0)
+        } else if hovered {
+            CATransform3DScale(CATransform3DMakeTranslation(1.2, -1.2, 0), 1.08, 1.08, 1.0)
+        } else {
+            CATransform3DIdentity
+        }
         let current = layer.presentation()?.transform ?? layer.transform
         layer.transform = target
-        let anim = MotionTokens.caSpring(MotionTokens.hoverSpec, keyPath: "transform")
-        anim.fromValue = current
-        anim.toValue = target
-        layer.add(anim, forKey: "jamBadgeHover")
+        if pressed {
+            let anim = CABasicAnimation(keyPath: "transform")
+            anim.fromValue = current
+            anim.toValue = target
+            anim.duration = 0.09
+            anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(anim, forKey: "jamBadgeInteraction")
+        } else {
+            let anim = MotionTokens.caSpring(MotionTokens.hoverSpec, keyPath: "transform")
+            anim.fromValue = current
+            anim.toValue = target
+            layer.add(anim, forKey: "jamBadgeInteraction")
+        }
     }
 
     func setVisible(_ visible: Bool, count: Int, background: NSColor, foreground: NSColor) {
@@ -2766,6 +2788,7 @@ private final class DockIconButton: NSView {
     private var lastBounceToken = 0
     var onClick: (() -> Void)?
     var onHoverStateChanged: ((Bool) -> Void)?
+    var onPressStateChanged: ((Bool) -> Void)?
 
     init(size: CGFloat, useSymbolMorph: Bool = false) {
         self.useSymbolMorph = useSymbolMorph
@@ -3078,6 +3101,7 @@ private final class DockIconButton: NSView {
     override func mouseDown(with _: NSEvent) {
         guard isControlEnabled else { return }
         isPressed = true
+        onPressStateChanged?(true)
         updateVisualState(animated: true)
     }
 
@@ -3085,6 +3109,7 @@ private final class DockIconButton: NSView {
         let wasPressed = isPressed
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         isPressed = false
+        onPressStateChanged?(false)
         if !inside {
             isHovered = false
             onHoverStateChanged?(false)
@@ -3116,6 +3141,7 @@ private final class DockIconButton: NSView {
         }
         isHovered = false
         isPressed = false
+        onPressStateChanged?(false)
         onHoverStateChanged?(false)
         updateVisualState(animated: true)
     }

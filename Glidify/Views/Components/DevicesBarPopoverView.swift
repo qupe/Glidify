@@ -211,10 +211,15 @@ struct DevicesBarPopoverView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 38)
+                .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(accent.opacity(isDark ? (isHoveringJamRow ? 0.20 : 0.13) : (isHoveringJamRow ? 0.15 : 0.09))),
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {
+                    onOpenFullPage()
+                }
                 .scaleEffect(!reduceMotion && isHoveringJamRow ? 1.01 : 1.0)
                 .onHover { isHoveringJamRow = $0 }
                 .animation(reduceMotion ? nil : MotionTokens.hover, value: isHoveringJamRow)
