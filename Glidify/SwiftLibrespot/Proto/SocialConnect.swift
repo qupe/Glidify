@@ -580,10 +580,11 @@ public nonisolated struct JamSessionPreview: Equatable, Sendable {
         let ownerName = SocialConnectJSON.string(root, ["session_owner_name", "sessionOwnerName", "host_name", "hostName"])
             ?? session.hostMember?.effectiveName
             ?? ""
-        let ownerImage = SocialConnectJSON.string(root, ["session_owner_image_url", "sessionOwnerImageUrl"])
-            ?? session.hostMember?.largeImageURL
-            ?? session.hostMember?.imageURL
-            ?? ""
+        let ownerImage = [
+            SocialConnectJSON.string(root, ["session_owner_image_url", "sessionOwnerImageUrl"]),
+            session.hostMember?.largeImageURL,
+            session.hostMember?.imageURL,
+        ].compactMap(\.self).first(where: { !$0.isEmpty }) ?? ""
         let memberCount = Int(SocialConnectJSON.int64(root, ["member_count", "memberCount", "session_members_count"]) ?? Int64(session.members.count))
         let hostDevice = session.hostDeviceInfo?.deviceName.isEmpty == false ? session.hostDeviceInfo?.deviceName : nil
         let token = session.joinSessionToken.isEmpty ? fallbackToken : session.joinSessionToken
