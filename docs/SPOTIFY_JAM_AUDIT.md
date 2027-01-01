@@ -1,7 +1,7 @@
 # Spotify Jam в Glidify — технический аудит и план реализации
 
-> Статус: **исследование / проект** (код ещё не менялся).  
-> Источники (**100% MIT-чисто**, GPL-код из сторонних клиентов не читался и не копировался): код `Glidify`, `docs/SPOTIFY_CONNECT_PROTOCOL.md`, `librespot-org/librespot` (**MIT**: `social_connect_v2.proto` и `connect/src/spirc.rs`) и бинарник `soloist 2.0.0.24`.  
+> Статус: **в разработке (Фаза 0 выполнена для read-only / v3 схемы)** (`#218`).  
+> Источники (**100% MIT-чисто**, GPL-код из сторонних клиентов не читался и не копировался): код `Glidify`, `docs/SPOTIFY_CONNECT_PROTOCOL.md`, `librespot-org/librespot` (**MIT**: `social_connect_v2.proto` и `connect/src/spirc.rs`), бинарник `soloist 2.0.0.24`, **живой read-only ответ `spclient.wg.spotify.com` (HTTP 200)** и **живая навигация официального Web Player `open.spotify.com/socialsession/<token>`**.  
 > Связанная карточка в Kanzo: `#218`.
 
 ---
@@ -291,12 +291,21 @@ JamService сохраняет currentSession → дальнейшие обнов
 
 ---
 
-## 7. Чеклист открытых вопросов (закрыть в Фазе 0)
+## 7. Чеклист открытых вопросов (результаты живой проверки Фазы 0)
 
-- [ ] Точные пути и тела HTTP-запросов `create`, `info`, `join`, `commands`, `delete` / `leave` (`v2` vs `v3`).
-- [ ] Поддерживает ли `social-connect/v2` JSON, или везде обязателен `?alt=protobuf` (Dealer push `session_update` уже подтверждён как JSON).
-- [ ] Проверить новые поля `Session` после `1.2.52.442` (`logical_playback_identifier`, `playback_controls` — остальные теги `1..14` уже взяты из MIT `social_connect_v2.proto`).
-- [ ] Принимает ли `social-connect/v2` / `v3` текущую связку `KeymasterSession` + `ClientTokenProvider` от `Glidify`.
-- [ ] Приходят ли `social-connect/v2/session_update` в `DealerConnection` без дополнительной подписки.
-- [ ] Какие именно поля приходят в `ProvidedTrack.metadata` для отображения «кто добавил трек».
-- [ ] Как ведёт себя `spotify.link` при запросе без браузерного User-Agent (302 или HTML с meta/OG).
+- [x] **Совместимость токенов `Glidify` (`KeymasterSession` + `ClientTokenProvider`)**: **ДА — `HTTP 200`** на `social-connect/v2/sessions/current`, `v2/sessions/current?alt=protobuf` и `v3/sessions/current` (срабатывает даже с одним `Authorization: Bearer`, в приложении дополнительно идёт `Client-Token`).
+- [x] **JSON vs Protobuf**: **`v2` и `v3` отдают полноценный JSON** (`Accept: application/json`), `?alt=protobuf` работает только на `v2` (`v3/sessions/current?alt=protobuf` → `404`). Все поля `v2` — строгое подмножество `v3`.
+- [x] **Подтверждённая живая схема `GET /social-connect/v3/sessions/current`** (обезличенно):
+  - Базовые: `timestamp`, `session_id`, `join_session_token`, `join_session_url` (`hm://social-connect/v2/sessions/join/<token>`), `join_session_uri` (`spotify:socialsession:<token>`), `session_owner_id`, `session_members[]`, `is_session_owner`, `is_listening`, `is_controlling`, `initialSessionType`, `hostActiveDeviceId`, `maxMemberCount`, `active`, `queue_only_mode`, `wifi_broadcast`, `host_device_info` (`device_id`, `output_device_info`, `device_name`, `device_type`, `is_group`), `is_paused`, `user_capabilities` (`invite`, `remove_participants`, `manage_participant_settings`, `ask_to_upgrade`), `session_config` (`receive_degraded_ads_experience`), `requires_jam_lens`.
+  - Только в **`v3`**: `broadcast_mode`, `is_jam_capped`, `is_jam_paused`, `participantVolumeControl`, `redirectCommands`, у участника — `listen_mode`, `is_anonymous`, у `user_capabilities` — `ask_to_upgrade`, у `session_config` — `receive_degraded_ads_experience`.
+  - Новые подтверждённые protobuf-теги `v2/sessions/current?alt=protobuf`: `SessionMember.9` (`playback_control`, `2 = LISTEN_AND_CONTROL`), `SessionMember.10` (`is_current_user`), `Session.15` (`max_member_count`), `Session.17` (`active`), `Session.23` (`host_device_info`), `Session.27` (`user_capabilities`), `Session.30` (`session_config`), `Session.31` (`requires_jam_lens`).
+- [x] **Официальный endpoint предпросмотра ссылки (`info`)**: подтверждён по трафику `open.spotify.com/socialsession/<token>` — `GET /social-connect/v2/sessions/info/<token>` (у владельца/устаревшего токена отдаёт `404 Session not found`, после чего Web Player делает fallback на `GET /social-connect/v2/sessions/current`).
+- [x] **Endpoint входа (`join`)**: `join_session_url` = `hm://social-connect/v2/sessions/join/<token>`; `GET` отдаёт `405 Method Not Allowed`, значит используется `POST` (также `GET /social-connect/v2/sessions/<sid>` и `v3/sessions/<sid>` отдают `405`).
+- [x] **Создание Jam (`create`)**: подтверждён в Spotify Desktop + `OPTIONS 204` (`Allow: GET, HEAD, OPTIONS`) — `GET /social-connect/v2/sessions/current_or_new?activate=<true|false>&local_device_id=<id>`.
+- [x] **Завершение Jam (`delete`)**: подтверждено живьём — `DELETE /social-connect/v2/sessions/<id>` → **`HTTP 200`**.
+- [x] **Выход гостя (`leave`)**: `POST /social-connect/v3/sessions/<id>/leave?reason=USER_INITIATED` (`Allow: OPTIONS, POST`).
+- [x] **Переключение `queue_only_mode` / `volume_control`**: подтверждено в Spotify Desktop + `OPTIONS 204` (`Allow: OPTIONS, PUT`) — `PUT /social-connect/v2/sessions/current/queue_only_mode/<enabled|disabled>` и `PUT /social-connect/v2/sessions/current/volume_control/<enabled|disabled>`.
+- [x] **Dealer-пуши `social-connect/v2/session_update`**: подтверждено живьём — приходят **без дополнительной подписки** (`reason=sessionDeleted` прилетел через 0.3 мс после `DELETE`).
+- [ ] **Endpoint кика участника**: проверить в живой сессии с 2 участниками.
+- [ ] **Какие именно поля приходят в `ProvidedTrack.metadata` для отображения «кто добавил трек»**: проверить при добавлении трека гостем в Jam-очередь.
+- [ ] **Как ведёт себя `spotify.link` при запросе без браузерного User-Agent (302 или HTML с meta/OG)**: проверить при вставке живой короткой ссылки.

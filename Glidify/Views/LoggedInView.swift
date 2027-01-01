@@ -192,6 +192,8 @@ struct LoggedInView: View {
                         windowState.isFullScreenPlayer
                             && !windowState.isCommandPalettePresented
                             && windowState.addTracksPlaylistId == nil
+                            && !session.jamService.isJoinSheetPresented
+                            && !session.jamService.isQRSheetPresented
                             && GlidifyDialogCenter.shared.current == nil,
                     )
                     .accessibilityHidden(!windowState.isFullScreenPlayer)
@@ -222,6 +224,18 @@ struct LoggedInView: View {
                 )
                 .ignoresSafeArea(.all)
                 .zIndex(31)
+            }
+
+            if session.jamService.isJoinSheetPresented && !windowState.isMiniPlayerMode {
+                JamJoinOverlayView(jamService: session.jamService)
+                    .ignoresSafeArea(.all)
+                    .zIndex(35)
+            }
+
+            if session.jamService.isQRSheetPresented && !windowState.isMiniPlayerMode {
+                JamQROverlayView(jamService: session.jamService)
+                    .ignoresSafeArea(.all)
+                    .zIndex(36)
             }
 
             if let dialog = GlidifyDialogCenter.shared.current, !windowState.isMiniPlayerMode {
@@ -346,7 +360,14 @@ struct LoggedInView: View {
     }
 
     private func performSearch() {
-        let query = searchText
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if JamLinkParser.parseLinkOnly(query) != nil {
+            searchText = ""
+            Task { @MainActor in
+                await session.jamService.openInvite(from: query)
+            }
+            return
+        }
         Task {
             debugLog("Search", "Starting search for: \(query)")
             await session.searchService.search(query: query)

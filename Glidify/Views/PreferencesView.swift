@@ -494,7 +494,7 @@ struct SettingsCapsuleButton: View {
                     Image(systemName: systemImage)
                         .font(.system(size: size.fontSize - 1, weight: .semibold))
                 }
-                if let literalTitle {
+                if let literalTitle, !literalTitle.isEmpty {
                     Text(verbatim: literalTitle)
                         .font(.system(size: size.fontSize, weight: .semibold))
                         .lineLimit(1)

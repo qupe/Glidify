@@ -69,15 +69,60 @@ public extension DealerPayload {
     nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
-        if let base64 = try? container.decode(String.self) {
-            decodedData = Data(base64Encoded: base64)
+        if let str = try? container.decode(String.self) {
+            if let decoded = Data(base64Encoded: str) {
+                decodedData = decoded
+            } else if str.hasPrefix("{") || str.hasPrefix("[") {
+                decodedData = Data(str.utf8)
+            } else {
+                decodedData = nil
+            }
         } else if let bytes = try? container.decode([UInt8].self) {
             decodedData = Data(bytes)
+        } else if let anyJSON = try? container.decode(DealerJSONValue.self) {
+            decodedData = try? JSONEncoder().encode(anyJSON)
         } else {
-            // librespot's third variant is arbitrary JSON, which none of the
-            // URIs routed here send. Decoding to nil rather than throwing keeps
-            // the surrounding message intact so it still reaches its handler.
             decodedData = nil
+        }
+    }
+}
+
+private nonisolated enum DealerJSONValue: Codable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: DealerJSONValue])
+    case array([DealerJSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let bool = try? container.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let num = try? container.decode(Double.self) {
+            self = .number(num)
+        } else if let str = try? container.decode(String.self) {
+            self = .string(str)
+        } else if let arr = try? container.decode([DealerJSONValue].self) {
+            self = .array(arr)
+        } else if let dict = try? container.decode([String: DealerJSONValue].self) {
+            self = .object(dict)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .string(s): try container.encode(s)
+        case let .number(n): try container.encode(n)
+        case let .bool(b): try container.encode(b)
+        case let .object(d): try container.encode(d)
+        case let .array(a): try container.encode(a)
+        case .null: try container.encodeNil()
         }
     }
 }

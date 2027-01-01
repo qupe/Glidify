@@ -24,6 +24,7 @@ final class LoggedInSession {
     let trackService: TrackService
     let queueService: QueueService
     let deviceService: DeviceService
+    let jamService: JamService
     let homeService: HomeService
     let searchService: SearchService
 
@@ -37,6 +38,7 @@ final class LoggedInSession {
         trackService = TrackService(store: store)
         queueService = QueueService(store: store, trackService: trackService)
         deviceService = DeviceService()
+        jamService = JamService()
         homeService = HomeService(store: store)
         searchService = SearchService(store: store)
     }
@@ -63,10 +65,12 @@ final class LoggedInSessions {
         let session = LoggedInSession()
         current = session
         session.queueService.activate()
+        session.jamService.activate()
         return session
     }
 
     func end() {
+        current?.jamService.deactivate()
         current = nil
     }
 }
@@ -82,6 +86,7 @@ extension View {
             .environment(session.trackService)
             .environment(session.queueService)
             .environment(session.deviceService)
+            .environment(session.jamService)
             .environment(session.homeService)
             .environment(session.searchService)
     }

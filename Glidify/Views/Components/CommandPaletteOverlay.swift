@@ -1374,6 +1374,12 @@ final class CommandPaletteNSView: NSView, NSTextFieldDelegate {
                     restoreFocusOnAction: false,
                 ) { [session, windowState, navigationCoordinator] in
                     windowState.exitFullScreenPlayer()
+                    if JamLinkParser.parseLinkOnly(rawTrimmed) != nil {
+                        Task { @MainActor in
+                            await session.jamService.openInvite(from: rawTrimmed)
+                        }
+                        return
+                    }
                     Task {
                         await session.searchService.search(query: rawTrimmed)
                         navigationCoordinator.navigateToSearchResults(query: rawTrimmed)

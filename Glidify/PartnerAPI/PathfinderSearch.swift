@@ -346,6 +346,15 @@ nonisolated enum SpotifyURI {
         return id.isEmpty ? nil : String(id)
     }
 
+    /// The invite token in a `spotify:socialsession:<token>` URI, if present.
+    static func socialSessionToken(from uri: String) -> String? {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("spotify:socialsession:") else { return nil }
+        let token = String(trimmed.dropFirst("spotify:socialsession:".count))
+            .prefix { $0 != "?" && $0 != "#" && $0 != "/" }
+        return token.isEmpty ? nil : String(token)
+    }
+
     /// A `spotify:<kind>:<id>` uri's kind and id, or nil for any other shape.
     private static func parts(of uri: String) -> (kind: Substring, id: Substring)? {
         let parts = uri.split(separator: ":")

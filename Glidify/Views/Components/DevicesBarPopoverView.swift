@@ -10,14 +10,18 @@ import SwiftUI
 struct DevicesBarPopoverView: View {
     let player: PlayerModel
     let deviceService: DeviceService
+    let jamService: JamService
     let onOpenFullPage: () -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
     let onPreferredHeightChanged: (CGFloat) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SoloistEngine.setUpKey) private var soloistIsSetUp = false
     @State private var transferringDeviceId: String?
+    @State private var isHoveringJamRow = false
+    @State private var jamCopied = false
 
     static let panelWidth: CGFloat = 292
     static let maxListHeight: CGFloat = 300
@@ -26,9 +30,10 @@ struct DevicesBarPopoverView: View {
     private static let headerHeight: CGFloat = 48
     private static let emptyBodyHeight: CGFloat = 104
     private static let soloistRowHeight: CGFloat = 44
+    private static let jamRowHeight: CGFloat = 48
     private static let bottomPadding: CGFloat = 14
 
-    static func preferredHeight(deviceCount: Int, soloistIsSetUp: Bool) -> CGFloat {
+    static func preferredHeight(deviceCount: Int, soloistIsSetUp: Bool, hasJamStrip: Bool = true) -> CGFloat {
         let bodyH: CGFloat
         if deviceCount == 0 {
             bodyH = emptyBodyHeight
@@ -37,7 +42,8 @@ struct DevicesBarPopoverView: View {
             bodyH = min(maxListHeight, rawRowsH)
         }
         let soloistH: CGFloat = soloistIsSetUp ? 0 : soloistRowHeight
-        return headerHeight + bodyH + soloistH + bottomPadding
+        let jamH: CGFloat = hasJamStrip ? jamRowHeight : 0
+        return headerHeight + bodyH + soloistH + jamH + bottomPadding
     }
 
     var body: some View {
@@ -129,6 +135,11 @@ struct DevicesBarPopoverView: View {
                 .padding(.top, 8)
                 .frame(height: Self.soloistRowHeight)
             }
+
+            jamStrip
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .frame(height: Self.jamRowHeight)
         }
         .padding(.bottom, Self.bottomPadding)
         .frame(width: Self.panelWidth, alignment: .topLeading)
@@ -138,6 +149,108 @@ struct DevicesBarPopoverView: View {
         .onChange(of: soloistIsSetUp) { _, isSetUp in
             onPreferredHeightChanged(Self.preferredHeight(deviceCount: player.devices.count, soloistIsSetUp: isSetUp))
         }
+    }
+
+    @ViewBuilder
+    private var jamStrip: some View {
+        let accent = AccentColorState.shared.option.resolvedColor(for: colorScheme)
+        let isDark = colorScheme == .dark
+        Group {
+            if let session = jamService.currentSession {
+                HStack(spacing: 8) {
+                    Button {
+                        onOpenFullPage()
+                    } label: {
+                        HStack(spacing: 7) {
+                            // Mini stacked participant avatars (up to 3); add subtle separator ring only when overlapping.
+                            let overlap = session.members.count > 1
+                            HStack(spacing: -6) {
+                                ForEach(Array(session.members.prefix(3))) { member in
+                                    JamMiniAvatar(urlString: member.imageURL, name: member.effectiveName, isDark: isDark, showRing: overlap)
+                                }
+                            }
+                            Text("jam.status.active_count \(session.members.count)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .contentTransition(.numericText())
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+
+                    if session.canInvite, session.shareURLString != nil {
+                        JamPopoverCopyButton(
+                            copied: jamCopied,
+                            accent: accent,
+                            isDark: isDark,
+                            reduceMotion: reduceMotion,
+                        ) {
+                            jamService.copyInviteLink()
+                            withAnimation(reduceMotion ? nil : MotionTokens.pill) {
+                                jamCopied = true
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                                withAnimation(reduceMotion ? nil : MotionTokens.fadeFast) {
+                                    jamCopied = false
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        onOpenFullPage()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.primary.opacity(isHoveringJamRow ? 0.80 : 0.34))
+                            .offset(x: !reduceMotion && isHoveringJamRow ? 1.5 : 0)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 38)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(accent.opacity(isDark ? (isHoveringJamRow ? 0.20 : 0.13) : (isHoveringJamRow ? 0.15 : 0.09))),
+                )
+                .scaleEffect(!reduceMotion && isHoveringJamRow ? 1.01 : 1.0)
+                .onHover { isHoveringJamRow = $0 }
+                .animation(reduceMotion ? nil : MotionTokens.hover, value: isHoveringJamRow)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else {
+                HStack(spacing: 6) {
+                    SettingsCapsuleButton(
+                        "jam.action.start",
+                        systemImage: "person.2.fill",
+                        role: .primary,
+                        size: .regular,
+                    ) {
+                        onDismiss()
+                        Task { @MainActor in
+                            await jamService.startJam()
+                            onOpenFullPage()
+                        }
+                    }
+                    .disabled(jamService.isMutating)
+
+                    SettingsCapsuleButton(
+                        "jam.action.join_short",
+                        systemImage: "link",
+                        role: .secondary,
+                        size: .regular,
+                    ) {
+                        onDismiss()
+                        jamService.presentJoinSheet()
+                    }
+                    .disabled(jamService.isMutating)
+                }
+                .frame(maxWidth: .infinity)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(reduceMotion ? nil : MotionTokens.panel, value: jamService.currentSession?.sessionId)
     }
 
     private func deviceRowsStack(thisMacId: String?, accent: Color, activeFG: Color) -> some View {
@@ -284,6 +397,77 @@ private struct DevicePopoverRow: View {
         .onHover { isHovering = $0 }
         .animation(MotionTokens.hover, value: isHovering)
         .animation(MotionTokens.pill, value: device.isActive)
+    }
+}
+
+private struct JamPopoverCopyButton: View {
+    let copied: Bool
+    let accent: Color
+    let isDark: Bool
+    let reduceMotion: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(copied ? accent : Color.primary.opacity(isHovering ? 1.0 : 0.78))
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(Color.primary.opacity(isHovering ? (isDark ? 0.16 : 0.12) : (isDark ? 0.09 : 0.06))),
+                )
+                .scaleEffect(!reduceMotion && isHovering ? 1.08 : 1.0)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : MotionTokens.press, value: isHovering)
+        .help(String(localized: "jam.action.copy_link"))
+    }
+}
+
+private struct JamMiniAvatar: View {
+    let urlString: String
+    let name: String
+    let isDark: Bool
+    var showRing: Bool = false
+
+    var body: some View {
+        Group {
+            if let url = URL(string: urlString), !urlString.isEmpty {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        initials
+                    }
+                }
+            } else {
+                initials
+            }
+        }
+        .frame(width: 18, height: 18)
+        .clipShape(Circle())
+        .overlay {
+            if showRing {
+                Circle()
+                    .strokeBorder(isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.14), lineWidth: 0.9)
+            }
+        }
+    }
+
+    private var initials: some View {
+        let letter = String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
+        return Circle()
+            .fill(Color.primary.opacity(isDark ? 0.22 : 0.14))
+            .overlay(
+                Text(letter.isEmpty ? "?" : letter)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.primary),
+            )
     }
 }
 

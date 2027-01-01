@@ -352,6 +352,15 @@ struct GlidifyApp: App {
             // sign-in page's link back to the app. Unclaimed, each one opened a second
             // main window with its own services.
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+            .onOpenURL { url in
+                guard url.scheme?.lowercased() == "glidify",
+                      url.host?.lowercased() == "jam",
+                      let jam = auth.sessions.current?.jamService
+                else { return }
+                Task { @MainActor in
+                    await jam.openInvite(from: url.absoluteString)
+                }
+            }
     }
 }
 

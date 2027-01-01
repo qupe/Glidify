@@ -44,11 +44,17 @@ public actor DealerConnection {
 
     /// Message publisher
     private nonisolated(unsafe) let clusterUpdateSubject = PassthroughSubject<ClusterUpdateProto, Never>()
+    private nonisolated(unsafe) let socialSessionUpdateSubject = PassthroughSubject<Data, Never>()
 
     // MARK: - Publishers
 
     public nonisolated var clusterUpdates: AnyPublisher<ClusterUpdateProto, Never> {
         clusterUpdateSubject.eraseToAnyPublisher()
+    }
+
+    /// Raw JSON bytes pushed on `social-connect/v2/session_update` (decoded leniently by `JamSessionUpdate`).
+    public nonisolated var socialSessionUpdates: AnyPublisher<Data, Never> {
+        socialSessionUpdateSubject.eraseToAnyPublisher()
     }
 
     // MARK: - Initialization
@@ -291,6 +297,8 @@ public actor DealerConnection {
             }
         } else if uri.starts(with: "hm://connect-state/v1/cluster") {
             await handleClusterUpdate(dealerMsg)
+        } else if uri.starts(with: "social-connect/v2/session_update") {
+            handleSocialSessionUpdate(dealerMsg)
         } else {
             debugLog("DealerConnection", "Unhandled URI: \(uri)")
         }
@@ -311,6 +319,8 @@ public actor DealerConnection {
 
         if let uri = message.uri, uri.starts(with: "hm://connect-state/v1/cluster") {
             await handleClusterUpdate(message)
+        } else if let uri = message.uri, uri.starts(with: "social-connect/v2/session_update") {
+            handleSocialSessionUpdate(message)
         } else {
             debugLog("DealerConnection", "Request answered, not acted on: \(message.uri ?? "no uri")")
         }
@@ -400,6 +410,14 @@ public actor DealerConnection {
         } catch {
             debugLog("DealerConnection", "Failed to parse cluster update: \(error)")
         }
+    }
+
+    private func handleSocialSessionUpdate(_ message: DealerMessage) {
+        guard let payloadData = Self.payloadData(from: message, headers: message.headers) else {
+            debugLog("DealerConnection", "No payload data in social session update")
+            return
+        }
+        socialSessionUpdateSubject.send(payloadData)
     }
 
     /// Extract and decompress payload data from a message

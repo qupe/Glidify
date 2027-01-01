@@ -95,6 +95,7 @@ final class AppKitNowPlayingBarView: NSView {
     private let favoriteBtn = DockIconButton(size: 34)
     private let moreBtn = DockIconButton(size: 34)
     private let speakersBtn = DockIconButton(size: 34)
+    private let jamBadgeView = JamCountBadgeView()
     private let sleepTimerBtn = DockIconButton(size: 34)
     private let volumeGroup = FlippedView()
     private let volumeIcon = VolumeSpeakerNSView(pointSize: 13, weight: .regular)
@@ -325,6 +326,9 @@ final class AppKitNowPlayingBarView: NSView {
                 } else if self.hoveredDockButton === btn {
                     self.hoveredDockButton = nil
                 }
+                if btn === self.speakersBtn {
+                    self.jamBadgeView.setHovered(hovering)
+                }
             }
         }
 
@@ -454,6 +458,9 @@ final class AppKitNowPlayingBarView: NSView {
         speakersBtn.setAccessibilityIdentifier("now_playing.playing_on")
         speakersBtn.toolTip = String(localized: "playing_on.title")
         speakersBtn.onClick = { [weak self] in self?.presentDevicesMenu() }
+        jamBadgeView.frame = NSRect(x: 19, y: 1, width: 15, height: 15)
+        jamBadgeView.isHidden = true
+        speakersBtn.addSubview(jamBadgeView)
         sleepTimerBtn.setAccessibilityIdentifier("sleep_timer.title")
         sleepTimerBtn.toolTip = String(localized: "sleep_timer.title")
         sleepTimerBtn.onClick = { [weak self] in self?.presentSleepTimerMenu() }
@@ -924,6 +931,8 @@ final class AppKitNowPlayingBarView: NSView {
             _ = NetworkMonitor.shared.isOnline
             _ = SleepTimerController.shared.mode
             _ = SleepTimerController.shared.remainingSeconds
+            _ = self.session.jamService.currentSession?.sessionId
+            _ = self.session.jamService.memberCount
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, self.observationGeneration == generation else { return }
@@ -1133,14 +1142,20 @@ final class AppKitNowPlayingBarView: NSView {
         )
 
         let devicesOpen = devicesPanel != nil
-        speakersBtn.toolTip = isLocal
-            ? String(localized: "local.playing_locally")
-            : String(localized: "playing_on.title")
+        let jamActive = session.jamService.isInJam
+        let jamMembers = session.jamService.memberCount
+        let activeFG = NSColor(AccentColorState.shared.option.contrastingForeground(for: colorScheme))
+        jamBadgeView.setVisible(jamActive, count: jamMembers, background: accent, foreground: activeFG)
+        speakersBtn.toolTip = jamActive
+            ? String(localized: "jam.status.active_count \(jamMembers)")
+            : (isLocal
+                ? String(localized: "local.playing_locally")
+                : String(localized: "playing_on.title"))
         speakersBtn.configure(
             symbol: isLocal ? Self.symLocalDrive : Self.symSpeakers,
             pointSize: 14.5,
             weight: .medium,
-            tint: devicesOpen ? accent : .labelColor,
+            tint: (devicesOpen || jamActive) ? accent : .labelColor,
             isActive: devicesOpen,
             accentColor: accent,
             isEnabled: true,
@@ -2139,6 +2154,7 @@ final class AppKitNowPlayingBarView: NSView {
             rootView: DevicesBarPopoverView(
                 player: player,
                 deviceService: session.deviceService,
+                jamService: session.jamService,
                 onOpenFullPage: { [weak self] in
                     self?.dismissDevicesPanel(animated: true)
                     self?.exitMiniPlayerIfNeeded()
@@ -2596,6 +2612,125 @@ private struct DockMorphSymbolContent: View {
 
 private final class PassThroughSymbolHostView: NSHostingView<DockMorphSymbolContent> {
     override func hitTest(_: NSPoint) -> NSView? { nil }
+}
+
+private final class JamCountBadgeView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var isShown = false
+    private var lastCount = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.labelColor.cgColor
+        layer?.cornerRadius = 7.5
+        layer?.borderWidth = 0
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.22
+        layer?.shadowRadius = 2.5
+        layer?.shadowOffset = CGSize(width: 0, height: -1)
+        layer?.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        alphaValue = 0
+
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold)
+        label.textColor = .controlBackgroundColor
+        label.alignment = .center
+        label.isEditable = false
+        label.isSelectable = false
+        label.isBezeled = false
+        label.drawsBackground = false
+        addSubview(label)
+    }
+
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height * 0.5
+        label.frame = NSRect(x: 0, y: (bounds.height - 11) * 0.5, width: bounds.width, height: 11)
+        if let layer {
+            layer.position = CGPoint(x: frame.midX, y: frame.midY)
+        }
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isShown, let layer else { return }
+        let target = hovered
+            ? CATransform3DScale(CATransform3DMakeTranslation(1.5, -1.5, 0), 1.10, 1.10, 1.0)
+            : CATransform3DIdentity
+        let current = layer.presentation()?.transform ?? layer.transform
+        layer.transform = target
+        let anim = MotionTokens.caSpring(MotionTokens.hoverSpec, keyPath: "transform")
+        anim.fromValue = current
+        anim.toValue = target
+        layer.add(anim, forKey: "jamBadgeHover")
+    }
+
+    func setVisible(_ visible: Bool, count: Int, background: NSColor, foreground: NSColor) {
+        let clamped = max(1, count)
+        let text = clamped > 9 ? "9+" : "\(clamped)"
+        let countChanged = (lastCount != clamped)
+        lastCount = clamped
+
+        layer?.backgroundColor = background.cgColor
+        label.textColor = foreground
+        label.stringValue = text
+
+        guard let layer else {
+            isHidden = !visible
+            alphaValue = visible ? 1 : 0
+            return
+        }
+
+        if visible && !isShown {
+            isShown = true
+            isHidden = false
+            layer.removeAllAnimations()
+            alphaValue = 1
+            let scale = MotionTokens.caSpring(MotionTokens.pillSpec, keyPath: "transform.scale")
+            scale.fromValue = 0.35
+            scale.toValue = 1.0
+            layer.transform = CATransform3DIdentity
+            layer.add(scale, forKey: "jamBadgePopIn")
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.0
+            fade.toValue = 1.0
+            fade.duration = 0.16
+            layer.opacity = 1.0
+            layer.add(fade, forKey: "jamBadgeFadeIn")
+        } else if !visible && isShown {
+            isShown = false
+            layer.removeAllAnimations()
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, !self.isShown else { return }
+                self.isHidden = true
+            }
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.0
+            scale.toValue = 0.4
+            scale.duration = 0.15
+            scale.timingFunction = MotionTokens.timingEaseOut
+            layer.add(scale, forKey: "jamBadgePopOut")
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1.0
+            fade.toValue = 0.0
+            fade.duration = 0.15
+            layer.opacity = 0.0
+            layer.add(fade, forKey: "jamBadgeFadeOut")
+            CATransaction.commit()
+        } else if visible && countChanged {
+            let bounce = MotionTokens.caSpring(MotionTokens.pressSpec, keyPath: "transform.scale")
+            bounce.fromValue = 1.24
+            bounce.toValue = 1.0
+            layer.transform = CATransform3DIdentity
+            layer.add(bounce, forKey: "jamBadgeBounce")
+        }
+    }
 }
 
 private final class DockIconButton: NSView {

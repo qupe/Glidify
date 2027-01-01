@@ -47,6 +47,8 @@ public actor LibrespotSession {
         case state(SessionState)
         /// A cluster Spirc adopted, pushed by the dealer or returned by PutState.
         case cluster(SpircController.ClusterState)
+        /// Raw JSON bytes pushed on `social-connect/v2/session_update`.
+        case socialSessionUpdate(Data)
     }
 
     /// The session's states and what Spirc hears, for one consumer, in the
@@ -173,6 +175,10 @@ public actor LibrespotSession {
         spirc.clusterStatePublisher
             .compactMap(\.self)
             .sink { [eventSink] in eventSink.yield(.cluster($0)) }
+            .store(in: &spircSubscriptions)
+
+        dealerConnection?.socialSessionUpdates
+            .sink { [eventSink] in eventSink.yield(.socialSessionUpdate($0)) }
             .store(in: &spircSubscriptions)
     }
 }

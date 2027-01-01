@@ -1,0 +1,456 @@
+//
+//  JamService.swift
+//  Glidify
+//
+//  Owns Spotify Jam / Social Connect state for the signed-in account:
+//  hydrates via `GET /social-connect/v3/sessions/current`, listens to Dealer
+//  `social-connect/v2/session_update` pushes with timestamp deduplication,
+//  resyncs after reconnects, and drives invite parsing / join / host controls.
+//
+
+import AppKit
+import Foundation
+import OSLog
+
+private let jamServiceLog = Logger(subsystem: "com.qupe.Glidify", category: "JamService")
+
+struct PendingJamInvite: Equatable {
+    var rawInput: String
+    var token: String?
+    var preview: JamSessionPreview?
+    var isLoadingPreview: Bool = false
+    var errorMessage: String?
+    var needsLeaveConfirmation: Bool = false
+}
+
+@MainActor
+@Observable
+final class JamService {
+    private(set) var currentSession: JamSession?
+    private(set) var isLoading = false
+    private(set) var isMutating = false
+    private(set) var lastError: String?
+    private(set) var noticeMessage: String?
+    var pendingInvite: PendingJamInvite?
+    var isJoinSheetPresented = false
+    var isQRSheetPresented = false
+
+    private let api: SocialConnectAPI
+    private let events: AsyncStream<LibrespotClient.SocialSessionEvent>?
+    private var eventTask: Task<Void, Never>?
+    private var actionGeneration: UInt64 = 0
+    private var queueModeGeneration: UInt64 = 0
+    private var queueModeTask: Task<Void, Never>?
+    private var active = false
+
+    var isInJam: Bool {
+        currentSession != nil
+    }
+
+    var memberCount: Int {
+        currentSession?.members.count ?? 0
+    }
+
+    init(
+        api: SocialConnectAPI = SocialConnectAPI(),
+        events: AsyncStream<LibrespotClient.SocialSessionEvent>? = LibrespotClient.shared.socialSessionEvents,
+    ) {
+        self.api = api
+        self.events = events
+    }
+
+    // MARK: - Lifecycle
+
+    func activate() {
+        guard !active else { return }
+        active = true
+        if let events {
+            eventTask = Task { @MainActor [weak self] in
+                for await event in events {
+                    guard let self, !Task.isCancelled else { break }
+                    self.handle(event)
+                }
+            }
+        }
+        Task { @MainActor [weak self] in
+            await self?.refreshCurrentSession()
+        }
+    }
+
+    func deactivate() {
+        active = false
+        eventTask?.cancel()
+        eventTask = nil
+        queueModeTask?.cancel()
+        queueModeTask = nil
+        queueModeGeneration &+= 1
+        actionGeneration &+= 1
+        currentSession = nil
+        pendingInvite = nil
+        isJoinSheetPresented = false
+        isQRSheetPresented = false
+        isLoading = false
+        isMutating = false
+        lastError = nil
+        noticeMessage = nil
+    }
+
+    func clearError() {
+        lastError = nil
+    }
+
+    func clearNotice() {
+        noticeMessage = nil
+    }
+
+    // MARK: - Dealer Stream
+
+    private func handle(_ event: LibrespotClient.SocialSessionEvent) {
+        switch event {
+        case .connected:
+            Task { @MainActor [weak self] in
+                await self?.refreshCurrentSession()
+            }
+        case let .update(data):
+            applyDealerUpdate(data)
+        }
+    }
+
+    private func applyDealerUpdate(_ data: Data) {
+        guard let update = JamSessionUpdate.decodeJSON(from: data) else {
+            jamServiceLog.warning("Could not decode Dealer session_update (len=\(data.count, privacy: .public))")
+            return
+        }
+        jamServiceLog.info("Dealer session_update reason=\(String(describing: update.reason), privacy: .public) hasSession=\(update.session != nil, privacy: .public)")
+
+        if update.reason.endsLocalMembership {
+            currentSession = nil
+            switch update.reason {
+            case .youWereKicked:
+                noticeMessage = String(localized: "jam.notice.kicked")
+            case .sessionDeleted:
+                noticeMessage = String(localized: "jam.notice.ended")
+            case .youLeft:
+                break
+            default:
+                break
+            }
+            return
+        }
+
+        if let incoming = update.session {
+            adopt(incoming)
+        } else {
+            Task { @MainActor [weak self] in
+                await self?.refreshCurrentSession()
+            }
+        }
+    }
+
+    private func adopt(_ incoming: JamSession) {
+        guard incoming.active, !incoming.sessionId.isEmpty else {
+            currentSession = nil
+            return
+        }
+        // Ignore stale updates for the same session so the member list never jumps backwards.
+        if let cur = currentSession,
+           cur.sessionId == incoming.sessionId,
+           incoming.timestamp > 0,
+           cur.timestamp > 0,
+           incoming.timestamp < cur.timestamp
+        {
+            jamServiceLog.debug("Ignored stale Jam update (ts \(incoming.timestamp, privacy: .public) < \(cur.timestamp, privacy: .public))")
+            return
+        }
+        currentSession = incoming
+        lastError = nil
+    }
+
+    // MARK: - Session Queries
+
+    func refreshCurrentSession() async {
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        isLoading = true
+        defer {
+            if actionGeneration == gen {
+                isLoading = false
+            }
+        }
+        do {
+            let localId = SoloistEngine.shared.readyDeviceId
+            let fetched = try await api.currentSession(localDeviceId: localId)
+            guard actionGeneration == gen else { return }
+            currentSession = fetched
+            jamServiceLog.info("Refreshed current Jam: active=\(fetched != nil, privacy: .public) members=\(fetched?.members.count ?? 0, privacy: .public)")
+        } catch {
+            guard actionGeneration == gen else { return }
+            jamServiceLog.warning("Refresh current Jam failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Invites & Preview
+
+    func presentJoinSheet(prefill raw: String = "") {
+        lastError = nil
+        noticeMessage = nil
+        if pendingInvite == nil || !raw.isEmpty {
+            pendingInvite = PendingJamInvite(rawInput: raw)
+        }
+        isJoinSheetPresented = true
+        if !raw.isEmpty {
+            Task { @MainActor [weak self] in
+                await self?.inspectInvite(from: raw)
+            }
+        }
+    }
+
+    func dismissJoinSheet() {
+        isJoinSheetPresented = false
+        pendingInvite = nil
+    }
+
+    func openInvite(from raw: String, presentSheet: Bool = true) async {
+        if presentSheet {
+            isJoinSheetPresented = true
+        }
+        await inspectInvite(from: raw)
+    }
+
+    func inspectInvite(from raw: String) async {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            pendingInvite = PendingJamInvite(rawInput: "")
+            return
+        }
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        pendingInvite = PendingJamInvite(rawInput: trimmed, isLoadingPreview: true)
+
+        let token: String
+        do {
+            token = try await JamLinkParser.resolveToken(from: trimmed)
+        } catch {
+            guard actionGeneration == gen else { return }
+            pendingInvite = PendingJamInvite(
+                rawInput: trimmed,
+                errorMessage: error.localizedDescription,
+            )
+            return
+        }
+        guard actionGeneration == gen else { return }
+
+        if let cur = currentSession, cur.joinSessionToken == token {
+            pendingInvite = PendingJamInvite(
+                rawInput: trimmed,
+                token: token,
+                errorMessage: String(localized: "jam.error.already_in_jam"),
+            )
+            return
+        }
+
+        do {
+            let preview = try await api.sessionInfo(joinToken: token)
+            guard actionGeneration == gen else { return }
+            let needsLeave = currentSession != nil && currentSession?.sessionId != preview.sessionId
+            pendingInvite = PendingJamInvite(
+                rawInput: trimmed,
+                token: token,
+                preview: preview,
+                needsLeaveConfirmation: needsLeave,
+            )
+        } catch SocialConnectError.sessionNotFound {
+            guard actionGeneration == gen else { return }
+            // Official Web Player also calls `sessions/current` when `info/<token>` returns 404
+            // (for example, if the caller already owns that session or the link rotated).
+            let localId = SoloistEngine.shared.readyDeviceId
+            if let existing = try? await api.currentSession(localDeviceId: localId) {
+                currentSession = existing
+            }
+            guard actionGeneration == gen else { return }
+            pendingInvite = PendingJamInvite(
+                rawInput: trimmed,
+                token: token,
+                errorMessage: currentSession != nil
+                    ? String(localized: "jam.error.info_not_found_in_jam")
+                    : String(localized: "jam.error.not_found"),
+                needsLeaveConfirmation: currentSession != nil,
+            )
+        } catch {
+            guard actionGeneration == gen else { return }
+            pendingInvite = PendingJamInvite(
+                rawInput: trimmed,
+                token: token,
+                errorMessage: error.localizedDescription,
+            )
+        }
+    }
+
+    // MARK: - Actions
+
+    func startJam() async {
+        guard !isMutating else { return }
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        isMutating = true
+        lastError = nil
+        noticeMessage = nil
+        defer {
+            if actionGeneration == gen {
+                isMutating = false
+            }
+        }
+
+        do {
+            let localId = await resolveSoloistDeviceIdIfAvailable()
+            let session = try await api.createSession(localDeviceId: localId)
+            guard actionGeneration == gen else { return }
+            adopt(session)
+            noticeMessage = String(localized: "jam.notice.started")
+        } catch {
+            guard actionGeneration == gen else { return }
+            lastError = error.localizedDescription
+            jamServiceLog.error("Start Jam failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func joinPendingInvite(listening: Bool, replaceCurrent: Bool = false) async {
+        guard !isMutating, let token = pendingInvite?.token else { return }
+        if currentSession != nil, !replaceCurrent {
+            pendingInvite?.needsLeaveConfirmation = true
+            return
+        }
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        isMutating = true
+        lastError = nil
+        noticeMessage = nil
+        defer {
+            if actionGeneration == gen {
+                isMutating = false
+            }
+        }
+
+        do {
+            if let existing = currentSession, replaceCurrent {
+                try? await api.leaveSession(sessionId: existing.sessionId)
+            }
+            let localId: String? = listening ? await resolveSoloistDeviceIdIfAvailable() : nil
+            let session = try await api.joinSession(joinToken: token, localDeviceId: localId, listening: listening)
+            guard actionGeneration == gen else { return }
+            adopt(session)
+            pendingInvite = nil
+            isJoinSheetPresented = false
+            noticeMessage = String(localized: "jam.notice.joined")
+        } catch {
+            guard actionGeneration == gen else { return }
+            pendingInvite?.errorMessage = error.localizedDescription
+            lastError = error.localizedDescription
+            jamServiceLog.error("Join Jam failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func leaveJam() async {
+        guard !isMutating, let session = currentSession else { return }
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        isMutating = true
+        lastError = nil
+        defer {
+            if actionGeneration == gen {
+                isMutating = false
+            }
+        }
+        do {
+            try await api.leaveSession(sessionId: session.sessionId)
+            guard actionGeneration == gen else { return }
+            currentSession = nil
+            noticeMessage = String(localized: "jam.notice.left")
+        } catch {
+            guard actionGeneration == gen else { return }
+            lastError = error.localizedDescription
+        }
+    }
+
+    func endJam() async {
+        guard !isMutating, let session = currentSession else { return }
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        isMutating = true
+        lastError = nil
+        defer {
+            if actionGeneration == gen {
+                isMutating = false
+            }
+        }
+        do {
+            try await api.deleteSession(sessionId: session.sessionId)
+            guard actionGeneration == gen else { return }
+            currentSession = nil
+            isQRSheetPresented = false
+            noticeMessage = String(localized: "jam.notice.ended")
+        } catch {
+            guard actionGeneration == gen else { return }
+            lastError = error.localizedDescription
+        }
+    }
+
+    func kickMember(_ member: JamSessionMember) async {
+        guard !isMutating, let session = currentSession, session.canRemoveParticipants else { return }
+        isMutating = true
+        lastError = nil
+        defer { isMutating = false }
+        do {
+            try await api.kickMember(sessionId: session.sessionId, memberId: member.id)
+            await refreshCurrentSession()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func setQueueOnlyMode(_ enabled: Bool) {
+        guard let session = currentSession, session.canManageParticipantSettings else { return }
+        let previous = session.queueOnlyMode
+        guard previous != enabled else { return }
+
+        // Flip immediately so the switch glides without stalling on the HTTP round-trip;
+        // roll back cleanly if Spotify rejects the write.
+        queueModeGeneration &+= 1
+        let myGen = queueModeGeneration
+        queueModeTask?.cancel()
+        currentSession?.queueOnlyMode = enabled
+        lastError = nil
+
+        let sessionId = session.sessionId
+        let api = self.api
+        queueModeTask = Task { @MainActor [weak self] in
+            do {
+                try await api.setQueueOnlyMode(sessionId: sessionId, enabled: enabled)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.queueModeGeneration == myGen else { return }
+                self.currentSession?.queueOnlyMode = previous
+                self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func copyInviteLink() {
+        guard let urlString = currentSession?.shareURLString else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(urlString, forType: .string)
+        noticeMessage = String(localized: "jam.notice.link_copied")
+    }
+
+    // MARK: - Helpers
+
+    private func resolveSoloistDeviceIdIfAvailable() async -> String? {
+        if let ready = SoloistEngine.shared.readyDeviceId {
+            return ready
+        }
+        guard SoloistEngine.isSetUp else { return nil }
+        return await SoloistEngine.shared.waitUntilReady(timeoutSeconds: 8.0)
+    }
+}

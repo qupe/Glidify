@@ -51,6 +51,15 @@ public actor LibrespotClient {
     nonisolated let snapshots: AsyncStream<PlayerSnapshot>
     private nonisolated let snapshotSink: AsyncStream<PlayerSnapshot>.Continuation
 
+    /// Social Connect / Jam lifecycle stream for `JamService` (keeps Jam state decoupled from `PlayerModel`).
+    public nonisolated enum SocialSessionEvent: Sendable {
+        case connected
+        case update(Data)
+    }
+
+    public nonisolated let socialSessionEvents: AsyncStream<SocialSessionEvent>
+    private nonisolated let socialSessionSink: AsyncStream<SocialSessionEvent>.Continuation
+
     /// Changes the latest snapshot and yields it. Only called on this actor,
     /// so snapshots go out in the order they were made.
     private func publish(_ change: (inout PlayerSnapshot) -> Void) {
@@ -65,6 +74,7 @@ public actor LibrespotClient {
     private init() {
         deviceInfo = DeviceInfo.create(name: "Glidify")
         (snapshots, snapshotSink) = AsyncStream.makeStream(of: PlayerSnapshot.self, bufferingPolicy: .bufferingNewest(1))
+        (socialSessionEvents, socialSessionSink) = AsyncStream.makeStream(of: SocialSessionEvent.self, bufferingPolicy: .bufferingOldest(64))
         debugLog("LibrespotClient", "Created for device \(deviceInfo.deviceName) (\(deviceInfo.deviceId))")
     }
 
@@ -254,6 +264,8 @@ public actor LibrespotClient {
                 handleSessionState(state)
             case let .cluster(cluster):
                 handleClusterUpdate(cluster)
+            case let .socialSessionUpdate(data):
+                socialSessionSink.yield(.update(data))
             }
         }
     }
@@ -262,6 +274,7 @@ public actor LibrespotClient {
         switch state {
         case .connected:
             publishConnectionState(connected: true)
+            socialSessionSink.yield(.connected)
         case .failed:
             publishConnectionState(connected: false)
             startAutoRecoveryIfNeeded()
