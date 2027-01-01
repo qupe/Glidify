@@ -1592,7 +1592,7 @@ final class PlaybackViewModel {
             isAwaitingTrackSwitch = true
         }
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1500))
+            try? await Task.sleep(for: .milliseconds(800))
             guard let self, self.awaitingTrackSwitchGeneration == gen else { return }
             if self.isAwaitingTrackSwitch {
                 self.isAwaitingTrackSwitch = false
@@ -1612,7 +1612,10 @@ final class PlaybackViewModel {
         optimisticTrackUri: String? = nil,
         declined: @escaping (SpclientError) -> Void = { _ in },
     ) {
-        guard sendTransportCommand(command, promisesPosition: true, declined: declined) else {
+        guard sendTransportCommand(command, promisesPosition: true, declined: { [weak self] error in
+            self?.clearAwaitingTrackSwitch()
+            declined(error)
+        }) else {
             return
         }
 
@@ -2496,6 +2499,9 @@ final class PlaybackViewModel {
             canShuffle: state.canShuffle,
             canRepeat: state.canRepeat,
         )
+        if trackChanged {
+            clearAwaitingTrackSwitch()
+        }
 
         // Sync position anchor on state changes. Every device that plays is a remote one, and
         // position_ms is the position at timestamp_ms, which can be minutes old.

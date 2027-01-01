@@ -356,10 +356,9 @@ struct SyncedLyricsView: View {
     }
 
     private func syncActiveIndex(for lyrics: TrackLyrics) {
-        // Ignore stale callbacks from an outgoing lyrics view or while a blind skip rewound
-        // the slider to 0 before the next track arrived.
-        guard lyrics.trackId == trackId,
-              lyrics.trackId == playbackViewModel.currentTrackId,
+        // Check live `playbackViewModel.currentTrackId` instead of value-copied `self.track?.id`,
+        // which can still hold the previous track inside a `LyricsBoundaryScheduler` closure.
+        guard lyrics.trackId == playbackViewModel.currentTrackId,
               !playbackViewModel.isAwaitingTrackSwitch
         else { return }
         guard lyrics.isSynced else {
@@ -897,7 +896,11 @@ private final class LyricsBoundaryScheduler {
         task = nil
         guard lyrics.isSynced, isActive, isPlaying else { return }
         task = Task { @MainActor [weak playbackViewModel] in
-            while !Task.isCancelled, let vm = playbackViewModel, vm.isPlaying {
+            while !Task.isCancelled,
+                  let vm = playbackViewModel,
+                  vm.isPlaying,
+                  vm.currentTrackId == lyrics.trackId
+            {
                 let posMs = max(0, Int(vm.interpolatedPositionMs) + offsetMs)
                 guard let waitMs = lyrics.msUntilNextLine(after: posMs) else {
                     break
@@ -1869,9 +1872,12 @@ struct ActiveKaraokeWordLine: View {
 
     var body: some View {
         // Inactive or fading-out (frozen) lines intentionally avoid subscribing to
-        // `positionRevision` so seeks/skips never hijack outgoing lyrics.
+        // `positionRevision` / `isPlaying` so seeks/skips never hijack outgoing lyrics.
         let observePosition = isActive && !isFrozen
         let rev: UInt64 = observePosition ? playbackViewModel.positionRevision : 0
+        // Read `isPlaying` directly alongside `positionRevision` so resuming never fires a
+        // transient `playing=false` reschedule before the parent row re-renders.
+        let livePlaying = observePosition ? (playbackViewModel.isPlaying && AppRenderLifecycle.shared.isWindowVisible) : isPlaybackAnimating
         let readPos: () -> Double = observePosition
             ? { [playbackViewModel] in Double(playbackViewModel.interpolatedPositionMs) }
             : { 0 }
@@ -1884,7 +1890,7 @@ struct ActiveKaraokeWordLine: View {
             isActive: isActive,
             isFrozen: isFrozen,
             inactiveOpacity: inactiveOpacity,
-            isPlaybackAnimating: isPlaybackAnimating,
+            isPlaybackAnimating: livePlaying,
             positionRevision: rev,
             readPositionMs: readPos,
         )
@@ -1918,6 +1924,7 @@ private struct AppKitKaraokeLineRepresentable: NSViewRepresentable {
 
     func makeNSView(context _: Context) -> AppKitKaraokeLineView {
         let view = AppKitKaraokeLineView()
+        view.readLivePositionMs = readPositionMs
         view.configure(
             words: words,
             joinedFlags: joinedFlags,
@@ -1935,6 +1942,7 @@ private struct AppKitKaraokeLineRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AppKitKaraokeLineView, context _: Context) {
+        nsView.readLivePositionMs = readPositionMs
         nsView.configure(
             words: words,
             joinedFlags: joinedFlags,
@@ -1979,6 +1987,8 @@ private final class AppKitKaraokeLineView: NSView {
         private let layerFrame: CGRect
         private let isRtl: Bool
         private var currentScale: CGFloat
+        var pausedSweepProgress: Double?
+        var pausedLiftY: CGFloat?
 
         init(word: TimedLyricWord, font: NSFont, lineHeight: CGFloat, isRtl: Bool, scale: CGFloat, dimOpacity: Float) {
             self.word = word
@@ -2076,6 +2086,9 @@ private final class AppKitKaraokeLineView: NSView {
     private var hasConfiguredOnce = false
     private var lastInactiveOpacity: Double = -1
     private var isPlaybackAnimating = false
+    private var pausedFromPlayback = false
+    private var pausedAtMediaTime: CFTimeInterval = 0
+    private var pausedReportedPosMs: Double = -1
     private var lastPositionRevision: UInt64 = .max
     private var lastScheduledPosMs: Double = -1
     private var lastLaidOutWidth: CGFloat = -1
@@ -2083,6 +2096,7 @@ private final class AppKitKaraokeLineView: NSView {
     private var cachedFrames: [CGRect] = []
     private var cachedTotalSize: CGSize = .zero
     var lastProposedWidth: CGFloat = -1
+    var readLivePositionMs: (() -> Double)?
 
     override var isFlipped: Bool { true }
 
@@ -2111,7 +2125,8 @@ private final class AppKitKaraokeLineView: NSView {
             item.setScale(scale)
         }
         if isActive && !isFrozen && lastScheduledPosMs >= 0 {
-            rescheduleAnimations(at: lastScheduledPosMs, fadeInCompleted: false)
+            let livePos = readLivePositionMs.map { max(0, $0() + Double(offsetMs)) } ?? lastScheduledPosMs
+            rescheduleAnimations(at: livePos, fadeInCompleted: false)
         }
     }
 
@@ -2143,16 +2158,17 @@ private final class AppKitKaraokeLineView: NSView {
         let needsRebuild = (nextKey != lineKey || wordLayers.count != words.count)
         let activeChanged = (!hasConfiguredOnce || self.isActive != isActive)
         let wasActiveBefore = self.isActive
-        let becameFrozen = (!self.isFrozen && isFrozen)
+        let wasPlaybackAnimating = self.isPlaybackAnimating
         let unfroze = (self.isFrozen && !isFrozen)
+        let posRevChanged = (self.lastPositionRevision != positionRevision)
         let inactiveOpacityChanged = (!isActive && abs(lastInactiveOpacity - inactiveOpacity) > 0.005)
         let needsReschedule = isActive && !isFrozen && (
             needsRebuild
                 || activeChanged
                 || unfroze
-                || self.isPlaybackAnimating != isPlaybackAnimating
+                || wasPlaybackAnimating != isPlaybackAnimating
                 || self.offsetMs != offsetMs
-                || self.lastPositionRevision != positionRevision
+                || posRevChanged
         )
 
         self.hasConfiguredOnce = true
@@ -2173,6 +2189,8 @@ private final class AppKitKaraokeLineView: NSView {
             lineKey = nextKey
             cachedMeasureWidth = -1
             lastLaidOutWidth = -1
+            pausedFromPlayback = false
+            pausedReportedPosMs = -1
             rebuildLayers(
                 for: words,
                 fontSize: fontSize,
@@ -2186,9 +2204,8 @@ private final class AppKitKaraokeLineView: NSView {
         }
 
         if isFrozen {
-            if becameFrozen && !needsRebuild {
-                freezeInPlace()
-            }
+            // Leave existing GPU sweep/lift animations running uninterrupted while outgoing lyrics
+            // crossfade out; simply skip rescheduling so the next track's `0ms` never hijacks them.
             return
         }
 
@@ -2197,16 +2214,41 @@ private final class AppKitKaraokeLineView: NSView {
                 animateDimOpacity(to: Self.dimOpacityActive, duration: 0.20)
             }
             if needsReschedule {
-                rescheduleAnimations(at: positionMs, fadeInCompleted: activeChanged && !wasActiveBefore)
+                if !isPlaybackAnimating && wasPlaybackAnimating && !needsRebuild && !activeChanged {
+                    // Freeze right on the live GPU presentation frame so pause never snaps backward/forward.
+                    pauseInPlace(reportedPosMs: positionMs)
+                } else if !isPlaybackAnimating && pausedFromPlayback && posRevChanged
+                    && (CACurrentMediaTime() - pausedAtMediaTime) < 0.9
+                    && abs(positionMs - pausedReportedPosMs) <= 700
+                {
+                    // Absorb late remote Connect position echo right after pausing so letters stay put.
+                } else {
+                    let resumeFromPaused = isPlaybackAnimating && !wasPlaybackAnimating && pausedFromPlayback
+                        && abs(positionMs - pausedReportedPosMs) <= 700
+                    if isPlaybackAnimating {
+                        pausedFromPlayback = false
+                    } else if posRevChanged {
+                        pausedFromPlayback = false
+                    }
+                    rescheduleAnimations(
+                        at: positionMs,
+                        fadeInCompleted: activeChanged && !wasActiveBefore,
+                        resumeFromPaused: resumeFromPaused,
+                    )
+                }
             }
         } else if activeChanged && wasActiveBefore && !needsRebuild {
+            pausedFromPlayback = false
             transitionToInactive(targetOpacity: Float(inactiveOpacity))
         } else if inactiveOpacityChanged && !needsRebuild {
             animateDimOpacity(to: Float(inactiveOpacity), duration: 0.16)
         }
     }
 
-    private func freezeInPlace() {
+    private func pauseInPlace(reportedPosMs: Double) {
+        pausedFromPlayback = true
+        pausedAtMediaTime = CACurrentMediaTime()
+        pausedReportedPosMs = reportedPosMs
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for item in wordLayers {
@@ -2216,12 +2258,30 @@ private final class AppKitKaraokeLineView: NSView {
                 lit.removeAllAnimations()
                 lit.locations = liveLoc
                 lit.opacity = liveOpacity
+                item.pausedSweepProgress = Self.progressFromLocations(liveLoc)
             }
             let liveTransform = item.container.presentation()?.transform ?? item.container.transform
             item.container.removeAllAnimations()
             item.container.transform = liveTransform
+            item.pausedLiftY = liveTransform.m42
         }
         CATransaction.commit()
+    }
+
+    private static func progressFromLocations(_ locations: [NSNumber]?) -> Double? {
+        guard let locations, locations.count >= 3 else { return nil }
+        let edgeStart = locations[1].doubleValue
+        let edgeEnd = locations[2].doubleValue
+        if edgeEnd <= 0.0001 { return 0.0 }
+        if edgeStart >= 0.9999 { return 1.0 }
+        let rawStart: Double = if edgeStart > 0.0001 && edgeEnd < 0.9999 {
+            0.5 * (edgeStart + (edgeEnd - feather))
+        } else if edgeEnd < 0.9999 {
+            edgeEnd - feather
+        } else {
+            edgeStart
+        }
+        return min(1.0, max(0.0, (rawStart + feather) / (1.0 + feather)))
     }
 
     private func rebuildLayers(for words: [TimedLyricWord], fontSize: CGFloat, isRtl: Bool, initialDimOpacity: Float) {
@@ -2384,7 +2444,7 @@ private final class AppKitKaraokeLineView: NSView {
         CATransaction.commit()
     }
 
-    private func rescheduleAnimations(at posMs: Double, fadeInCompleted: Bool) {
+    private func rescheduleAnimations(at posMs: Double, fadeInCompleted: Bool, resumeFromPaused: Bool = false) {
         let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
         let k1 = Self.feather / (1.0 + Self.feather)
         let k2 = 1.0 / (1.0 + Self.feather)
@@ -2400,6 +2460,10 @@ private final class AppKitKaraokeLineView: NSView {
 
         for item in wordLayers {
             let lit = item.ensureLitLayers()
+            let savedSweepP = resumeFromPaused ? item.pausedSweepProgress : nil
+            let savedLiftY = resumeFromPaused ? item.pausedLiftY : nil
+            item.pausedSweepProgress = nil
+            item.pausedLiftY = nil
             lit.removeAllAnimations()
             item.container.removeAllAnimations()
 
@@ -2410,7 +2474,12 @@ private final class AppKitKaraokeLineView: NSView {
             let liftDurSec = max(spanMs, Self.floatMinMs) / 1000.0
 
             let sweepProgress = min(max((posMs - startMs) / spanMs, 0), 1)
-            let xLift = max(0, posMs - startMs + Self.floatLeadMs) / max(spanMs, Self.floatMinMs) * 5.0
+            let effectivePosMs: Double = if let savedSweepP, savedSweepP > 0.001, savedSweepP < 0.999 {
+                startMs + savedSweepP * spanMs
+            } else {
+                posMs
+            }
+            let xLift = max(0, effectivePosMs - startMs + Self.floatLeadMs) / max(spanMs, Self.floatMinMs) * 5.0
             let exactLift = Self.liftAmount * CGFloat(1.0 - (1.0 + xLift) * exp(-xLift))
 
             guard isPlaybackAnimating else {
@@ -2421,7 +2490,21 @@ private final class AppKitKaraokeLineView: NSView {
             }
 
             // 1. Word sweep (`locations` runs entirely on WindowServer GPU at 60/120 Hz).
-            if posMs >= endMs {
+            if (savedSweepP ?? sweepProgress) >= 0.999 && (resumeFromPaused || posMs >= endMs) {
+                lit.locations = [0.0, 1.0, 1.0, 1.0]
+            } else if let savedSweepP, savedSweepP > 0.001, savedSweepP < 0.999 {
+                // Resume right from the frozen subpixel so unpausing never jumps forward/backward.
+                lit.locations = Self.sweepLocations(for: savedSweepP)
+                let sweep = CAKeyframeAnimation(keyPath: "locations")
+                sweep.values = locKeyframes
+                sweep.keyTimes = [0.0, NSNumber(value: k1), NSNumber(value: k2), 1.0]
+                sweep.calculationMode = .linear
+                sweep.duration = spanSec
+                sweep.beginTime = now - savedSweepP * spanSec
+                sweep.fillMode = .both
+                sweep.isRemovedOnCompletion = false
+                lit.add(sweep, forKey: "karaokeSweep")
+            } else if posMs >= endMs {
                 lit.locations = [0.0, 1.0, 1.0, 1.0]
             } else {
                 lit.locations = [0.0, 0.0, 0.0, 1.0]
@@ -2430,7 +2513,7 @@ private final class AppKitKaraokeLineView: NSView {
                 sweep.keyTimes = [0.0, NSNumber(value: k1), NSNumber(value: k2), 1.0]
                 sweep.calculationMode = .linear
                 sweep.duration = spanSec
-                sweep.beginTime = now + (startMs - posMs) / 1000.0
+                sweep.beginTime = now + (startMs - effectivePosMs) / 1000.0
                 sweep.fillMode = .both
                 sweep.isRemovedOnCompletion = false
                 lit.add(sweep, forKey: "karaokeSweep")
@@ -2451,7 +2534,7 @@ private final class AppKitKaraokeLineView: NSView {
                 settle.fromValue = 1.0
                 settle.toValue = 0.94
                 settle.duration = Self.glowFadeMs / 1000.0
-                settle.beginTime = now + (endMs - posMs) / 1000.0
+                settle.beginTime = now + (endMs - effectivePosMs) / 1000.0
                 settle.fillMode = .both
                 settle.isRemovedOnCompletion = false
                 lit.add(settle, forKey: "karaokeGlowFade")
@@ -2469,25 +2552,40 @@ private final class AppKitKaraokeLineView: NSView {
             }
 
             // 2. Critically damped GPU vertical lift (`omega = 5/T` -> exact `1 - (1+x)*exp(-x)`).
-            let liftDelaySec = (startMs - Self.floatLeadMs - posMs) / 1000.0
+            let liftDelaySec = (startMs - Self.floatLeadMs - effectivePosMs) / 1000.0
             let omega = 5.0 / liftDurSec
             let spring = CASpringAnimation(keyPath: "transform.translation.y")
             spring.mass = 1.0
             spring.stiffness = omega * omega
             spring.damping = 2.0 * omega
             spring.initialVelocity = 0.0
-            spring.fromValue = 0.0
             spring.toValue = -Double(Self.liftAmount)
-            spring.duration = spring.settlingDuration
-            spring.fillMode = .both
-            spring.isRemovedOnCompletion = false
-            let liftElapsed = -liftDelaySec
-            if liftElapsed >= spring.settlingDuration {
-                item.container.transform = CATransform3DMakeTranslation(0, -Self.liftAmount, 0)
+            if let savedLiftY, savedLiftY < -0.05 {
+                if savedLiftY <= -Self.liftAmount + 0.05 {
+                    item.container.transform = CATransform3DMakeTranslation(0, -Self.liftAmount, 0)
+                } else {
+                    // Continue smoothly upward from the paused height instead of dropping back to 0.
+                    spring.fromValue = Double(savedLiftY)
+                    spring.duration = spring.settlingDuration
+                    spring.fillMode = .both
+                    spring.isRemovedOnCompletion = false
+                    spring.beginTime = now
+                    item.container.transform = CATransform3DMakeTranslation(0, -Self.liftAmount, 0)
+                    item.container.add(spring, forKey: "karaokeLift")
+                }
             } else {
-                item.container.transform = CATransform3DIdentity
-                spring.beginTime = now + liftDelaySec
-                item.container.add(spring, forKey: "karaokeLift")
+                spring.fromValue = 0.0
+                spring.duration = spring.settlingDuration
+                spring.fillMode = .both
+                spring.isRemovedOnCompletion = false
+                let liftElapsed = -liftDelaySec
+                if liftElapsed >= spring.settlingDuration {
+                    item.container.transform = CATransform3DMakeTranslation(0, -Self.liftAmount, 0)
+                } else {
+                    item.container.transform = CATransform3DIdentity
+                    spring.beginTime = now + liftDelaySec
+                    item.container.add(spring, forKey: "karaokeLift")
+                }
             }
         }
 
