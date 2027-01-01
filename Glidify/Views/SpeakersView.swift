@@ -336,7 +336,7 @@ struct SpeakerRow: View {
             .animation(reduceMotion ? nil : MotionTokens.panel, value: device.isActive)
 
             if device.isActive {
-                volume
+                SpeakerVolumeRow(deviceName: device.name)
                     .transition(
                         reduceMotion
                             ? .opacity
@@ -356,34 +356,108 @@ struct SpeakerRow: View {
             }
         }
     }
+}
 
-    private var volume: some View {
-        let percent = playbackViewModel.sliderVolume
-        return HStack(spacing: 10) {
-            Image(systemName: percent <= 0.001 ? "speaker.slash.fill" : (percent < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
-                .contentTransition(.symbolEffect(.replace))
-            Slider(
-                value: Binding(
-                    get: { percent },
-                    set: { playbackViewModel.setVolumeFromSlider($0) },
-                ),
-                in: 0 ... 1,
-            )
-            .labelsHidden()
-            .controlSize(.small)
-            Text(percent, format: .percent.precision(.fractionLength(0)))
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 34, alignment: .trailing)
+private struct SpeakerVolumeRow: View {
+    let deviceName: String
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var dragVolume: Double = 0
+    @State private var isDraggingVolume = false
+    @State private var activeGlide: SeekRewindEvent?
+    @State private var cancelledGlideId: UInt64 = 0
+    @State private var glideClearTask: Task<Void, Never>?
+
+    var body: some View {
+        let accent = AccentColorState.shared.option.resolvedColor(for: colorScheme)
+        let refused = playbackViewModel.sliderRefused
+        let livePercent = playbackViewModel.sliderVolume * 100
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: activeGlide == nil || isDraggingVolume)) { _ in
+            let glideFrac = (isDraggingVolume || activeGlide?.id == cancelledGlideId)
+                ? nil
+                : activeGlide?.fraction(at: CACurrentMediaTime())
+            let displayedPercent = isDraggingVolume
+                ? dragVolume
+                : (glideFrac.map { $0 * 100 } ?? livePercent)
+            let clamped = min(100, max(0, displayedPercent))
+
+            HStack(spacing: 10) {
+                Image(systemName: clamped <= 0.1 ? "speaker.slash.fill" : (clamped < 50 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                    .contentTransition(.symbolEffect(.replace))
+                SmoothVolumeSlider(
+                    value: clamped,
+                    range: 0 ... 100,
+                    controlSize: .small,
+                    tint: accent,
+                    isEnabled: !refused,
+                    onEditingChanged: { editing in
+                        playbackViewModel.setVolumeDragging(editing)
+                        if editing {
+                            glideClearTask?.cancel()
+                            cancelledGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                            activeGlide = nil
+                            dragVolume = clamped
+                            isDraggingVolume = true
+                        } else {
+                            isDraggingVolume = false
+                            playbackViewModel.setVolumeFromSlider(dragVolume / 100, glideThumb: false)
+                        }
+                    },
+                    onValueChanged: { newValue in
+                        glideClearTask?.cancel()
+                        cancelledGlideId = playbackViewModel.volumeGlideEvent?.id ?? 0
+                        activeGlide = nil
+                        dragVolume = newValue
+                        playbackViewModel.setVolumeFromSlider(newValue / 100, glideThumb: false)
+                    },
+                    onTrackClick: { target in
+                        let next = max(0, min(100, target))
+                        guard abs(next - clamped) > 0.2 else { return }
+                        glideClearTask?.cancel()
+                        cancelledGlideId = 0
+                        dragVolume = next
+                        playbackViewModel.setVolumeFromSlider(
+                            next / 100,
+                            glideThumb: true,
+                            glideFrom: clamped / 100,
+                        )
+                    },
+                )
+                .frame(height: 18)
+                Text(clamped / 100, format: .percent.precision(.fractionLength(0)))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .trailing)
+            }
         }
         .padding(.leading, 54)
         .padding(.trailing, 8)
         .padding(.bottom, 4)
-        .disabled(playbackViewModel.sliderRefused)
-        .help(playbackViewModel.sliderRefused ? Text("volume.device_controls_itself \(device.name)") : Text("volume.title"))
+        .help(refused ? Text("volume.device_controls_itself \(deviceName)") : Text("volume.title"))
+        .onChange(of: playbackViewModel.volumeGlideEvent) { _, evt in
+            guard let evt, evt.id != cancelledGlideId else { return }
+            activeGlide = evt
+            glideClearTask?.cancel()
+            let waitMs = Int((evt.duration + 0.06) * 1000)
+            glideClearTask = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: .milliseconds(max(80, waitMs)))
+                } catch {
+                    return
+                }
+                if activeGlide?.id == evt.id {
+                    activeGlide = nil
+                }
+            }
+        }
+        .onDisappear {
+            glideClearTask?.cancel()
+        }
     }
 }

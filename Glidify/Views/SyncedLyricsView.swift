@@ -1820,8 +1820,8 @@ private struct WordBreakdownPanel: View {
 
 // MARK: - Word-by-Word Flow & Sweep (Vitrine KaraokeLines)
 
-/// Active-line wrapper that owns the `TimelineView` and `PlaybackViewModel` dependency so
-/// inactive rows never subscribe to playback state or allocate timers.
+/// Active-line wrapper that owns the `WordWrapLayout` outside the 30 fps clock so layout
+/// runs once per active line, and only the single word currently being sung invalidates.
 struct ActiveKaraokeWordLine: View {
     let words: [TimedLyricWord]
     let fontSize: CGFloat
@@ -1830,7 +1830,7 @@ struct ActiveKaraokeWordLine: View {
     let isPlaybackAnimating: Bool
     private let joinedFlags: [Bool]
 
-    @Environment(PlaybackViewModel.self) private var playbackViewModel
+    @State private var driver = LineSweepDriver()
 
     init(
         words: [TimedLyricWord],
@@ -1848,17 +1848,154 @@ struct ActiveKaraokeWordLine: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { _ in
-            KaraokeWordFlow(
+        let states = driver.ensureStates(for: words)
+        WordWrapLayout(
+            spaceWidth: fontSize * 0.26,
+            lineSpacing: 2,
+            isRtl: isRtl,
+            joinedFlags: joinedFlags,
+            fontSize: fontSize,
+        ) {
+            ForEach(Array(words.enumerated()), id: \.element.id) { index, word in
+                KaraokeWordView(
+                    word: word,
+                    state: states[index],
+                    fontSize: fontSize,
+                    isRtl: isRtl,
+                    isActive: true,
+                    isPlaybackAnimating: isPlaybackAnimating,
+                    inactiveOpacity: 1.0,
+                )
+            }
+        }
+        .background {
+            LineSweepClock(
+                driver: driver,
                 words: words,
-                joinedFlags: joinedFlags,
-                positionMs: max(0, Int(playbackViewModel.interpolatedPositionMs) + offsetMs),
-                fontSize: fontSize,
-                isRtl: isRtl,
-                isActive: true,
+                offsetMs: offsetMs,
                 isPlaybackAnimating: isPlaybackAnimating,
-                inactiveOpacity: 1.0,
             )
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class WordSweepState {
+    var sweepProgress: Double = 0
+    var glowIntensity: Double = 0
+    var isPastLead: Bool = false
+    var exactLift: CGFloat = 0
+}
+
+@MainActor
+private final class LineSweepDriver {
+    static let liftAmount: CGFloat = 2.5
+    static let floatMinMs: Double = 700
+    static let floatLeadMs: Double = 80
+    static let glowFromMs: Double = 900
+    static let glowFullMs: Double = 2400
+    static let glowFadeMs: Double = 450
+
+    private var cachedLineKey = ""
+    private(set) var states: [WordSweepState] = []
+
+    func ensureStates(for words: [TimedLyricWord]) -> [WordSweepState] {
+        let key = "\(words.count)|\(words.first?.id ?? -1)|\(words.last?.id ?? -1)"
+        if key != cachedLineKey || states.count != words.count {
+            cachedLineKey = key
+            states = words.map { _ in WordSweepState() }
+        }
+        return states
+    }
+
+    func update(words: [TimedLyricWord], positionMs: Double, updateExactLift: Bool) {
+        let activeStates = ensureStates(for: words)
+        for index in words.indices {
+            let word = words[index]
+            let state = activeStates[index]
+            let startMs = Double(word.startTimeMs)
+            let endMs = Double(word.endTimeMs)
+            let span = max(endMs - startMs, 1)
+
+            let nextSweep = min(max((positionMs - startMs) / span, 0), 1)
+            if nextSweep == 0 || nextSweep == 1 {
+                if state.sweepProgress != nextSweep {
+                    state.sweepProgress = nextSweep
+                }
+            } else if abs(state.sweepProgress - nextSweep) > 0.001 {
+                state.sweepProgress = nextSweep
+            }
+
+            let nextGlow: Double
+            if span >= Self.glowFromMs {
+                let strength = min(1.0, (span - Self.glowFromMs) / (Self.glowFullMs - Self.glowFromMs) + 0.25)
+                let envelope: Double = if positionMs < startMs {
+                    0
+                } else if positionMs <= endMs {
+                    (positionMs - startMs) / span
+                } else {
+                    max(0, 1.0 - (positionMs - endMs) / Self.glowFadeMs)
+                }
+                nextGlow = strength * envelope
+            } else {
+                nextGlow = 0
+            }
+            if nextGlow == 0 || nextGlow == 1 {
+                if state.glowIntensity != nextGlow {
+                    state.glowIntensity = nextGlow
+                }
+            } else if abs(state.glowIntensity - nextGlow) > 0.005 {
+                state.glowIntensity = nextGlow
+            }
+
+            let nextPastLead = positionMs >= startMs - Self.floatLeadMs
+            if state.isPastLead != nextPastLead {
+                state.isPastLead = nextPastLead
+            }
+
+            if updateExactLift {
+                let duration = max(endMs - startMs, Self.floatMinMs)
+                let x = max(0, positionMs - startMs + Self.floatLeadMs) / duration * 5.0
+                let nextLift = Self.liftAmount * CGFloat(1.0 - (1.0 + x) * exp(-x))
+                if abs(state.exactLift - nextLift) > 0.01 {
+                    state.exactLift = nextLift
+                }
+            }
+        }
+    }
+}
+
+private struct LineSweepClock: View {
+    let driver: LineSweepDriver
+    let words: [TimedLyricWord]
+    let offsetMs: Int
+    let isPlaybackAnimating: Bool
+
+    @Environment(PlaybackViewModel.self) private var playbackViewModel
+
+    private var currentPositionMs: Double {
+        max(0, Double(playbackViewModel.interpolatedPositionMs) + Double(offsetMs))
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaybackAnimating)) { context in
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onChange(of: context.date) { _, _ in
+                    driver.update(words: words, positionMs: currentPositionMs, updateExactLift: !isPlaybackAnimating)
+                }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: true)
+        }
+        .onChange(of: isPlaybackAnimating) { _, playing in
+            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: !playing)
+        }
+        .onChange(of: playbackViewModel.positionRevision) { _, _ in
+            driver.update(words: words, positionMs: currentPositionMs, updateExactLift: true)
         }
     }
 }
@@ -1916,42 +2053,9 @@ struct StaticKaraokeWordFlow: View, Equatable {
     }
 }
 
-private struct KaraokeWordFlow: View {
-    let words: [TimedLyricWord]
-    let joinedFlags: [Bool]
-    let positionMs: Int
-    let fontSize: CGFloat
-    let isRtl: Bool
-    let isActive: Bool
-    let isPlaybackAnimating: Bool
-    let inactiveOpacity: Double
-
-    var body: some View {
-        WordWrapLayout(
-            spaceWidth: fontSize * 0.26,
-            lineSpacing: 2,
-            isRtl: isRtl,
-            joinedFlags: joinedFlags,
-            fontSize: fontSize,
-        ) {
-            ForEach(words) { word in
-                KaraokeWordView(
-                    word: word,
-                    positionMs: Double(positionMs),
-                    fontSize: fontSize,
-                    isRtl: isRtl,
-                    isActive: isActive,
-                    isPlaybackAnimating: isPlaybackAnimating,
-                    inactiveOpacity: inactiveOpacity,
-                )
-            }
-        }
-    }
-}
-
 private struct KaraokeWordView: View {
     let word: TimedLyricWord
-    let positionMs: Double
+    let state: WordSweepState
     let fontSize: CGFloat
     let isRtl: Bool
     let isActive: Bool
@@ -1960,47 +2064,10 @@ private struct KaraokeWordView: View {
 
     @State private var liftProgress: CGFloat = 0
 
-    private static let liftAmount: CGFloat = 2.5
-    private static let floatMinMs: Double = 700
-    private static let floatLeadMs: Double = 80
-    private static let glowFromMs: Double = 900
-    private static let glowFullMs: Double = 2400
-    private static let glowFadeMs: Double = 450
     private static let dimAlpha: Double = 0.30
 
-    private var sweepProgress: Double {
-        let span = max(Double(word.endTimeMs - word.startTimeMs), 1)
-        return min(max((positionMs - Double(word.startTimeMs)) / span, 0), 1)
-    }
-
-    /// Vitrine's critically damped float-up curve: `1 - (1 + x) * exp(-x)` (used when paused).
-    private var exactLift: CGFloat {
-        let duration = max(Double(word.endTimeMs - word.startTimeMs), Self.floatMinMs)
-        let x = max(0, positionMs - Double(word.startTimeMs) + Self.floatLeadMs) / duration * 5.0
-        return Self.liftAmount * CGFloat(1.0 - (1.0 + x) * exp(-x))
-    }
-
-    private var isPastLead: Bool {
-        positionMs >= Double(word.startTimeMs) - Self.floatLeadMs
-    }
-
     private var liftDurationSeconds: Double {
-        max(Double(word.endTimeMs - word.startTimeMs), Self.floatMinMs) / 1000.0
-    }
-
-    /// Soft white bloom for held words (>= 900 ms).
-    private var glowIntensity: Double {
-        let held = Double(word.endTimeMs - word.startTimeMs)
-        guard held >= Self.glowFromMs else { return 0 }
-        let strength = min(1.0, (held - Self.glowFromMs) / (Self.glowFullMs - Self.glowFromMs) + 0.25)
-        let envelope: Double = if positionMs < Double(word.startTimeMs) {
-            0
-        } else if positionMs <= Double(word.endTimeMs) {
-            (positionMs - Double(word.startTimeMs)) / held
-        } else {
-            max(0, 1.0 - (positionMs - Double(word.endTimeMs)) / Self.glowFadeMs)
-        }
-        return strength * envelope
+        max(Double(word.endTimeMs - word.startTimeMs), LineSweepDriver.floatMinMs) / 1000.0
     }
 
     var body: some View {
@@ -2012,18 +2079,17 @@ private struct KaraokeWordView: View {
                 .foregroundStyle(.white.opacity(inactiveOpacity))
         } else {
             let displayedLift: CGFloat = isPlaybackAnimating
-                ? (Self.liftAmount * liftProgress)
-                : exactLift
+                ? (LineSweepDriver.liftAmount * liftProgress)
+                : state.exactLift
 
             activeText(baseText)
                 .offset(y: -displayedLift)
                 .onAppear {
-                    if !isPlaybackAnimating || positionMs >= Double(word.endTimeMs) {
-                        liftProgress = exactLift / Self.liftAmount
-                    } else if isPastLead {
-                        liftProgress = exactLift / Self.liftAmount
-                        let startProg = liftProgress
-                        if startProg < 0.99 {
+                    if !isPlaybackAnimating || state.sweepProgress >= 1.0 {
+                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
+                    } else if state.isPastLead {
+                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
+                        if liftProgress < 0.99 {
                             DispatchQueue.main.async {
                                 withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
                                     liftProgress = 1
@@ -2034,9 +2100,9 @@ private struct KaraokeWordView: View {
                         liftProgress = 0
                     }
                 }
-                .onChange(of: isPastLead) { _, past in
+                .onChange(of: state.isPastLead) { _, past in
                     guard isPlaybackAnimating else {
-                        liftProgress = exactLift / Self.liftAmount
+                        liftProgress = state.exactLift / LineSweepDriver.liftAmount
                         return
                     }
                     if past {
@@ -2049,14 +2115,23 @@ private struct KaraokeWordView: View {
                         }
                     }
                 }
+                .onChange(of: state.exactLift) { _, nextLift in
+                    if !isPlaybackAnimating {
+                        var tx = Transaction()
+                        tx.animation = nil
+                        withTransaction(tx) {
+                            liftProgress = nextLift / LineSweepDriver.liftAmount
+                        }
+                    }
+                }
                 .onChange(of: isPlaybackAnimating) { _, playing in
                     if !playing {
                         var tx = Transaction()
                         tx.animation = nil
                         withTransaction(tx) {
-                            liftProgress = exactLift / Self.liftAmount
+                            liftProgress = state.exactLift / LineSweepDriver.liftAmount
                         }
-                    } else if isPastLead && liftProgress < 0.99 {
+                    } else if state.isPastLead && liftProgress < 0.99 {
                         withAnimation(.spring(response: liftDurationSeconds * 1.15, dampingFraction: 1.0)) {
                             liftProgress = 1
                         }
@@ -2070,11 +2145,12 @@ private struct KaraokeWordView: View {
         // swaps `_ConditionalContent` identity mid-word (which cancels the GPU lift animation
         // and snaps the word straight up on the first tick).
         let feather = 0.28
+        let sweepProgress = state.sweepProgress
         let rawStart = sweepProgress * (1.0 + feather) - feather
         let rawEnd = rawStart + feather
         let edgeStart = min(1.0, max(0.0, rawStart))
         let edgeEnd = min(1.0, max(0.0, rawEnd))
-        let brightAlpha = sweepProgress >= 1.0 ? min(1.0, 0.94 + 0.06 * glowIntensity) : 1.0
+        let brightAlpha = sweepProgress >= 1.0 ? min(1.0, 0.94 + 0.06 * state.glowIntensity) : 1.0
         let litColor = Color.white.opacity(brightAlpha)
         let dimColor = Color.white.opacity(Self.dimAlpha)
         return text.foregroundStyle(
