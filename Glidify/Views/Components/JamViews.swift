@@ -431,10 +431,12 @@ struct JamJoinOverlayView: View {
                         }
                     }
 
+                    let canCheck = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending?.isLoadingPreview != true
                     SettingsCapsuleButton("jam.action.check", role: .primary, size: .regular) {
                         Task { await jamService.inspectInvite(from: input) }
                     }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pending?.isLoadingPreview == true)
+                    .disabled(!canCheck)
+                    .animation(reduceMotion ? nil : MotionTokens.fade, value: canCheck)
                 }
 
                 if pending?.isLoadingPreview == true {

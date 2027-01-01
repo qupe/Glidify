@@ -148,29 +148,57 @@ nonisolated struct SocialConnectAPI: Sendable {
     }
 
     /// Joins an existing Jam session via `POST /social-connect/v2/sessions/join/<token>`
-    /// (confirmed prefix from `join_session_url` + HTTP 405 on GET).
+    /// requesting `REMOTE` + `LISTEN_AND_CONTROL` when `listening == true` (verified live
+    /// from official Spotify state when selecting "I'll listen on <my device>").
     func joinSession(joinToken: String, localDeviceId: String?, listening: Bool) async throws -> JamSession {
         let encoded = Self.pathEscape(joinToken)
+        let sessionType = listening ? "REMOTE" : "IN_PERSON"
+        let playbackControl = listening ? "LISTEN_AND_CONTROL" : "CONTROL"
+
         var components = URLComponents(
             url: Self.baseURL.appendingPathComponent("social-connect/v2/sessions/join/\(encoded)"),
             resolvingAgainstBaseURL: false,
         )!
-        var queryItems = [URLQueryItem(name: "listening", value: listening ? "true" : "false")]
+        var queryItems = [
+            URLQueryItem(name: "listening", value: listening ? "true" : "false"),
+            URLQueryItem(name: "join_type", value: "DEEPLINKING"),
+            URLQueryItem(name: "session_type", value: sessionType),
+            URLQueryItem(name: "playback_control", value: playbackControl),
+        ]
         if listening, let localDeviceId, !localDeviceId.isEmpty {
             queryItems.append(URLQueryItem(name: "local_device_id", value: localDeviceId))
         }
         components.queryItems = queryItems
         guard let url = components.url else { throw SocialConnectError.malformedResponse }
 
+        var payload: [String: Any] = [
+            "join_type": "DEEPLINKING",
+            "session_type": sessionType,
+            "playback_control": playbackControl,
+            "listening": listening,
+        ]
+        if listening, let localDeviceId, !localDeviceId.isEmpty {
+            payload["local_device_id"] = localDeviceId
+        }
+        let jsonBody = try JSONSerialization.data(withJSONObject: payload)
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
+        request.httpBody = jsonBody
         request.timeoutInterval = 15
 
-        let sent = try await credentials.send(request)
-        jamLog.info("POST v2/sessions/join/<token> (listening=\(listening, privacy: .public)) -> HTTP \(sent.status, privacy: .public)")
+        var sent = try await credentials.send(request)
+        jamLog.info("POST v2/sessions/join/<token> (listening=\(listening, privacy: .public) mode=\(sessionType, privacy: .public)) -> HTTP \(sent.status, privacy: .public)")
+
+        // Fall back to empty body if the server rejects extra JSON fields with HTTP 400.
+        if sent.status == 400 {
+            request.httpBody = Data("{}".utf8)
+            sent = try await credentials.send(request)
+            jamLog.info("POST v2/sessions/join/<token> retry empty-body -> HTTP \(sent.status, privacy: .public)")
+        }
+
         guard (200 ..< 300).contains(sent.status) else {
             throw Self.mapError(status: sent.status, body: sent.body, pathLabel: "v2/sessions/join")
         }

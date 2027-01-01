@@ -37,19 +37,22 @@ public nonisolated enum JamSessionType: Equatable, Sendable {
 public nonisolated enum JamPlaybackControl: Equatable, Sendable {
     case unknown(String)
     case controlOnly
+    case listenOnly
     case listenAndControl
 
     init(rawNumber: Int) {
         switch rawNumber {
         case 1: self = .controlOnly
         case 2: self = .listenAndControl
+        case 3: self = .listenOnly
         default: self = .unknown("ENUM_\(rawNumber)")
         }
     }
 
     init(wireName: String) {
         switch wireName.uppercased() {
-        case "CONTROL_ONLY", "QUEUE_ONLY": self = .controlOnly
+        case "CONTROL", "CONTROL_ONLY", "QUEUE_ONLY": self = .controlOnly
+        case "LISTEN_ONLY": self = .listenOnly
         case "LISTEN_AND_CONTROL": self = .listenAndControl
         default: self = .unknown(wireName)
         }
@@ -84,6 +87,12 @@ public nonisolated enum JamSessionUpdateReason: Equatable, Sendable {
     case userKicked
     case queueOnlyModeControlChanged
     case wifiBroadcastChanged
+    case volumeControlPermissionsChanged
+    case activeDeviceChanged
+    case sessionMemberUpdated
+    case sessionActivated
+    case sessionMemberPauseChanged
+    case jamCappingStatusChanged
 
     init(rawNumber: Int) {
         switch rawNumber {
@@ -115,6 +124,12 @@ public nonisolated enum JamSessionUpdateReason: Equatable, Sendable {
         case "USER_KICKED": self = .userKicked
         case "QUEUE_ONLY_MODE_CONTROL_CHANGED": self = .queueOnlyModeControlChanged
         case "WIFI_BROADCAST_CHANGED": self = .wifiBroadcastChanged
+        case "VOLUME_CONTROL_PERMISSIONS_CHANGED": self = .volumeControlPermissionsChanged
+        case "ACTIVE_DEVICE_CHANGED": self = .activeDeviceChanged
+        case "SESSION_MEMBER_UPDATED": self = .sessionMemberUpdated
+        case "SESSION_ACTIVATED": self = .sessionActivated
+        case "SESSION_MEMBER_PAUSE_CHANGED": self = .sessionMemberPauseChanged
+        case "JAM_CAPPING_STATUS_CHANGED": self = .jamCappingStatusChanged
         default: self = .unknown(wireName)
         }
     }

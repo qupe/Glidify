@@ -338,6 +338,8 @@ final class JamService {
             let localId: String? = listening ? await resolveSoloistDeviceIdIfAvailable() : nil
             let session = try await api.joinSession(joinToken: token, localDeviceId: localId, listening: listening)
             guard actionGeneration == gen else { return }
+            let me = session.members.first(where: \.isCurrentUser)
+            jamServiceLog.info("Joined Jam mode=\(String(describing: session.initialSessionType), privacy: .public) listening=\(session.isListening, privacy: .public) controlling=\(session.isControlling, privacy: .public) meListenMode=\(me?.listenMode ?? false, privacy: .public) meCtrl=\(String(describing: me?.playbackControl), privacy: .public) hostIsLocal=\(localId != nil && session.hostActiveDeviceId == localId, privacy: .public)")
             adopt(session)
             pendingInvite = nil
             isJoinSheetPresented = false
