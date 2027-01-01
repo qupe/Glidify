@@ -901,6 +901,10 @@ private final class LyricsBoundaryScheduler {
                   vm.isPlaying,
                   vm.currentTrackId == lyrics.trackId
             {
+                // Sync BEFORE reading `msUntilNextLine` so if the MainActor delayed starting this
+                // task across a line boundary (e.g. track start at ~300ms -> line 0 at 410ms),
+                // we never skip that line and sleep 2s until the next one.
+                syncNow()
                 let posMs = max(0, Int(vm.interpolatedPositionMs) + offsetMs)
                 guard let waitMs = lyrics.msUntilNextLine(after: posMs) else {
                     break
@@ -913,8 +917,6 @@ private final class LyricsBoundaryScheduler {
                 } catch {
                     break
                 }
-                guard !Task.isCancelled else { break }
-                syncNow()
             }
         }
     }
@@ -2223,8 +2225,9 @@ private final class AppKitKaraokeLineView: NSView {
                 {
                     // Absorb late remote Connect position echo right after pausing so letters stay put.
                 } else {
+                    let driftMs = positionMs - pausedReportedPosMs
                     let resumeFromPaused = isPlaybackAnimating && !wasPlaybackAnimating && pausedFromPlayback
-                        && abs(positionMs - pausedReportedPosMs) <= 700
+                        && abs(driftMs) <= 900
                     if isPlaybackAnimating {
                         pausedFromPlayback = false
                     } else if posRevChanged {
@@ -2234,6 +2237,7 @@ private final class AppKitKaraokeLineView: NSView {
                         at: positionMs,
                         fadeInCompleted: activeChanged && !wasActiveBefore,
                         resumeFromPaused: resumeFromPaused,
+                        resumeAnchorPosMs: resumeFromPaused ? pausedReportedPosMs : nil,
                     )
                 }
             }
@@ -2246,6 +2250,7 @@ private final class AppKitKaraokeLineView: NSView {
     }
 
     private func pauseInPlace(reportedPosMs: Double) {
+        let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
         pausedFromPlayback = true
         pausedAtMediaTime = CACurrentMediaTime()
         pausedReportedPosMs = reportedPosMs
@@ -2253,12 +2258,22 @@ private final class AppKitKaraokeLineView: NSView {
         CATransaction.setDisableActions(true)
         for item in wordLayers {
             if let lit = item.litGradient {
-                let liveLoc = lit.presentation()?.locations ?? lit.locations
+                // Compute exact progress from the running sweep clock so pausing does not roll back
+                // by 1-2 compositor frames (which reads as 1/3-1/2 letter behind on short words).
+                let exactP: Double? = if let sweep = lit.animation(forKey: "karaokeSweep") as? CAKeyframeAnimation,
+                                         sweep.duration > 0.001
+                {
+                    min(1.0, max(0.0, (now - sweep.beginTime) / sweep.duration))
+                } else {
+                    nil
+                }
+                let liveLoc: [NSNumber] = exactP.map { Self.sweepLocations(for: $0) }
+                    ?? (lit.presentation()?.locations ?? lit.locations ?? Self.sweepLocations(for: 0))
                 let liveOpacity = lit.presentation()?.opacity ?? lit.opacity
                 lit.removeAllAnimations()
                 lit.locations = liveLoc
                 lit.opacity = liveOpacity
-                item.pausedSweepProgress = Self.progressFromLocations(liveLoc)
+                item.pausedSweepProgress = exactP ?? Self.progressFromLocations(liveLoc)
             }
             let liveTransform = item.container.presentation()?.transform ?? item.container.transform
             item.container.removeAllAnimations()
@@ -2444,7 +2459,12 @@ private final class AppKitKaraokeLineView: NSView {
         CATransaction.commit()
     }
 
-    private func rescheduleAnimations(at posMs: Double, fadeInCompleted: Bool, resumeFromPaused: Bool = false) {
+    private func rescheduleAnimations(
+        at posMs: Double,
+        fadeInCompleted: Bool,
+        resumeFromPaused: Bool = false,
+        resumeAnchorPosMs: Double? = nil,
+    ) {
         let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
         let k1 = Self.feather / (1.0 + Self.feather)
         let k2 = 1.0 / (1.0 + Self.feather)
@@ -2454,6 +2474,20 @@ private final class AppKitKaraokeLineView: NSView {
             [0.0, NSNumber(value: 1.0 - Self.feather), 1.0, 1.0],
             [0.0, 1.0, 1.0, 1.0],
         ]
+        // When resuming from a pre-paused launch state, remote Connect can jump +300..800ms ahead.
+        // Instead of snapping 2 short words white in 1 frame, sweep through them cleanly at catch-up speed.
+        let catchUpFromMs: Double? = if let anchor = resumeAnchorPosMs, (posMs - anchor) > 220 {
+            anchor
+        } else {
+            nil
+        }
+        var catchUpCursorSec: Double = 0
+
+        if !isPlaybackAnimating {
+            pausedFromPlayback = true
+            pausedAtMediaTime = CACurrentMediaTime()
+            pausedReportedPosMs = posMs
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2486,12 +2520,38 @@ private final class AppKitKaraokeLineView: NSView {
                 lit.locations = Self.sweepLocations(for: sweepProgress)
                 lit.opacity = 1.0
                 item.container.transform = CATransform3DMakeTranslation(0, -exactLift, 0)
+                item.pausedSweepProgress = sweepProgress
+                item.pausedLiftY = -exactLift
                 continue
             }
 
-            // 1. Word sweep (`locations` runs entirely on WindowServer GPU at 60/120 Hz).
+            // Drive catch-up words strictly sequentially through one moving cursor so two words
+            // never sweep or lift simultaneously when resuming from a stale paused anchor.
+            var scheduledLiftDelaySec: Double?
             if (savedSweepP ?? sweepProgress) >= 0.999 && (resumeFromPaused || posMs >= endMs) {
                 lit.locations = [0.0, 1.0, 1.0, 1.0]
+            } else if let catchUpFromMs,
+                      (savedSweepP ?? 0) < 0.999,
+                      endMs > catchUpFromMs,
+                      startMs < posMs
+            {
+                let startP = savedSweepP ?? min(1.0, max(0.0, (catchUpFromMs - startMs) / spanMs))
+                let remFrac = max(0.05, 1.0 - startP)
+                let remSec = max(0.07, spanSec * remFrac * 0.35)
+                let fullCompressed = remSec / remFrac
+                let wordBeginSec = catchUpCursorSec
+                lit.locations = Self.sweepLocations(for: startP)
+                let sweep = CAKeyframeAnimation(keyPath: "locations")
+                sweep.values = locKeyframes
+                sweep.keyTimes = [0.0, NSNumber(value: k1), NSNumber(value: k2), 1.0]
+                sweep.calculationMode = .linear
+                sweep.duration = fullCompressed
+                sweep.beginTime = now + wordBeginSec - startP * fullCompressed
+                sweep.fillMode = .both
+                sweep.isRemovedOnCompletion = false
+                lit.add(sweep, forKey: "karaokeSweep")
+                scheduledLiftDelaySec = max(0.0, wordBeginSec - 0.03)
+                catchUpCursorSec += remSec
             } else if let savedSweepP, savedSweepP > 0.001, savedSweepP < 0.999 {
                 // Resume right from the frozen subpixel so unpausing never jumps forward/backward.
                 lit.locations = Self.sweepLocations(for: savedSweepP)
@@ -2507,16 +2567,21 @@ private final class AppKitKaraokeLineView: NSView {
             } else if posMs >= endMs {
                 lit.locations = [0.0, 1.0, 1.0, 1.0]
             } else {
+                let normalDelay = (startMs - effectivePosMs) / 1000.0
+                let delaySec = catchUpFromMs != nil ? max(catchUpCursorSec, normalDelay) : normalDelay
                 lit.locations = [0.0, 0.0, 0.0, 1.0]
                 let sweep = CAKeyframeAnimation(keyPath: "locations")
                 sweep.values = locKeyframes
                 sweep.keyTimes = [0.0, NSNumber(value: k1), NSNumber(value: k2), 1.0]
                 sweep.calculationMode = .linear
                 sweep.duration = spanSec
-                sweep.beginTime = now + (startMs - effectivePosMs) / 1000.0
+                sweep.beginTime = now + delaySec
                 sweep.fillMode = .both
                 sweep.isRemovedOnCompletion = false
                 lit.add(sweep, forKey: "karaokeSweep")
+                if catchUpFromMs != nil && catchUpCursorSec > normalDelay {
+                    scheduledLiftDelaySec = max(0.0, delaySec - 0.03)
+                }
             }
 
             // Subtle shimmer fade on long held words (>= 900 ms).
@@ -2552,7 +2617,7 @@ private final class AppKitKaraokeLineView: NSView {
             }
 
             // 2. Critically damped GPU vertical lift (`omega = 5/T` -> exact `1 - (1+x)*exp(-x)`).
-            let liftDelaySec = (startMs - Self.floatLeadMs - effectivePosMs) / 1000.0
+            let liftDelaySec = scheduledLiftDelaySec ?? ((startMs - Self.floatLeadMs - effectivePosMs) / 1000.0)
             let omega = 5.0 / liftDurSec
             let spring = CASpringAnimation(keyPath: "transform.translation.y")
             spring.mass = 1.0
