@@ -2251,6 +2251,8 @@ private final class AppKitKaraokeLineView: NSView {
 
     private func pauseInPlace(reportedPosMs: Double) {
         let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
+        let coastDuration: CFTimeInterval = 0.14
+        let coastTiming = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         pausedFromPlayback = true
         pausedAtMediaTime = CACurrentMediaTime()
         pausedReportedPosMs = reportedPosMs
@@ -2258,27 +2260,55 @@ private final class AppKitKaraokeLineView: NSView {
         CATransaction.setDisableActions(true)
         for item in wordLayers {
             if let lit = item.litGradient {
-                // Compute exact progress from the running sweep clock so pausing does not roll back
-                // by 1-2 compositor frames (which reads as 1/3-1/2 letter behind on short words).
-                let exactP: Double? = if let sweep = lit.animation(forKey: "karaokeSweep") as? CAKeyframeAnimation,
-                                         sweep.duration > 0.001
-                {
+                // Read exact progress from the running sweep clock so pausing never rolls back,
+                // then coast forward a hair with easeOut instead of slamming dead in 1 frame.
+                let runningSweep = lit.animation(forKey: "karaokeSweep") as? CAKeyframeAnimation
+                let exactP: Double? = if let sweep = runningSweep, sweep.duration > 0.001 {
                     min(1.0, max(0.0, (now - sweep.beginTime) / sweep.duration))
                 } else {
                     nil
                 }
-                let liveLoc: [NSNumber] = exactP.map { Self.sweepLocations(for: $0) }
+                let startLoc: [NSNumber] = exactP.map { Self.sweepLocations(for: $0) }
                     ?? (lit.presentation()?.locations ?? lit.locations ?? Self.sweepLocations(for: 0))
                 let liveOpacity = lit.presentation()?.opacity ?? lit.opacity
                 lit.removeAllAnimations()
-                lit.locations = liveLoc
-                lit.opacity = liveOpacity
-                item.pausedSweepProgress = exactP ?? Self.progressFromLocations(liveLoc)
+
+                if let pNow = exactP, let sweep = runningSweep, pNow > 0.002, pNow < 0.995 {
+                    let deltaP = min(0.065, 0.032 / max(sweep.duration, 0.18))
+                    let settleP = min(1.0, pNow + deltaP)
+                    let endLoc = Self.sweepLocations(for: settleP)
+                    lit.locations = endLoc
+                    let coast = CABasicAnimation(keyPath: "locations")
+                    coast.fromValue = startLoc
+                    coast.toValue = endLoc
+                    coast.duration = coastDuration
+                    coast.timingFunction = coastTiming
+                    lit.add(coast, forKey: "pauseCoast")
+                    item.pausedSweepProgress = settleP
+                } else {
+                    lit.locations = startLoc
+                    item.pausedSweepProgress = exactP ?? Self.progressFromLocations(startLoc)
+                }
+
+                // Keep paused active words richly lit instead of freezing a mid-fade opacity < 1.
+                let targetOpacity: Float = (Double(item.word.endTimeMs) - Double(item.word.startTimeMs) >= Self.glowFromMs && reportedPosMs >= Double(item.word.endTimeMs) + Self.glowFadeMs)
+                    ? 0.94
+                    : 1.0
+                lit.opacity = targetOpacity
+                if abs(liveOpacity - targetOpacity) > 0.01 {
+                    let opSettle = CABasicAnimation(keyPath: "opacity")
+                    opSettle.fromValue = liveOpacity
+                    opSettle.toValue = targetOpacity
+                    opSettle.duration = coastDuration
+                    opSettle.timingFunction = coastTiming
+                    lit.add(opSettle, forKey: "pauseOpacitySettle")
+                }
             }
             let liveTransform = item.container.presentation()?.transform ?? item.container.transform
+            let liveY = liveTransform.m42
             item.container.removeAllAnimations()
             item.container.transform = liveTransform
-            item.pausedLiftY = liveTransform.m42
+            item.pausedLiftY = liveY
         }
         CATransaction.commit()
     }
@@ -2494,7 +2524,11 @@ private final class AppKitKaraokeLineView: NSView {
 
         for item in wordLayers {
             let lit = item.ensureLitLayers()
-            let savedSweepP = resumeFromPaused ? item.pausedSweepProgress : nil
+            // If resumed mid-brake (rapid double-tap Space), continue from the live coast frame.
+            let liveCoastP: Double? = (resumeFromPaused && lit.animation(forKey: "pauseCoast") != nil)
+                ? Self.progressFromLocations(lit.presentation()?.locations)
+                : nil
+            let savedSweepP = resumeFromPaused ? (liveCoastP ?? item.pausedSweepProgress) : nil
             let savedLiftY = resumeFromPaused ? item.pausedLiftY : nil
             item.pausedSweepProgress = nil
             item.pausedLiftY = nil
