@@ -284,6 +284,7 @@
 "preferences.accent.purple" = "Фиолетовый";
 "preferences.accent.amber" = "Янтарный";
 "preferences.bar_tint.enabled" = "Подкрашивать плеер под обложку";
+"preferences.artwork_heart.enabled" = "Сердечко в цвет обложки";
 "preferences.bar_tint" = "Стиль подсветки";
 "preferences.bar_tint.prism" = "Призма";
 "preferences.bar_tint.aura" = "Аура";
@@ -642,6 +643,7 @@
 "preferences.appearance.section" = "Внешний вид";
 "preferences.bar_tint.section" = "Панель плеера";
 "preferences.bar_tint.enabled_hint" = "Мягко подстраивает нижнюю панель под цвета текущей обложки.";
+"preferences.artwork_heart.enabled_hint" = "Окрашивает лайк в контрастный тон текущей обложки. Выкл — красный внизу и белый в полноэкранном плеере.";
 "preferences.bar_tint.prism_hint" = "Сбалансированный перелив из основных цветов обложки.";
 "preferences.bar_tint.aura_hint" = "Мягкое свечение позади кнопок плеера.";
 "preferences.bar_tint.horizon_hint" = "Плавный горизонтальный градиент из тонов обложки.";

@@ -284,6 +284,7 @@
 "preferences.accent.purple" = "Violet";
 "preferences.accent.amber" = "Ambre";
 "preferences.bar_tint.enabled" = "Teinter la barre avec la pochette";
+"preferences.artwork_heart.enabled" = "Cœur assorti à la pochette";
 "preferences.bar_tint" = "Style de teinte";
 "preferences.bar_tint.prism" = "Prisme";
 "preferences.bar_tint.aura" = "Aura";
@@ -642,6 +643,7 @@
 "preferences.appearance.section" = "Apparence et interface";
 "preferences.bar_tint.section" = "Barre de lecture";
 "preferences.bar_tint.enabled_hint" = "Teinte subtilement la barre flottante selon la pochette en cours.";
+"preferences.artwork_heart.enabled_hint" = "Teinte le cœur avec une couleur équilibrée de la pochette. Désactivé : rouge dans la barre et blanc en plein écran.";
 "preferences.bar_tint.prism_hint" = "Teinte irisée équilibrée extraite des couleurs dominantes.";
 "preferences.bar_tint.aura_hint" = "Lueur diffuse derrière les contrôles de lecture.";
 "preferences.bar_tint.horizon_hint" = "Dégradé horizontal mêlant les tons chauds et froids.";

@@ -101,10 +101,17 @@ enum NowPlayingBarTintStyle: String, CaseIterable, Identifiable {
 @Observable
 final class NowPlayingBarAppearanceState {
     static let shared = NowPlayingBarAppearanceState()
+    static let artworkHeartColorEnabledStorageKey = "artworkHeartColorEnabled"
 
     var isTintEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isTintEnabled, forKey: NowPlayingBarTintStyle.enabledStorageKey)
+        }
+    }
+
+    var isArtworkHeartEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isArtworkHeartEnabled, forKey: Self.artworkHeartColorEnabledStorageKey)
         }
     }
 
@@ -127,6 +134,11 @@ final class NowPlayingBarAppearanceState {
             isTintEnabled = false
         } else {
             isTintEnabled = true
+        }
+        if let savedHeart = defaults.object(forKey: Self.artworkHeartColorEnabledStorageKey) as? Bool {
+            isArtworkHeartEnabled = savedHeart
+        } else {
+            isArtworkHeartEnabled = true
         }
         tintStyle = raw.flatMap(NowPlayingBarTintStyle.init(rawValue:)) ?? .prism
     }

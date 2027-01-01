@@ -1076,6 +1076,14 @@ private struct GeneralSettingsView: View {
 
                 SettingsRowDivider()
 
+                SettingsToggleRow(
+                    title: "preferences.artwork_heart.enabled",
+                    subtitle: "preferences.artwork_heart.enabled_hint",
+                    isOn: Bindable(barAppearanceState).isArtworkHeartEnabled,
+                )
+
+                SettingsRowDivider()
+
                 SettingsRow(
                     title: "preferences.sidebar_hover",
                     subtitle: sidebarHoverStyle.hintKey,

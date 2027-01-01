@@ -948,6 +948,7 @@ final class AppKitNowPlayingBarView: NSView {
             _ = UIScaleState.shared.scale
             _ = AccentColorState.shared.option
             _ = NowPlayingBarAppearanceState.shared.isTintEnabled
+            _ = NowPlayingBarAppearanceState.shared.isArtworkHeartEnabled
             _ = NowPlayingBarAppearanceState.shared.tintStyle
             _ = NetworkMonitor.shared.isOnline
             _ = SleepTimerController.shared.mode
@@ -1138,7 +1139,7 @@ final class AppKitNowPlayingBarView: NSView {
             symbol: isFav ? Self.symHeartFill : Self.symHeart,
             pointSize: 15,
             weight: .medium,
-            tint: isFav ? .systemRed : .labelColor,
+            tint: resolvedFavoriteTint(isFav: isFav, isDark: isDark),
             isActive: false,
             accentColor: accent,
             isEnabled: track != nil && !isLocal,
@@ -1398,8 +1399,45 @@ final class AppKitNowPlayingBarView: NSView {
         }
     }
 
+    private func resolvedFavoriteTint(isFav: Bool, isDark: Bool) -> NSColor {
+        guard isFav else { return .labelColor }
+        guard NowPlayingBarAppearanceState.shared.isArtworkHeartEnabled else {
+            return .systemRed
+        }
+        let palette: [NSColor]
+        if currentTintPalette.contains(where: { $0.alphaComponent > 0.01 }) {
+            palette = currentTintPalette
+        } else if let visual = CurrentTrackVisualCache.cachedVisual(
+            for: playbackViewModel.currentTrack?.images,
+            scale: window?.backingScaleFactor ?? 2.0,
+        ) {
+            palette = visual.palette.map { NSColor($0) }
+        } else {
+            return .systemRed
+        }
+        return ArtworkColorExtractor.heartNSColor(from: palette, isDark: isDark, isFullScreen: false)
+    }
+
+    private func refreshFavoriteButtonTint(isDark: Bool) {
+        let isLocal = playbackViewModel.isPlayingLocal
+        let isFav = lastFavoriteState && !isLocal
+        let accent = NSColor(AccentColorState.shared.option.resolvedColor(for: isDark ? .dark : .light))
+        favoriteBtn.configure(
+            symbol: isFav ? Self.symHeartFill : Self.symHeart,
+            pointSize: 15,
+            weight: .medium,
+            tint: resolvedFavoriteTint(isFav: isFav, isDark: isDark),
+            isActive: false,
+            accentColor: accent,
+            isEnabled: playbackViewModel.currentTrack != nil && !isLocal,
+            bounceToken: favoriteBounceToken,
+            bounceIsPositive: isFav,
+        )
+    }
+
     private func applyArtworkTintColors(_ palette: [NSColor], isDark: Bool, animated: Bool) {
         currentTintPalette = palette
+        refreshFavoriteButtonTint(isDark: isDark)
         let style = NowPlayingBarAppearanceState.shared.effectiveTintStyle
         let hasColor = palette.contains(where: { $0.alphaComponent > 0.01 })
         let c0 = palette.first ?? .clear

@@ -71,6 +71,8 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
     private let viewState = MenuBarPopoverState()
     private var hostController: MenuBarPopoverHostViewController?
     private var eventMonitor: Any?
+    private var lastOpenedAt: CFTimeInterval = 0
+    private var lastClosedAt: CFTimeInterval = 0
 
     var isEnabled: Bool {
         get {
@@ -171,6 +173,7 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
             button.setAccessibilityLabel("Glidify")
             button.target = self
             button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
         statusItem = item
     }
@@ -179,33 +182,45 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
         if popover.isShown {
             closePopover()
         } else {
+            // Guard against transient mouseDown dismissal + immediate mouseUp reopen on the same click.
+            guard CACurrentMediaTime() - lastClosedAt > 0.18 else { return }
             showPopover()
         }
     }
 
     func showPopover() {
-        guard let button = statusItem?.button, !popover.isShown else { return }
+        guard let button = statusItem?.button,
+              button.window != nil,
+              !button.bounds.isEmpty,
+              !popover.isShown
+        else { return }
         viewState.syncBeforeOpen(from: PlaybackViewModel.shared)
         viewState.isPopoverVisible = true
         hostController?.applyMode(viewState.layoutMode)
         popover.contentSize = viewState.layoutMode.popoverSize
+        lastOpenedAt = CACurrentMediaTime()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        // Defer first-responder clear one tick so it never stalls the popover's opening frame.
+        // Defer first-responder clear one tick so it never stalls the opening frame, and only
+        // call `makeKey()` while active so Spaces/other apps never dismiss the transient popover.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown,
                   let popWin = self.popover.contentViewController?.view.window
             else { return }
-            popWin.makeKey()
+            if NSApp.isActive {
+                popWin.makeKey()
+            }
             popWin.makeFirstResponder(nil)
         }
         installOutsideClickMonitor()
     }
 
     func closePopover() {
+        removeOutsideClickMonitor()
         if popover.isShown { popover.performClose(nil) }
     }
 
     func popoverDidClose(_ notification: Notification) {
+        lastClosedAt = CACurrentMediaTime()
         viewState.isPopoverVisible = false
         removeOutsideClickMonitor()
     }
@@ -214,7 +229,14 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
         removeOutsideClickMonitor()
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
-                self?.closePopover()
+                guard let self, self.popover.isShown else { return }
+                // Ignore the click that just opened the popover or clicks back onto the status bar button itself.
+                if CACurrentMediaTime() - self.lastOpenedAt < 0.15 { return }
+                if let button = self.statusItem?.button, let btnWin = button.window {
+                    let btnRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
+                    if btnRect.contains(NSEvent.mouseLocation) { return }
+                }
+                self.closePopover()
             }
         }
     }

@@ -544,6 +544,10 @@ struct FullScreenPlayerView: View {
             .animation(MotionTokens.fadeSlow, value: track?.id)
 
             if track != nil {
+                let isArtworkHeart = NowPlayingBarAppearanceState.shared.isArtworkHeartEnabled
+                let heartHaloColor: Color = isArtworkHeart
+                    ? ArtworkColorExtractor.heartColor(from: activeVisualState().palette, surface: .fullScreen)
+                    : .clear
                 Button {
                     favoriteBounceCount += 1
                     Task {
@@ -553,6 +557,11 @@ struct FullScreenPlayerView: View {
                     Image(systemName: isCurrentTrackFavorited ? "heart.fill" : "heart")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(isCurrentTrackFavorited ? Color.white : .white.opacity(0.75))
+                        .shadow(
+                            color: (isCurrentTrackFavorited && isArtworkHeart) ? heartHaloColor.opacity(0.55) : .clear,
+                            radius: 9,
+                        )
+                        .animation(MotionTokens.fadeSlow, value: cachedArtURL)
                         .symbolEffect(.bounce, value: favoriteBounceCount)
                 }
                 .buttonStyle(PlayerControlButtonStyle(size: 36))

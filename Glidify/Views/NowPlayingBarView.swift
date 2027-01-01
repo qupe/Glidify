@@ -15,6 +15,7 @@ struct NowPlayingBarView: View {
     @Environment(NavigationCoordinator.self) private var navigationCoordinator
     @Environment(TrackService.self) private var trackService
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(PlaybackViewModel.self) private var playbackViewModel
     @Environment(PlayerModel.self) private var player
     @Environment(WindowState.self) private var windowState
@@ -460,14 +461,22 @@ struct NowPlayingBarView: View {
     }
 
     private var favoriteButton: some View {
-        Button {
+        let heartTint: Color = if NowPlayingBarAppearanceState.shared.isArtworkHeartEnabled,
+                                  let visual = CurrentTrackVisualCache.cachedVisual(for: playbackViewModel.currentTrack?.images, scale: displayScale)
+        {
+            ArtworkColorExtractor.heartColor(from: visual.palette, surface: .bottomBar(isDark: colorScheme == .dark))
+        } else {
+            .red
+        }
+        return Button {
             Task {
                 await playbackViewModel.toggleCurrentTrackFavorite()
             }
         } label: {
             Image(systemName: isCurrentTrackFavorited ? "heart.fill" : "heart")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(isCurrentTrackFavorited ? Color.red : Color.primary)
+                .foregroundStyle(isCurrentTrackFavorited ? heartTint : Color.primary)
+                .animation(MotionTokens.fadeSlow, value: playbackViewModel.currentTrackId)
                 .symbolEffect(.bounce, value: isCurrentTrackFavorited)
         }
         .buttonStyle(BarControlButtonStyle(size: 34))

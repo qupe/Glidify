@@ -194,6 +194,65 @@ enum ArtworkColorExtractor {
         return Color(hue: Double(h), saturation: Double(boostedSat), brightness: Double(boostedBri))
     }
 
+    enum HeartSurface {
+        case bottomBar(isDark: Bool)
+        case fullScreen
+    }
+
+    /// Picks a balanced, high-contrast favorite heart tint from an album cover palette so it
+    /// harmonizes with the artwork without turning neon or disappearing on dark/light glass.
+    /// Pure monochrome covers fall back cleanly to classic red (bottom bar) or white (fullscreen).
+    static func heartColor(from palette: [Color], surface: HeartSurface) -> Color {
+        let isDark: Bool
+        let isFullScreen: Bool
+        switch surface {
+        case let .bottomBar(dark):
+            isDark = dark
+            isFullScreen = false
+        case .fullScreen:
+            isDark = true
+            isFullScreen = true
+        }
+        let nsColors = palette.map { NSColor($0) }
+        return Color(nsColor: heartNSColor(from: nsColors, isDark: isDark, isFullScreen: isFullScreen))
+    }
+
+    static func heartNSColor(from palette: [NSColor], isDark: Bool, isFullScreen: Bool = false) -> NSColor {
+        let fallback: NSColor = isFullScreen ? .white : .systemRed
+        // Take the actual dominant background color (`palette[0]`, falling back to `palette[1]`
+        // only when slot 0 is transparent) rather than chasing the most saturated outlier pixel.
+        guard let dominant = palette.first(where: { $0.alphaComponent > 0.05 })?.usingColorSpace(.sRGB) else {
+            return fallback
+        }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        dominant.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+
+        // Monochrome dominant backgrounds keep the crisp classic fallback.
+        guard s >= 0.10 else {
+            return fallback
+        }
+
+        if isFullScreen {
+            // Subtle halo tint for FullScreen (the heart glyph itself stays crisp pure white).
+            let haloSat = min(max(s * 0.90, 0.30), 0.72)
+            let haloBri = min(max(b * 1.65, 0.72), 0.92)
+            return NSColor(hue: h, saturation: haloSat, brightness: haloBri, alpha: 1.0).usingColorSpace(.sRGB) ?? fallback
+        }
+
+        if isDark {
+            // Lift dominant cover tone just enough to read cleanly on dark translucent glass
+            // while staying faithful to the cover's real mood (no neon boost).
+            let tunedSat = min(max(s * 0.95, 0.28), 0.72)
+            let tunedBri = min(max(b * 1.65 + 0.12, 0.70), 0.90)
+            return NSColor(hue: h, saturation: tunedSat, brightness: tunedBri, alpha: 1.0).usingColorSpace(.sRGB) ?? fallback
+        } else {
+            // Deepen dominant cover tone slightly for crisp contrast on light frosted glass.
+            let tunedSat = min(max(s * 1.05, 0.36), 0.80)
+            let tunedBri = min(max(b * 0.88, 0.30), 0.56)
+            return NSColor(hue: h, saturation: tunedSat, brightness: tunedBri, alpha: 1.0).usingColorSpace(.sRGB) ?? fallback
+        }
+    }
+
     /// Loads an image (preferring SmartArtworkStore) and extracts its 4-color palette off the main thread.
     static func loadPalette(from url: URL?) async -> [Color] {
         guard let url else { return defaultPalette }

@@ -284,6 +284,7 @@
 "preferences.accent.purple" = "Purple";
 "preferences.accent.amber" = "Amber";
 "preferences.bar_tint.enabled" = "Tint player bar with album colors";
+"preferences.artwork_heart.enabled" = "Match heart color to artwork";
 "preferences.bar_tint" = "Tint Style";
 "preferences.bar_tint.prism" = "Prism";
 "preferences.bar_tint.aura" = "Aura";
@@ -642,6 +643,7 @@
 "preferences.appearance.section" = "Appearance & Interface";
 "preferences.bar_tint.section" = "Now Playing Bar";
 "preferences.bar_tint.enabled_hint" = "Subtly adapts the floating bottom player bar to the current album cover.";
+"preferences.artwork_heart.enabled_hint" = "Tints the liked heart icon using a balanced cover color. Off uses red in the bar and white in full screen.";
 "preferences.bar_tint.prism_hint" = "Balanced iridescent tint extracted from the dominant artwork colors.";
 "preferences.bar_tint.aura_hint" = "Soft ambient glow radiating outward behind the player controls.";
 "preferences.bar_tint.horizon_hint" = "Smooth horizontal gradient blending the cover’s warm and cool tones.";

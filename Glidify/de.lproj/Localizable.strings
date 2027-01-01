@@ -284,6 +284,7 @@
 "preferences.accent.purple" = "Violett";
 "preferences.accent.amber" = "Bernstein";
 "preferences.bar_tint.enabled" = "Wiedergabeleiste nach Cover färben";
+"preferences.artwork_heart.enabled" = "Herzfarbe an Cover anpassen";
 "preferences.bar_tint" = "Tönungsstil";
 "preferences.bar_tint.prism" = "Prisma";
 "preferences.bar_tint.aura" = "Aura";
@@ -642,6 +643,7 @@
 "preferences.appearance.section" = "Erscheinungsbild & Oberfläche";
 "preferences.bar_tint.section" = "Wiedergabeleiste";
 "preferences.bar_tint.enabled_hint" = "Passt die schwebende Player-Leiste dezent an das aktuelle Cover an.";
+"preferences.artwork_heart.enabled_hint" = "Färbt das Herz-Symbol in einem ausgewogenen Cover-Ton. Aus nutzt Rot in der Leiste und Weiß im Vollbild.";
 "preferences.bar_tint.prism_hint" = "Ausgewogene Farbtönung aus den Hauptfarben des Covers.";
 "preferences.bar_tint.aura_hint" = "Weiches Leuchten hinter den Steuerelementen.";
 "preferences.bar_tint.horizon_hint" = "Fließender Verlauf aus den warmen und kühlen Tönen des Covers.";
