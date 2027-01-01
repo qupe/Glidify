@@ -276,7 +276,7 @@ struct UserProfileView: View {
         }
         .scrollContentBackground(.hidden)
         .glidifyScrollEdgeHardTop()
-        .playerBarClearance()
+        .contentMargins(.bottom, NowPlayingBarView.barClearance(scale: s))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: avatarPalette)
         .task(id: userProfile?.imageURL) {
             guard let url = userProfile?.imageURL else {

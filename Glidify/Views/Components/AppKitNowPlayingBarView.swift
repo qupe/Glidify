@@ -188,6 +188,23 @@ final class AppKitNowPlayingBarView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override var fittingSize: NSSize { bounds.size }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isMiniPlayerMode else {
+            return super.hitTest(point)
+        }
+        // Let clicks on the transparent side/bottom margins and rounded corners pass through
+        // to the page underneath (e.g. Playing On's Jam buttons near the bottom edge).
+        let local = superview.map { convert(point, from: $0) } ?? point
+        let pf = pillShadowView.frame
+        let r = pf.height * 0.5
+        guard pf.contains(local),
+              NSBezierPath(roundedRect: pf, xRadius: r, yRadius: r).contains(local)
+        else {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+
     init(
         session: LoggedInSession,
         player: PlayerModel,

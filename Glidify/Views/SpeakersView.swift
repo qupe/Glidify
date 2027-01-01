@@ -28,7 +28,6 @@ struct SpeakersView: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 6)
                     .opacity(reduceMotion || appeared ? 1 : 0)
-                    .offset(y: reduceMotion || appeared ? 0 : 8)
 
                 // Spotify Connect Devices Card
                 SettingsCard(
@@ -81,28 +80,24 @@ struct SpeakersView: View {
                 }
                 .animation(reduceMotion ? nil : MotionTokens.panel, value: deviceAnimationKey)
                 .opacity(reduceMotion || appeared ? 1 : 0)
-                .offset(y: reduceMotion || appeared ? 0 : 10)
-                .animation(reduceMotion ? nil : MotionTokens.panel.delay(0.03), value: appeared)
+                .animation(reduceMotion ? nil : MotionTokens.fadeFast, value: appeared)
 
                 if soloistIsSetUp {
                     OutputSection()
                         .opacity(reduceMotion || appeared ? 1 : 0)
-                        .offset(y: reduceMotion || appeared ? 0 : 10)
-                        .animation(reduceMotion ? nil : MotionTokens.panel.delay(0.06), value: appeared)
-                        .transition(.opacity.combined(with: .offset(y: 8)))
+                        .animation(reduceMotion ? nil : MotionTokens.fadeFast.delay(0.02), value: appeared)
+                        .transition(.opacity)
                 }
 
                 JamSpeakersSection()
                     .opacity(reduceMotion || appeared ? 1 : 0)
-                    .offset(y: reduceMotion || appeared ? 0 : 10)
-                    .animation(reduceMotion ? nil : MotionTokens.panel.delay(0.09), value: appeared)
+                    .animation(reduceMotion ? nil : MotionTokens.fadeFast.delay(0.04), value: appeared)
 
                 ConnectionSection {
                     await playbackViewModel.forceReinitialize()
                 }
                 .opacity(reduceMotion || appeared ? 1 : 0)
-                .offset(y: reduceMotion || appeared ? 0 : 10)
-                .animation(reduceMotion ? nil : MotionTokens.panel.delay(0.12), value: appeared)
+                .animation(reduceMotion ? nil : MotionTokens.fadeFast.delay(0.06), value: appeared)
             }
             .frame(maxWidth: 740, alignment: .leading)
             .padding(.horizontal, 28 * s)
@@ -113,7 +108,7 @@ struct SpeakersView: View {
         }
         .scrollContentBackground(.hidden)
         .glidifyScrollEdgeHardTop()
-        .playerBarClearance()
+        .contentMargins(.bottom, NowPlayingBarView.barClearance(scale: s))
         .onAppear {
             if reduceMotion {
                 appeared = true
